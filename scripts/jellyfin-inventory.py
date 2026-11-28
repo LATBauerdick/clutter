@@ -30,6 +30,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import sys
 import unicodedata
 import urllib.error
@@ -345,6 +346,9 @@ def main() -> None:
     candidates.sort(key=lambda r: (RANK[r["grade"]], order[r["class"]], norm(r["artist"]), norm(r["title"])))
     write_tsv("albums.tsv", rows, cols)
     write_tsv("link-candidates.tsv", candidates, cols)
+    # the server's review view reads this one from the stores, not from cache/
+    review = os.path.expanduser(os.environ.get("CLUTTER_INVENTORY") or "~/Sync/clutter/link-candidates.tsv")
+    shutil.copyfile(os.path.join(out, "link-candidates.tsv"), review)
     write_tsv("broken-j.tsv", broken, ["release", "artist", "title", "jid"])
 
     libs = sorted({r["library"] for r in rows})

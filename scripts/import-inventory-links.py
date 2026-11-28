@@ -4,7 +4,7 @@
     scripts/jellyfin-inventory.py --offline      # or a fresh run
     scripts/import-inventory-links.py [--dry-run]
 
-Reads cache/jellyfin-inventory/link-candidates.tsv and appends one line per
+Reads ~/Sync/clutter/link-candidates.tsv (CLUTTER_INVENTORY) and appends one line per
 match to ~/Sync/clutter/collection.jsonl ($CLUTTER_COLLECTION):
 
     {"ts", "op": "link", "key": "D1365907", "version": "J32aa…",
@@ -34,7 +34,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--candidates", default=os.path.join(ROOT, "cache", "jellyfin-inventory", "link-candidates.tsv"))
+    ap.add_argument("--candidates", default=os.path.expanduser(os.environ.get("CLUTTER_INVENTORY") or "~/Sync/clutter/link-candidates.tsv"))
     ap.add_argument("--cache", default=os.path.join(ROOT, "cache"))
     ap.add_argument("--store", default=os.path.expanduser(os.environ.get("CLUTTER_JELLYFIN_ALBUMS", "~/Sync/clutter/jellyfin-albums.json")))
     ap.add_argument("--log", default=os.path.expanduser(os.environ.get("CLUTTER_COLLECTION", "~/Sync/clutter/collection.jsonl")))

@@ -369,7 +369,7 @@ Uncommitted; bundle installed (`frontend/index.js`). **Live after a restart**
   release), then the title rule of "Same album as…". **Link** per album,
   **None of these** per block; either way the block goes. Names open the
   albums; Back returns to the review (`VReview`), which is asked for anew.
-- `GET /api/reviewq` reads `cache/jellyfin-inventory/link-candidates.tsv`
+- `GET /api/reviewq` reads `~/Sync/clutter/link-candidates.tsv` (since 2026-11-28; was `cache/jellyfin-inventory/link-candidates.tsv`)
   (`CLUTTER_INVENTORY` overrides) each time; leaves out file albums the log has
   a `link`, `unlink` or `skip` line for (`Collection.reviewedFiles`) and those
   not in the Jellyfin store. Order: artist differs → several fit → title only.

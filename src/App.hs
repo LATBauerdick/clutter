@@ -69,7 +69,7 @@ import Network.Wai.Handler.Warp
 import Relude
 import Render (renderAlbumJournal, renderAlbumText, renderAlbumView, renderAlbumsView, renderApp)
 import Servant
-import System.Directory (doesFileExist, getTemporaryDirectory, makeAbsolute)
+import System.Directory (doesDirectoryExist, doesFileExist, findExecutable, getTemporaryDirectory, makeAbsolute)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.IO (hPutStrLn)
@@ -1498,13 +1498,13 @@ clutterServer sd =
   -- The inventory's matches that scripts/import-inventory-links.py left for review: not
   -- "sure" (the artist differs, or only the title agrees), or several albums fit (the vinyl
   -- and the CD). Read from its TSV (CLUTTER_INVENTORY, else
-  -- cache/jellyfin-inventory/link-candidates.tsv) when asked for; a file album the log has
+  -- ~/Sync/clutter/link-candidates.tsv: with the stores, not in cache/) when asked for; a file album the log has
   -- decided (link, unlink, skip) or clutter does not hold is left out. Candidates: the
   -- inventory's choice -- a Tidal album a release has goes to that release -- then the
   -- title rule of the file album's page ("Same album as…"), five at most.
   serveReviewq :: AppM ReviewJ
   serveReviewq = do
-    tsv <- liftIO $ fromMaybe "cache/jellyfin-inventory/link-candidates.tsv" . mfilter (not . null) <$> lookupEnv "CLUTTER_INVENTORY"
+    tsv <- liftIO inventoryFile
     got <- liftIO . try $ decodeUtf8 <$> readFileBS tsv
     case got :: Either SomeException Text of
       Left _ -> pure ReviewJ{rvRows = [], rvDone = 0, rvError = "No inventory: " <> toText tsv <> " (run scripts/jellyfin-inventory.py)"}
@@ -2140,22 +2140,24 @@ updateAlbumsPlayed a = do
     asks playsR >>= \r -> modifyIORef' r (<> [pe])
     envRefreshPlays
   --
-  -- add a Note in Obsidian
-  -- assumes that the Obsidian Vault is linked to `./AlbumsPlayed`
-  let ts = renderAlbumText a now
-
-  let fn = fromMaybe "!!error!!" $ viaNonEmpty head ts
-  let pathName = "AlbumsPlayed/" <> fn <> ".md"
-  putTextLn ("-----updating albums played: " <> pathName)
-  liftIO $ TIO.writeFile (T.unpack pathName) (T.unlines $ drop 1 ts)
+  -- the two side effects beyond the log, each only where this host declares it
+  -- (playedEffects; the server says at start which are on)
+  (notesDir, journal) <- liftIO playedEffects
   --
-  -- enter a journal entry in Day One
+  -- a note in the notes folder (Obsidian)
+  forM_ notesDir $ \dir -> do
+    let ts = renderAlbumText a now
+        fn = fromMaybe "!!error!!" $ viaNonEmpty head ts
+        pathName = dir </> T.unpack fn <> ".md"
+    wrote <- liftIO . try $ TIO.writeFile pathName (T.unlines $ drop 1 ts)
+    liftIO . hPutStrLn stderr $ case wrote of
+      Right () -> "played: note " <> pathName
+      Left (err :: SomeException) -> "ERROR played: no note " <> pathName <> ": " <> show err
+  --
+  -- the cover for the Day One entry, fetched before the Discogs calls below
   -- enable Day One CLI w/ `sudo bash /Applications/Day\ One.app/Contents/Resources/install_cli.sh`
-  -- make sure Journal named "Albums Played" does already exist
-  --  let ns = renderAlbumDayOne a
+  -- make sure the journal does already exist
   let js = map T.unpack $ renderAlbumJournal a now
-  putTextLn "-----add entry into Day One Journal Albums Played, file in AlbumsPlayed"
-  print js
   let iurl = fromMaybe "!!error!!" $ viaNonEmpty head js
   -- The Day One CLI (symlinked from /usr/local/bin into the app bundle since
   -- 2026-09-18) runs App-Sandboxed and can only read its own containers, so
@@ -2167,10 +2169,14 @@ updateAlbumsPlayed a = do
   -- --retry: opening an album fires a burst of Discogs API calls just before
   -- this, and i.discogs.com then answers 429 (seen 2026-11-19); curl treats
   -- 429 as transient, backs off (honouring Retry-After) and tries again.
-  exitCode <- liftIO $ rawSystem "curl" ["-fsSL", "--retry", "5", "--retry-max-time", "60", iurl, "-o", itmp]
-  unless (exitCode == ExitSuccess) $
-    putTextLn $
-      "ERROR getting cover img: curl failed with exit code: " <> show exitCode
+  haveCover <- case journal of
+    Nothing -> pure False
+    Just _ -> do
+      exitCode <- liftIO $ rawSystem "curl" ["-fsSL", "--retry", "5", "--retry-max-time", "60", iurl, "-o", itmp]
+      unless (exitCode == ExitSuccess) $
+        putTextLn $
+          "ERROR getting cover img: curl failed with exit code: " <> show exitCode
+      pure (exitCode == ExitSuccess)
   --
   -- only a Discogs release has a Discogs id: a Tidal or Apple id sent to
   -- /wants/ or /releases/ would 404, or hit an unrelated release
@@ -2179,18 +2185,45 @@ updateAlbumsPlayed a = do
     (D rid, DiscogsSession ttok tu) -> updateDiscogsPlayed ttok tu rid a
     (D _, _) -> putTextLn "-----no Discogs session, Discogs not updated"
     _ -> liftIO . hPutStrLn stderr $ "listened: " <> show key <> " is not a Discogs release, no Discogs calls"
+  --
+  -- a journal entry in Day One; the cover only if the download succeeded
+  forM_ journal $ \jn -> do
+    let attachArgs = if haveCover then ["-a", itmp] else []
+    let args = ["-j", jn] <> attachArgs <> ["--", "new"] <> drop 1 js
+    ran <- liftIO . try $ rawSystem "dayone" args
+    liftIO . hPutStrLn stderr $ case ran of
+      Right ExitSuccess -> "played: Day One entry in " <> jn
+      Right ec -> "ERROR played: dayone failed with exit code: " <> show ec
+      Left (err :: SomeException) -> "ERROR played: dayone did not run: " <> show err
 
-  putTextLn ""
-  -- only attach the cover if the download actually succeeded
-  let attachArgs = if exitCode == ExitSuccess then ["-a", itmp] else []
-  let args = ["-j", "Albums Played"] <> attachArgs <> ["--", "new"] <> drop 1 js
-  exitCode' <- liftIO $ rawSystem "dayone" args
-  unless (exitCode' == ExitSuccess) $
-    putTextLn $
-      "ERROR adding to DayOne.app: failed with exit code: " <> show exitCode'
-  print args
+-- What "Album Played" does on this host beyond clutter's own play log. Declared per host,
+-- since neither exists everywhere (Day One is a Mac app; the notes folder is LATB's):
+--   CLUTTER_PLAYED_NOTES  the folder for the note; unset: ./AlbumsPlayed if it is there
+--   CLUTTER_DAYONE        the Day One journal; unset: "Albums Played" if `dayone` is on PATH
+-- "off" (or empty) turns one off. The answer is (notes folder, journal).
+playedEffects :: IO (Maybe FilePath, Maybe String)
+playedEffects = do
+  notes <-
+    lookupEnv "CLUTTER_PLAYED_NOTES" >>= \case
+      Just v | off v -> pure Nothing
+      Just v -> pure (Just v)
+      Nothing -> bool Nothing (Just "AlbumsPlayed") <$> doesDirectoryExist "AlbumsPlayed"
+  journal <-
+    lookupEnv "CLUTTER_DAYONE" >>= \case
+      Just v | off v -> pure Nothing
+      Just v -> pure (Just v)
+      Nothing -> ("Albums Played" <$) <$> findExecutable "dayone"
+  pure (notes, journal)
+ where
+  off v = null v || v == "off"
 
-  pure ()
+-- The unsure matches of the Jellyfin inventory, read by the review view: CLUTTER_INVENTORY,
+-- else ~/Sync/clutter/link-candidates.tsv (input to a view, so with the stores)
+inventoryFile :: IO FilePath
+inventoryFile =
+  lookupEnv "CLUTTER_INVENTORY" >>= \case
+    Just p | not (null p) -> pure p
+    _ -> (\h -> h </> "Sync" </> "clutter" </> "link-candidates.tsv") . fromMaybe "." <$> lookupEnv "HOME"
 
 -- Discogs-side bookkeeping for a play of a Discogs release:
 -- mark the collection field 7 "Play Count"; the Want list stamp is
@@ -2288,6 +2321,12 @@ startApp p c = do
   sd <- resolveStaticDir
   ldir <- listenedDir
   hPutStrLn stderr $ "logging plays to " <> ldir
+  (notesDir, journal) <- playedEffects
+  hPutStrLn stderr $
+    "Album Played also writes: a note in "
+      <> fromMaybe "(off)" notesDir
+      <> "; a Day One entry in "
+      <> fromMaybe "(off)" journal
   env <- envInit c
   -- the files' quality of the file albums that share an album with another version (Slice 9)
   _ <- forkIO $ threadDelay 20000000 >> fillFileQuality env
