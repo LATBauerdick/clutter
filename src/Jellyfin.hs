@@ -18,6 +18,7 @@ module Jellyfin (
   jellyfinSecs,
   jellyfinPaths,
   jellyfinApi,
+  storePath,
 ) where
 
 import Data.Aeson (FromJSON (..), Value, eitherDecode, withObject, (.!=), (.:?))

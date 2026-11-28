@@ -397,11 +397,21 @@ handleAction = case _ of
     now <- H.liftAff getNow
     H.liftAff $ Console.logShow now
     api <- H.gets _.apiUrl
-    _ <- H.liftAff $ getUrl (api <> "req?event=update")
-    H.liftAff $ Console.logShow "Discogs Updated"
+    H.modify_ _ { notice = Just "Updating from Discogs: about a minute…" }
+    -- the backend fetches the collection, folders, lists and wants anew and takes them in;
+    -- its answer says what came in, or why it failed (the old snapshot stays)
+    r <- H.liftAff $ getUrl (api <> "req?event=update")
+    let msg = case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String } of
+                Right { reqInfo: i } -> i
+                Left _ -> "Update from Discogs: no answer"
+    -- the menu's lists, folders and locations anew (a new list or shelf position)
+    ps <- H.liftAff $ getUrl (api <> "paramsq/all")
+    case (decodeJson =<< parseJson ps) :: Either JsonDecodeError ParamsJ of
+      Right { params: p } -> H.modify_ \st -> st { menu { params = p { muhq = st.menu.params.muhq } } }
+      Left _ -> pure unit
     let alist = AlbumList (Just "Discogs")
     adjustSort "Discogs"
-    H.modify_ _ { listName = alist, loading = true, menu { ln = fromMaybe "Nothing" <<< unwrap $ alist } }
+    H.modify_ _ { notice = Just msg, listName = alist, loading = true, menu { ln = fromMaybe "Nothing" <<< unwrap $ alist } }
     updateAlbumList
 
   SetStreamRef s -> H.modify_ _ { streamRef = s }

@@ -45,6 +45,8 @@ import Env (
   envTidalConnect,
   envTidalReload,
   envJellyfinReload,
+  envDiscogsReload,
+  envLinksReload,
   envUpdate,
   envUpdateAlbum,
   envGetAlbum,
@@ -58,9 +60,10 @@ import Collection (appendLead, appendMark, appendMerge, appendNotSame, appendRat
 import qualified Data.Text as TX
 import Listened (appendPlay, listenedDir, listenedName, listenedRows, playAlbum, playEvent)
 import Related (Related (..), noRelated, related)
+import Refresh (Source (..), missingSnapshots, refreshAfter, refreshGuarded, refreshLoop, sourceName, withStoreLock)
 import Tracks (AlbumTracks, DiscogsRef (..), Want (..), albumTracks, cachedFileQuality, discogsRef, fetchFileQuality, readFileQualities, writeFileQualities)
 import Control.Concurrent (forkIO, threadDelay)
-import Control.Concurrent.MVar (withMVar)
+import System.Timeout (timeout)
 import Control.Exception (finally)
 import qualified Lucid as L
 import Network.HTTP.Media ((//), (/:))
@@ -1659,36 +1662,22 @@ clutterServer sd =
             , reqInfo = fromMaybe "" r
             , reqResult = 1
             }
+    -- each update runs through the refresh of its source (src/Refresh.hs): one at a time,
+    -- never two of the same source; the answer says what came in or why it failed
+    env <- ask
+    let answer = \case
+          Right m -> sj{reqInfo = m}
+          Left e -> sj{reqInfo = e, reqResult = 0}
     case r of
-      Just "update" -> envUpdate Nothing Nothing 20 >> pure sj
-      -- default is to update last 20 release records
-      -- Tidal: the favourites and the Save for later list, without a restart. update-json
-      -- --tidal refreshes the token and brings the album store up to date; its output is
-      -- dropped unread. Then the store is taken in again.
-      Just "tidal" -> do
-        (new, failed) <- tidalUpdate
-        pure $ case failed of
-          Nothing -> sj{reqInfo = show new <> (if new == 1 then " new album" else " new albums") <> " from Tidal"}
-          Just e -> sj{reqInfo = e, reqResult = 0}
-      -- the file server: scripts/update-jellyfin-albums.py asks Jellyfin for its albums and
-      -- writes clutter's store; then the store is taken in again, without a restart
-      Just "jellyfin" -> jellyfinUpdate []
+      -- Discogs: the collection, folders, lists and wants anew (about a minute)
+      Just "update" -> answer <$> liftIO (refreshGuarded (runSource env) Discogs)
+      -- Tidal: token, favourites, Save for later, the album store, new links
+      Just "tidal" -> answer <$> liftIO (refreshGuarded (runSource env) Tidal)
+      -- the file server: the new albums Jellyfin has
+      Just "jellyfin" -> answer <$> liftIO (refreshGuarded (runSource env) Jellyfin)
       -- every album, not only the new ones: minutes (Jellyfin takes about 40 ms per album)
-      Just "jellyfinfull" -> jellyfinUpdate ["--full"]
+      Just "jellyfinfull" -> answer <$> liftIO (refreshGuarded (const (runApp env (refreshJellyfin ["--full"]))) Jellyfin)
       _ -> liftIO (print r) >> pure sj
-
-  -- update-json --tidal (token, favourites, Save for later, album store), then the store
-  -- taken in again: the number of new albums, and what failed
-  tidalUpdate :: AppM (Int, Maybe Text)
-  tidalUpdate = do
-    ran <- liftIO . try . withStoreLock $ readProcessWithExitCode "./update-json" ["--tidal"] ""
-    let failed = case ran :: Either SomeException (ExitCode, String, String) of
-          Right (ExitSuccess, _, _) -> Nothing
-          Right (ExitFailure c, _, _) -> Just ("update-json --tidal failed (" <> show c <> ")")
-          Left _ -> Just "update-json could not be run"
-    new <- envTidalReload
-    liftIO $ hPutStrLn stderr ("update from Tidal: " <> show new <> " new albums" <> maybe "" (\e -> "; " <> toString e) failed)
-    pure (new, failed)
 
   -- "+ Tidal" on an album page: the album into the Tidal collection, then the update from
   -- Tidal, so the album comes back as a favourite with the date it was added
@@ -1705,44 +1694,13 @@ clutterServer sd =
         liftIO $ hPutStrLn stderr (toString e)
         pure sj{reqInfo = e, reqResult = 0}
       Right (ExitSuccess, _, _) -> do
-        (_, failed) <- tidalUpdate
-        pure $ case failed of
-          Nothing -> sj{reqInfo = "Added to the Tidal collection"}
-          Just e -> sj{reqInfo = "Added to the Tidal collection, but " <> e, reqResult = 0}
-
-  -- the file server: scripts/update-jellyfin-albums.py asks Jellyfin for its albums -- the
-  -- new ones, or with --full all of them -- and writes clutter's store; then the store is
-  -- taken in again, without a restart
-  jellyfinUpdate :: [String] -> AppM ReqJ
-  jellyfinUpdate flags = do
-    now <- liftIO getZonedTime
-    let sj = ReqJ{reqTime = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now, reqInfo = "", reqResult = 1}
-    ran <- liftIO . try . withStoreLock $ readProcessWithExitCode "python3" ("scripts/update-jellyfin-albums.py" : flags) ""
-    let lastLine = viaNonEmpty last . filter (not . TX.null) . TX.lines . toText
-    case ran :: Either SomeException (ExitCode, String, String) of
-      Left _ -> pure sj{reqInfo = "scripts/update-jellyfin-albums.py could not be run", reqResult = 0}
-      -- the script's last line says why (Jellyfin not reachable, no key)
-      Right (ExitFailure _, _, err) -> do
-        let e = "Update from the server failed: " <> fromMaybe "no reason given" (lastLine err)
-        liftIO $ hPutStrLn stderr (toString e)
-        pure sj{reqInfo = e, reqResult = 0}
-      Right (ExitSuccess, _, err) -> do
-        (new, gone, moved, dangling) <- envJellyfinReload
-        -- the files' quality of new file albums with another version (Slice 9)
         env <- ask
-        _ <- liftIO . forkIO $ fillFileQuality env
-        let n c sg pl = show c <> " " <> (if c == 1 then sg else pl)
-            -- the quick run saw by Jellyfin's album count that more than additions changed
-            due = maybe False ("full update" `TX.isInfixOf`) (lastLine err)
-            info =
-              -- short: the top bar shows one line
-              "Server: " <> show new <> " new"
-                <> (if gone > 0 then ", " <> show gone <> " gone" else "")
-                <> (if moved > 0 then ", " <> show moved <> " moved (links kept)" else "")
-                <> (if dangling > 0 then ", " <> n dangling "link" "links" <> " without files" else "")
-                <> (if due then " — albums left or moved: a full update is due" else "")
-        liftIO $ hPutStrLn stderr (toString info)
-        pure sj{reqInfo = info}
+        -- after a Tidal refresh that is running now (it may have fetched the favourites
+        -- before this one was added), not instead of it
+        refreshed <- liftIO $ refreshAfter (runSource env) Tidal
+        pure $ case refreshed of
+          Right _ -> sj{reqInfo = "Added to the Tidal collection"}
+          Left e -> sj{reqInfo = "Added to the Tidal collection, but " <> e, reqResult = 0}
 
   serveNodeplay :: Int -> Maybe Text -> AppM ReqJ
   serveNodeplay tid mm = do
@@ -2006,15 +1964,6 @@ versionLabels ly am k =
         (Q _, _) -> "Qobuz"
         _ -> keyText v
   in if length vs < 2 then [] else map label (sortOn rank vs)
-
--- One store-writing script at a time (the Jellyfin and Tidal stores each have one writer, the
--- scripts; a full update and "Update this album" must not write the same store at once).
-{-# NOINLINE storeLock #-}
-storeLock :: MVar ()
-storeLock = unsafePerformIO (newMVar ())
-
-withStoreLock :: IO a -> IO a
-withStoreLock = withMVar storeLock . const
 
 -- "Update this album" for its Apple Music versions: NOT DONE YET (Slice 10). clutter holds no
 -- Apple album -- the 819 Apple versions are links only -- and library access broke with the
@@ -2317,7 +2266,7 @@ updateDiscogsPlayed ttok tu rid a = do
 
 -- init env from files (AppM not yet available) and run app
 startApp :: Int -> Bool -> IO ()
-startApp p c = do
+startApp p offline = do
   sd <- resolveStaticDir
   ldir <- listenedDir
   hPutStrLn stderr $ "logging plays to " <> ldir
@@ -2327,10 +2276,114 @@ startApp p c = do
       <> fromMaybe "(off)" notesDir
       <> "; a Day One entry in "
       <> fromMaybe "(off)" journal
-  env <- envInit c
+  -- the self-refreshing cache (src/Refresh.hs): serve from the snapshots at once; only a
+  -- source with no snapshot at all is fetched before serving
+  unless offline $ do
+    missing <- missingSnapshots
+    forM_ missing $ \s -> do
+      hPutStrLn stderr $ "no " <> toString (sourceName s) <> " snapshot in cache/: fetching it before serving"
+      runScript "./update-json" [sourceFlag s] >>= either (hPutStrLn stderr . toString) (const pass)
+  env <- envInit True
   -- the files' quality of the file albums that share an album with another version (Slice 9)
   _ <- forkIO $ threadDelay 20000000 >> fillFileQuality env
+  if offline
+    then hPutStrLn stderr "offline (-o): no refresh at start, no timer; the ⋯ menu still updates"
+    else void . forkIO $ refreshLoop (runSource env)
   run p (appWith sd env)
+
+-- The refresh of each source, for the timer and the ⋯ menu alike (src/Refresh.hs holds the
+-- bookkeeping): Right what came in, Left why it failed.
+runSource :: Env -> Source -> IO (Either Text Text)
+runSource env = \case
+  Discogs -> runApp env refreshDiscogs
+  Tidal -> runApp env refreshTidal
+  Jellyfin -> runApp env (refreshJellyfin [])
+
+-- an AppM action outside a request
+runApp :: Env -> AppM (Either Text a) -> IO (Either Text a)
+runApp env m = either (Left . show) id <$> runHandler (runReaderT m env)
+
+sourceFlag :: Source -> String
+sourceFlag = \case
+  Discogs -> "--discogs"
+  Tidal -> "--tidal"
+  Jellyfin -> "--jellyfin" -- not an update-json source; missingSnapshots never names it
+
+-- a store-writing script, under the store lock: Right its stderr, Left its last line (why).
+-- At most 30 minutes (a full Jellyfin update takes minutes): a hung script would hold both
+-- locks and stop every refresh; on the timeout the process is terminated.
+runScript :: FilePath -> [String] -> IO (Either Text Text)
+runScript cmd args = do
+  ran <- try . withStoreLock . timeout (30 * 60 * 1000000) $ readProcessWithExitCode cmd args ""
+  pure $ case ran :: Either SomeException (Maybe (ExitCode, String, String)) of
+    Left _ -> Left (toText cmd <> " could not be run")
+    Right Nothing -> Left (toText cmd <> " took more than 30 minutes and was stopped")
+    Right (Just r) -> scriptResult r
+ where
+  lastLine = fromMaybe "no reason given" . viaNonEmpty last . filter (not . TX.null) . map TX.strip . TX.lines . toText
+  scriptResult = \case
+    (ExitSuccess, _, err) -> Right (toText err)
+    (ExitFailure _, _, err) -> Left (lastLine err)
+
+-- Discogs: update-json --discogs replaces the snapshot (collection, folders, lists, wants),
+-- which is taken in again; new releases get their Wikidata links and playing times
+refreshDiscogs :: AppM (Either Text Text)
+refreshDiscogs =
+  liftIO (runScript "./update-json" ["--discogs"]) >>= \case
+    Left e -> pure (Left ("Update from Discogs failed: " <> e))
+    Right _ ->
+      envDiscogsReload >>= \case
+        Left e -> pure (Left ("Update from Discogs: " <> e))
+        Right (new, gone) -> discogsDone new gone
+
+-- after a Discogs reload: new releases get their links and playing times ("gone" counts
+-- every Discogs album that left, also one fetched for a page and never in the collection)
+discogsDone :: Int -> Int -> AppM (Either Text Text)
+discogsDone new gone = do
+  links <-
+    if new == 0
+      then pure ""
+      else do
+        l <- liftIO (runScript "./update-json" ["--links"])
+        envLinksReload
+        pure (either ("; links not updated: " <>) (const "") l)
+  pure . Right $ "Discogs: " <> show new <> " new, " <> show gone <> " gone" <> links
+
+-- Tidal: update-json --tidal refreshes the token and the favourites and brings the album
+-- store up to date (the Save for later list too), then the store is taken in again. Taken
+-- in also after a failure: the store may have changed before it.
+refreshTidal :: AppM (Either Text Text)
+refreshTidal = do
+  ran <- liftIO $ runScript "./update-json" ["--tidal"]
+  new <- envTidalReload
+  pure $ case ran of
+    Left e -> Left ("Update from Tidal failed: " <> e)
+    Right _ -> Right (show new <> (if new == 1 then " new album" else " new albums") <> " from Tidal")
+
+-- the file server: scripts/update-jellyfin-albums.py asks Jellyfin for its albums -- the
+-- new ones, or with --full all of them -- and writes clutter's store; then the store is
+-- taken in again, without a restart
+refreshJellyfin :: [String] -> AppM (Either Text Text)
+refreshJellyfin flags =
+  liftIO (runScript "python3" ("scripts/update-jellyfin-albums.py" : flags)) >>= \case
+    -- the script's last line says why (Jellyfin not reachable, no key)
+    Left e -> pure (Left ("Update from the server failed: " <> e))
+    Right err -> do
+      (new, gone, moved, dangling) <- envJellyfinReload
+      -- the files' quality of new file albums with another version (Slice 9)
+      env <- ask
+      _ <- liftIO . forkIO $ fillFileQuality env
+      let n c sg pl = show c <> " " <> (if c == 1 then sg else pl)
+          lastLine = viaNonEmpty last . filter (not . TX.null) . TX.lines
+          -- the quick run saw by Jellyfin's album count that more than additions changed
+          due = maybe False ("full update" `TX.isInfixOf`) (lastLine err)
+      pure . Right $
+        -- short: the top bar shows one line
+        "Server: " <> show new <> " new"
+          <> (if gone > 0 then ", " <> show gone <> " gone" else "")
+          <> (if moved > 0 then ", " <> show moved <> " moved (links kept)" else "")
+          <> (if dangling > 0 then ", " <> n dangling "link" "links" <> " without files" else "")
+          <> (if due then " — albums left or moved: a full update is due" else "")
 
 ---
 --- the static assets (index.js, style.css, icons) live next to the sources, not in

@@ -1,86 +1,137 @@
+#!/bin/bash
+# Fill clutter's cache/ from the sources, one source or all of them.
+#
+# ./update-json            everything: --discogs, --tidal (which ends with --links)
+# ./update-json --discogs  Discogs: collection pages, folders, lists, wants
+# ./update-json --tidal    Tidal: token, favourites (cache/traw.json), the album store
+#                          (incl. the Apple Music lookup by UPC), then --links
+# ./update-json --links    new Wikidata links and playing times (asks only new keys)
+#
+# The clutter server runs these itself (src/Refresh.hs: at start when a snapshot is stale,
+# on a timer, and from the ⋯ menu); running one by hand is for when the server is offline.
+#
+# A source's snapshot is replaced whole or not at all: its files are fetched into
+# cache/.new-<source>/, each is checked to be the JSON it should be, and only then moved
+# into cache/. A failed fetch leaves the old snapshot and exits non-zero, with the reason
+# on the last line of stderr (the server shows it).
+set -uo pipefail
 
-# ./update-json          everything: Discogs collection, folders, lists, wants, Tidal, Wikidata links
-# ./update-json --tidal  Tidal only: favourites (cache/traw.json) and the album store,
-#                        incl. the Apple Music lookup by UPC for albums not yet checked,
-#                        then new Wikidata links
-TIDAL_ONLY=
+# LINKS_SOFT: a links failure is a warning, not a failed run (after --tidal, whose snapshot
+# and store are in by then)
+DISCOGS=; TIDAL=; LINKS=; LINKS_SOFT=
 case "${1:-}" in
-    --tidal) TIDAL_ONLY=1 ;;
-    "") ;;
-    *) echo "usage: ./update-json [--tidal]" >&2; exit 2 ;;
+    "") DISCOGS=1; TIDAL=1; LINKS=1; LINKS_SOFT=1 ;;
+    --discogs) DISCOGS=1 ;;
+    --tidal) TIDAL=1; LINKS=1; LINKS_SOFT=1 ;;
+    --links) LINKS=1 ;;
+    *) echo "usage: ./update-json [--discogs | --tidal | --links]" >&2; exit 2 ;;
 esac
 
-# fresh Tidal token first (silent refresh; prints a login link only if the session is gone)
-./tidalauth || echo "tidalauth failed -- Tidal fetch will use the old token" >&2
-
+cd "$(dirname "$0")" || exit 1
 mkdir -p ./cache
-cd ./cache
-AMT=$(jq -r '.amt' ../tok.json)
-TOK=$(jq -r '.tok' ../tok.json)
-USR=$(jq -r '.usr' ../tok.json)
-JKY=$(jq -r '.jky' ../tok.json)
-TID=$(jq -r '.tid' ../tok.json)
-TCC=$(jq -r '.tcc' ../tok.json)
-TDT=$(jq -r '.tdt' ../tok.json)
 
-#AMT=$(sed '1!d' ../tok.dat)
-#TOK=$(sed '3!d' ../tok.dat)
-#USR=$(sed '4!d' ../tok.dat)
-#JKY=$(sed '5!d' ../tok.dat)
-#TID=$(sed '6!d' ../tok.dat)
-#TCC=$(sed '8!d' ../tok.dat)
-#TDT=$(sed '9!d' ../tok.dat)
+fail() { echo "update-json: $*" >&2; exit 1; }
 
-if [ -z "$TIDAL_ONLY" ]; then
-echo $TOK
-echo $USR
-echo $JKY
-echo $TID
-echo $TCC
-echo $TDT
+# fetch URL into FILE with the header HDR, and check it with the jq test TEST
+fetch() {
+    local file="$1" url="$2" hdr="$3" test="$4"
+    # no --retry: with it, macOS curl 8 exits 0 on a 401 (seen 2026-11-28); the timer retries
+    local rc=0
+    curl -sS -f --max-time 120 -H "$hdr" -o "$file" "$url" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        fail "$(basename "$file"): the fetch failed (curl $rc, $url)"
+    fi
+    if ! jq -e "$test" "$file" > /dev/null 2>&1; then
+        fail "$(basename "$file"): not what was expected ($url)"
+    fi
+}
 
-# the collection in pages of 500, as many as Discogs says page 1 has (pagination.pages).
-# The server reads draw1..draw4 always and draw5 if it is there; a page past the end is
-# Discogs' "outside of valid range" message, which the scripts cannot read, so pages
-# beyond the collection (from when it was bigger: 2,044 on 2026-11-01, 1,770 on 2026-11-27)
-# are removed, from page 5 on.
-curl "https://api.discogs.com/users/$USR/collection/folders/0/releases?page=1&per_page=500" -H "Authorization: Discogs token=$TOK"  > draw1.json
-PAGES=$(jq -r '.pagination.pages // 4' draw1.json)
-for P in $(seq 2 "$(( PAGES > 4 ? PAGES : 4 ))"); do
-    curl "https://api.discogs.com/users/$USR/collection/folders/0/releases?page=$P&per_page=500" -H "Authorization: Discogs token=$TOK"  > "draw$P.json"
-done
-for F in draw*.json; do
-    N=${F#draw}; N=${N%.json}
-    if [ "$N" -gt 4 ] && [ "$N" -gt "$PAGES" ]; then rm -f "$F"; fi
-done
+# a fresh staging folder for SOURCE
+stage() {
+    local d="./cache/.new-$1"
+    rm -rf "$d" && mkdir -p "$d" || fail "cannot make $d"
+    echo "$d"
+}
 
+if [ -n "$DISCOGS" ]; then
+    TOK=$(jq -r '.tok' tok.json); USR=$(jq -r '.usr' tok.json)
+    [ -n "$TOK" ] && [ "$TOK" != null ] || fail "no Discogs token in tok.json"
+    H="Authorization: Discogs token=$TOK"
+    API="https://api.discogs.com"
+    S=$(stage discogs) || exit 1
 
-curl "https://api.discogs.com/users/$USR/collection/folders" -H "Authorization: Discogs token=$TOK" > folders-raw.json
+    # the collection in pages of 500, as many as Discogs says page 1 has; the server reads
+    # every draw<N>.json there is
+    fetch "$S/draw1.json" "$API/users/$USR/collection/folders/0/releases?page=1&per_page=500" "$H" '.releases | type == "array"'
+    PAGES=$(jq -r '.pagination.pages // 1' "$S/draw1.json")
+    ITEMS=$(jq -r '.pagination.items // 0' "$S/draw1.json")
+    P=2   # not seq: macOS `seq 2 1` counts down
+    while [ "$P" -le "$PAGES" ]; do
+        fetch "$S/draw$P.json" "$API/users/$USR/collection/folders/0/releases?page=$P&per_page=500" "$H" '.releases | type == "array"'
+        P=$((P + 1))
+    done
+    # every release Discogs counted is in the pages (a short page is a broken fetch)
+    GOT=$(jq -s 'map(.releases | length) | add' "$S"/draw*.json)
+    [ "$GOT" -eq "$ITEMS" ] || fail "the collection pages hold $GOT releases, Discogs counts $ITEMS"
+    fetch "$S/folders-raw.json" "$API/users/$USR/collection/folders" "$H" '.folders | type == "array"'
+    fetch "$S/lists-raw.json" "$API/users/$USR/lists" "$H" '.lists | type == "array"'
+    jq -r '.lists[].id' "$S/lists-raw.json" > "$S/all-list-ids"
+    # a list every 1.5 s: Discogs allows 60 requests a minute, and the server's page-open
+    # checks use the same token. A list that cannot be fetched keeps its previous copy (a
+    # warning, not a failed run); with no previous copy the run fails.
+    while read -r i; do
+        if ! curl -sS -f --max-time 120 -H "$H" -o "$S/l$i-raw.json" "$API/lists/$i" \
+            || ! jq -e '.items | type == "array"' "$S/l$i-raw.json" > /dev/null 2>&1; then
+            if [ -f "./cache/l$i-raw.json" ]; then
+                cp "./cache/l$i-raw.json" "$S/l$i-raw.json"
+                echo "update-json: list $i not fetched, its previous copy stays" >&2
+            else
+                fail "list $i: the fetch failed and there is no previous copy ($API/lists/$i)"
+            fi
+        fi
+        sleep 1.5
+    done < "$S/all-list-ids"
+    fetch "$S/wants1.json" "$API/users/$USR/wants?page=1&per_page=500" "$H" '.wants | type == "array"'
 
-curl "https://api.discogs.com/users/$USR/lists" -H "Authorization: Discogs token=$TOK" > lists-raw.json
-cat lists-raw.json | jq -r '.lists[] | {id} | join("\t")' > all-list-ids
-for i in $(cat all-list-ids); do curl "https://api.discogs.com/lists/$i" -H "Authorization: Discogs token=$TOK" > l$i-raw.json; done
-
-# Want list
-curl "https://api.discogs.com/users/$USR/wants?page=1&per_page=500" -H "Authorization: Discogs token=$TOK" > wants1.json
+    # all fetched and checked: in it goes, and collection pages past the end leave
+    mv -f "$S"/* ./cache/ && rmdir "$S" || fail "could not move the Discogs snapshot into cache/"
+    for F in ./cache/draw*.json; do
+        N=${F##*/draw}; N=${N%.json}
+        if [ "$N" -gt "$PAGES" ]; then rm -f "$F"; fi
+    done
+    echo "update-json: Discogs snapshot replaced ($PAGES collection pages, $(wc -l < ./cache/all-list-ids | tr -d ' ') lists)" >&2
 fi
 
-# Tidal
-curl -H "Authorization: Bearer $TDT"  "https://api.tidalhifi.com/v1/users/$TID/favorites/albums/?countryCode=$TCC&limit=9999"  > traw.json
-# clutter's Tidal album store (~/Sync/clutter/tidal-albums.json): keeps every album that was ever
-# a favourite, so favourites can be deleted in the Tidal app; fetches played non-favourites
-python3 ../scripts/update-tidal-albums.py
+if [ -n "$TIDAL" ]; then
+    # fresh Tidal token first (silent refresh; prints a login link only if the session is gone)
+    ./tidalauth || echo "update-json: tidalauth failed -- the Tidal fetch uses the old token" >&2
+    TID=$(jq -r '.tid' tok.json); TCC=$(jq -r '.tcc' tok.json); TDT=$(jq -r '.tdt' tok.json)
+    S=$(stage tidal) || exit 1
+    fetch "$S/traw.json" "https://api.tidalhifi.com/v1/users/$TID/favorites/albums/?countryCode=$TCC&limit=9999" \
+        "Authorization: Bearer $TDT" '.items | type == "array"'
+    mv -f "$S/traw.json" ./cache/traw.json && rmdir "$S" || fail "could not move traw.json into cache/"
+    # clutter's Tidal album store (~/Sync/clutter/tidal-albums.json): keeps every album that
+    # was ever a favourite, so favourites can be deleted in the Tidal app; fetches played
+    # non-favourites and the Save for later list
+    # its own last line on stderr says why it failed: no line of ours after it
+    (cd ./cache && python3 ../scripts/update-tidal-albums.py) || exit 1
+fi
 
-# Wikipedia/AllMusic links via Wikidata (~/Sync/clutter/wikidata.json), for Discogs masters and
-# artists and the Tidal store's albums, Apple albums and artists; asks only new keys, rechecks
-# by hand with --recheck (docs/wikidata-plan.md)
-python3 ../scripts/update-wikidata.py
-
-# Playing times of the Discogs releases the Tidal album store does not cover
-# (~/Sync/clutter/album-lengths.json), for the length.* tags; asks only for new releases
-python3 ../scripts/update-lengths.py
-
-## Apple Music
-####for i in {0..44}; do limit=100 ; ((off = $i*$limit)) ; curl -v -H "Authorization: Bearer $AMT" "https://api.music.apple.com/v1/me/library/albums?include=catalog&limit=$limit&offset=$off&sort=dateAdded" > am$i.json; done
-
-cd ../
+if [ -n "$LINKS" ]; then
+    # Wikipedia/AllMusic links via Wikidata (~/Sync/clutter/wikidata.json), for Discogs
+    # masters and artists and the Tidal store's albums; asks only new keys, rechecks by
+    # hand with --recheck (docs/wikidata-plan.md)
+    LINKS_OK=1
+    (cd ./cache && python3 ../scripts/update-wikidata.py) || LINKS_OK=
+    # playing times of the Discogs releases the Tidal album store does not cover
+    # (~/Sync/clutter/album-lengths.json), for the length.* tags; asks only new releases
+    (cd ./cache && python3 ../scripts/update-lengths.py) || LINKS_OK=
+    if [ -z "$LINKS_OK" ]; then
+        if [ -n "$LINKS_SOFT" ]; then
+            echo "update-json: links or playing times not updated (see above); the rest is in" >&2
+        else
+            exit 1   # the script's own last line says why
+        fi
+    fi
+fi
+exit 0

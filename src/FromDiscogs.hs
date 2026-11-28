@@ -30,6 +30,7 @@ import qualified Data.Text as T
     null,
     strip,
     stripPrefix,
+    stripSuffix,
     take,
     toCaseFold,
     unpack,
@@ -42,7 +43,7 @@ import GHC.Generics ()
 import Network.HTTP.Client (newManager)
 import Network.HTTP.Client.TLS (tlsManagerSettings)
 import Relude
-import System.Directory (doesFileExist)
+import System.Directory (listDirectory)
 -- import Data.Proxy
 import Servant
 -- import Servant.API
@@ -641,17 +642,14 @@ releasesFromDiscogsApi di nreleases = do
 releasesFromCacheFile :: FilePath -> IO (Either String [WRelease])
 releasesFromCacheFile fn = do
   putTextLn "-----------------Getting Collection from Discogs Cache-----"
-  res0 <- (eitherDecode <$> readFileLBS (fn <> "draw1.json")) :: IO (Either String WReleases)
-  res1 <- (eitherDecode <$> readFileLBS (fn <> "draw2.json")) :: IO (Either String WReleases)
-  res2 <- (eitherDecode <$> readFileLBS (fn <> "draw3.json")) :: IO (Either String WReleases)
-  res3 <- (eitherDecode <$> readFileLBS (fn <> "draw4.json")) :: IO (Either String WReleases)
-  -- page 5 since the collection passed 2,000 releases; absent in a cache from before that
-  has5 <- doesFileExist (fn <> "draw5.json")
-  res4 <-
-    if has5
-      then (eitherDecode <$> readFileLBS (fn <> "draw5.json")) :: IO (Either String WReleases)
-      else pure (Left "no draw5.json")
-  pure . Right . concatMap getWr . rights $ [res0, res1, res2, res3, res4]
+  -- every collection page update-json left, draw1.json, draw2.json, ... in order: as many
+  -- as Discogs had pages of 500 (4 at 1,770 releases, 5 above 2,000)
+  names <- listDirectory fn
+  let pageNo n = T.stripPrefix "draw" (toText n) >>= T.stripSuffix ".json" >>= readMaybe . toString :: Maybe Int
+      pages = sort (mapMaybe pageNo names)
+  res <- forM pages $ \p -> (eitherDecode <$> readFileLBS (fn <> "draw" <> show p <> ".json")) :: IO (Either String WReleases)
+  forM_ (lefts res) $ \e -> putTextLn ("a collection page could not be read: " <> toText e)
+  pure . Right . concatMap getWr . rights $ res
 
 readDiscogsReleasesCache :: FilePath -> Map Text Int -> IO [Release]
 readDiscogsReleasesCache fn lns = do

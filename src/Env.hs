@@ -13,6 +13,8 @@ module Env (
   envTidalConnect,
   envTidalReload,
   envJellyfinReload,
+  envDiscogsReload,
+  envLinksReload,
   envRefreshAlbumE,
   envGetTag,
   envUpdateSort,
@@ -236,15 +238,15 @@ envTidalReload :: AppM Int
 envTidalReload = do
   env <- ask
   (_, tidalCached, _, _, _) <- liftIO getProviders
-  oldAlbums <- readIORef (baseR env)
   vta <- liftIO $ readTidalAlbums tidalCached
   liftIO readWikiStore >>= writeIORef (wikiLinksR env) . attachWiki
   liftIO readDetailStore >>= writeIORef (albumFactsR env) . factsFor
   let tidalAlbums = M.fromList $ (\a -> (albumID a, a)) <$> V.toList vta
-      new = M.size (tidalAlbums `M.difference` oldAlbums)
   -- an album removed from clutter is in the store, marked, and no longer among its albums
   dropped <- liftIO readTidalDropped
-  writeIORef (baseR env) (tidalAlbums <> foldr M.delete oldAlbums dropped)
+  -- read, then one atomic step from the albums held to the albums written (envDiscogsReload)
+  new <- atomicModifyIORef' (baseR env) $ \oldAlbums ->
+    (tidalAlbums <> foldr M.delete oldAlbums dropped, M.size (tidalAlbums `M.difference` oldAlbums))
   rebuild
   allAlbums <- readIORef (albumsR env)
   oldLists <- readIORef (listsR env)
@@ -263,26 +265,70 @@ envTidalReload = do
 envJellyfinReload :: AppM (Int, Int, Int, Int)
 envJellyfinReload = do
   env <- ask
-  old <- readIORef (baseR env)
   jstore <- liftIO readJellyfinStore
   liftIO readDetailStore >>= writeIORef (albumFactsR env) . factsFor
   moves <- liftIO $ collectionFile >>= readMoves
   let isFile a = case albumID a of
         J _ -> True
         _ -> False
-      (oldFiles, others) = M.partition isFile old
       files = M.fromList [(albumID a, a) | a <- jellyfinAlbums jstore]
       there j = M.member (J j) files
-      new = M.size (files `M.difference` oldFiles)
-      goneIds = [j | J j <- M.keys (oldFiles `M.difference` files)]
-      gone = length goneIds
-      -- the albums that left and are here again under a new id
-      moved = length [j | j <- goneIds, let j' = followMove moves j, j' /= j, there j']
-  writeIORef (baseR env) (files <> others)
+  -- read, then one atomic step from the albums held to the albums written (envDiscogsReload)
+  (new, gone, moved) <- atomicModifyIORef' (baseR env) $ \old ->
+    let (oldFiles, others) = M.partition isFile old
+        goneIds = [j | J j <- M.keys (oldFiles `M.difference` files)]
+        -- the albums that left and are here again under a new id
+        moved' = length [j | j <- goneIds, let j' = followMove moves j, j' /= j, there j']
+     in (files <> others, (M.size (files `M.difference` oldFiles), length goneIds, moved'))
   rebuild
   ly <- readIORef (layerR env)
   let dangling = length (ordNub [j | vs <- M.elems (lyVersions ly), J j <- vs, not (there j)])
   pure (new, gone, moved, dangling)
+
+-- Take the Discogs snapshot in again after update-json --discogs replaced it, without a
+-- restart (the self-refreshing cache, src/Refresh.hs): the collection as Discogs has it now
+-- -- a release sold or removed leaves, as at a restart -- then folders, lists and the shelf
+-- positions. Refused (Left, the albums stay as they are) when the snapshot reads as empty or
+-- as more than a tenth smaller than the collection held now: that is a page that could not
+-- be read, not a sale. Returns (new, gone).
+envDiscogsReload :: AppM (Either Text (Int, Int))
+envDiscogsReload = do
+  env <- ask
+  (_, _, _, _, dc) <- liftIO getProviders -- the cached snapshot, cache/
+  fns <- liftIO $ readDiscogsFolders dc
+  vda <- liftIO $ readDiscogsAlbums dc fns
+  lm <- liftIO $ readDiscogsLists dc
+  let isD a = case albumID a of
+        D _ -> True
+        _ -> False
+      newD = M.fromList [(albumID a, a) | a <- V.toList vda]
+  -- one step from the albums read to the albums written: a reload elsewhere (Tidal, the
+  -- server, "Update this album") cannot slip in between and be lost, or undo this one
+  verdict <- atomicModifyIORef' (baseR env) $ \old ->
+    let (oldD, others) = M.partition isD old
+        nOld = M.size oldD
+        nNew = M.size newD
+     in if nNew == 0 || nNew * 10 < nOld * 9
+          then (old, Left ("the snapshot has " <> show nNew <> " releases, " <> show nOld <> " are held: not taken in"))
+          else (newD <> others, Right (M.size (newD `M.difference` oldD), M.size (oldD `M.difference` newD)))
+  case verdict of
+    Left e -> pure (Left e)
+    Right counts -> do
+      rebuild
+      allAlbums <- readIORef (albumsR env)
+      let allLists = lm <> readFolderAids fns allAlbums
+      writeIORef (listsR env) allLists
+      writeIORef (listNamesR env) $ M.fromList [(ln, lid) | (ln, (lid, _)) <- M.toList allLists]
+      writeIORef (locsR env) $ M.fromList . concatMap discogsLocList . filter (pLocList . fst) . M.toList $ lm
+      pure (Right counts)
+
+-- the Wikidata links and the album facts read again (after update-json --links)
+envLinksReload :: AppM ()
+envLinksReload = do
+  env <- ask
+  liftIO readWikiStore >>= writeIORef (wikiLinksR env) . attachWiki
+  liftIO readDetailStore >>= writeIORef (albumFactsR env) . factsFor
+  rebuild
 
 -- also update folders and lists, update other metadata
 envUpdate :: Maybe Text -> Maybe Text -> Int -> AppM ()

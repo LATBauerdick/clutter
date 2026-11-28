@@ -38,6 +38,7 @@ library
       Listened
       Parse
       Provider
+      Refresh
       Related
       Render
       RenderAlbumsView
