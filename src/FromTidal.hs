@@ -172,10 +172,10 @@ readTidalReleases tinf = do
           (Just (toffset tenv))
           (Just "ClutterApp/0.1")
           (Just (accessToken tenv))
-  putTextLn "-----------------Getting Favorite Albums from Tidal-----"
+  putTextLn "tidal: getting favourite albums"
   res <- runClientM tquery (tclient tenv)
   case res of
-    Left err -> putTextLn $ "Error: " <> show err
+    Left err -> putTextLn $ "tidal error: " <> show err
     Right _ -> pure ()
 
   let rs = case res of
@@ -189,7 +189,7 @@ readTidalReleasesCache :: FilePath -> IO [Release]
 readTidalReleasesCache fn = do
   res <- releasesFromCacheFile fn
   case res of
-    Left err -> putTextLn $ "Error: " <> show err
+    Left err -> putTextLn $ "tidal error: " <> show err
     Right _ -> pure ()
 
   let rs = case res of
@@ -200,7 +200,7 @@ readTidalReleasesCache fn = do
 
 releasesFromCacheFile :: FilePath -> IO (Either String WTidal)
 releasesFromCacheFile fn = do
-  putTextLn "-----------------Getting Favorite Albums from Tidal Cache-----"
+  pass
   (eitherDecode <$> readFileLBS fn) :: IO (Either String WTidal)
 
 getReleases :: WTidal -> [Release]
@@ -291,10 +291,9 @@ readTidalDropped fn =
 
 readTidalStore :: FilePath -> IO [Release]
 readTidalStore fn = do
-  putTextLn $ "-----------------Getting Tidal Albums from the store " <> toText fn <> "-----"
   res <- eitherDecode <$> readFileLBS fn
   case res of
-    Left err -> putTextLn ("Error: " <> toText err) >> pure []
+    Left err -> putTextLn ("tidal store " <> toText fn <> ": " <> toText err) >> pure []
     Right st -> pure . mapMaybe toRelease . M.elems $ storeAlbums st
  where
   toRelease e = do

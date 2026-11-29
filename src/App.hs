@@ -42,12 +42,10 @@ import Env (
   envInit,
   envRefreshPlays,
   envReloadLog,
-  envTidalConnect,
   envTidalReload,
   envJellyfinReload,
   envDiscogsReload,
   envLinksReload,
-  envUpdate,
   envUpdateAlbum,
   envGetAlbum,
   envRefreshAlbum,
@@ -130,21 +128,6 @@ type API1 =
     :> QueryParam "sortBy" Text
     :> QueryParam "sortOrder" Text
     :> QueryParams "focus" Text
-    :> Get '[HTML] RawHtml
-
-type API2 =
-  "provider"
-    :> "discogs"
-    :> QueryParam "token" Text
-    :> QueryParam "username" Text
-    :> QueryParam "nreleases" Int -- update last n releases, all if null
-    :> QueryParam "release" Int -- get another release into the database
-    :> Get '[HTML] RawHtml
-
-type API3 =
-  "provider"
-    :> "tidal"
-    :> QueryParam "nalbums" Int -- update last n tidal albums, all if null
     :> Get '[HTML] RawHtml
 
 type API4 =
@@ -564,8 +547,6 @@ instance ToJSON ReqJ
 type ClutterAPI =
   API0
     :<|> API1
-    :<|> API2
-    :<|> API3
     :<|> API4
     :<|> API5
     :<|> API6
@@ -648,8 +629,6 @@ clutterServer :: FilePath -> ServerT ClutterAPI AppM
 clutterServer sd =
   serveAlbum
     :<|> serveAlbums
-    :<|> serveDiscogs
-    :<|> serveTidal
     :<|> (serveAlbumq :<|> serveAlbumrefresh)
     :<|> serveAlbumsq
     :<|> serveParamsq
@@ -681,7 +660,6 @@ clutterServer sd =
   decodeListQuery ln msb mso fs = do
     -- listName sortBy sortOrder focusItems
     env <- ask
-    liftIO $ print ("-------decodeListQuery " :: Text, ln, msb, mso, fs)
 
     -- get ids from either list or tags (#tag)
     ly <- readIORef (layerR env)
@@ -741,7 +719,6 @@ clutterServer sd =
   -- dropped by any focus filter
   serveListenedq :: Text -> Maybe Text -> Maybe Text -> [Text] -> AppM ListenedJ
   serveListenedq y msb mso fs = do
-    liftIO . putTextLn $ "-------serveListenedq " <> y
     env <- ask
     es <- readIORef (playsR env)
     ly <- readIORef (layerR env)
@@ -776,7 +753,6 @@ clutterServer sd =
     [Text] ->
     AppM AlbumsJ
   serveAlbumsq ln msb mso fs = do
-    liftIO . putTextLn $ "-------serveAlbumsq " <> ln
     aids <- decodeListQuery ln msb mso fs
     envr <- envGetEnvr
     -- gl <- asks getList
@@ -790,8 +766,6 @@ clutterServer sd =
             )
             . V.toList
             $ aids
-    liftIO . putTextLn $ "-------serveAlbumsq: first 3 elements from [(album, locs)] of list " <> ln
-    liftIO . print . take 3 $ la
     ly <- asks layerR >>= readIORef
     let asj = AlbumsJ{listName = ln, lalbums = la, lversions = [versionLabels ly (albums envr) (albumID a) | (a, _) <- la]}
     pure asj
@@ -803,7 +777,6 @@ clutterServer sd =
   -- as update-tidal-albums.py --take does (held from then on, like a played non-favourite)
   serveAlbumq :: AlbumKey -> AppM AlbumJ
   serveAlbumq i0 = do
-    liftIO $ print ("-------serveAlbumq " :: Text, i0)
     ly <- asks layerR >>= readIORef
     let i = case i0 of
           C _ -> rowOfName ly i0
@@ -1640,7 +1613,6 @@ clutterServer sd =
 
   serveParamsq :: AppM ParamsJ
   serveParamsq = do
-    liftIO $ print ("-------serveParamsq " :: Text)
     now <- liftIO getZonedTime -- `debugId`
     let dtl = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
     ms <- envUpdateMenuParams
@@ -1653,7 +1625,6 @@ clutterServer sd =
 
   serveReq :: Maybe Text -> AppM ReqJ
   serveReq r = do
-    liftIO $ print ("-------serveReq " :: Text, r)
     now <- liftIO getZonedTime
     let dtl = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
     let sj =
@@ -1677,13 +1648,12 @@ clutterServer sd =
       Just "jellyfin" -> answer <$> liftIO (refreshGuarded (runSource env) Jellyfin)
       -- every album, not only the new ones: minutes (Jellyfin takes about 40 ms per album)
       Just "jellyfinfull" -> answer <$> liftIO (refreshGuarded (const (runApp env (refreshJellyfin ["--full"]))) Jellyfin)
-      _ -> liftIO (print r) >> pure sj
+      _ -> liftIO (hPutStrLn stderr ("req: unknown " <> show r)) >> pure sj
 
   -- "+ Tidal" on an album page: the album into the Tidal collection, then the update from
   -- Tidal, so the album comes back as a favourite with the date it was added
   serveTidaladd :: Int -> AppM ReqJ
   serveTidaladd tid = do
-    liftIO $ print ("-------serveTidaladd " :: Text, tid)
     now <- liftIO getZonedTime
     let sj = ReqJ{reqTime = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now, reqInfo = "", reqResult = 1}
     ran <- liftIO . try $ readProcessWithExitCode "python3" ["scripts/tidal-favourite.py", show tid] ""
@@ -1704,7 +1674,6 @@ clutterServer sd =
 
   serveNodeplay :: Int -> Maybe Text -> AppM ReqJ
   serveNodeplay tid mm = do
-    liftIO $ print ("-------serveNodeplay " :: Text, tid, mm)
     now <- liftIO getZonedTime
     let dtl = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
     base <- liftIO bluosBase
@@ -1767,14 +1736,13 @@ clutterServer sd =
 
   serveAlbump :: AlbumKey -> AppM AlbumJ
   serveAlbump i = do
-    liftIO $ print ("-------serveAlbump " :: Text, i)
     -- a Tidal or Apple album is played as it is: refreshing it through
     -- envUpdateAlbum would re-read Discogs folders and lists
     known <- asks albumsR >>= readIORef
     ma <- case M.lookup i known of
       Just a | not (isDiscogs (albumID a)) -> pure (Just a)
       _ -> envUpdateAlbum i
-    maybe (print ("no Album" :: Text)) updateAlbumsPlayed ma
+    maybe (liftIO (hPutStrLn stderr ("played: no album " <> show i))) updateAlbumsPlayed ma
     -- the album again, now with this play in its dates
     ma' <- case ma of
       Just a -> Just . fromMaybe a . M.lookup i <$> (asks albumsR >>= readIORef)
@@ -1786,14 +1754,11 @@ clutterServer sd =
 
   serveApp :: AppM RawHtml
   serveApp = do
-    now <- liftIO getZonedTime -- `debugId`
-    liftIO $ print $ ("-------serveApp " :: Text) <> show now
     html <- renderApp "Clutter Prototype"
     pure . RawHtml $ L.renderBS html
 
   serveAlbum :: AlbumKey -> AppM RawHtml
   serveAlbum a = do
-    liftIO $ print ("-------serveAlbum " :: Text, a)
     now <- liftIO getZonedTime -- `debugId`
     ma <- envUpdateAlbum a
     html <- renderAlbumView ma now
@@ -1808,26 +1773,6 @@ clutterServer sd =
   serveAlbums ln msb mso fs = do
     aids <- decodeListQuery ln msb mso fs
     html <- renderAlbumsView ln fs aids
-    pure . RawHtml $ L.renderBS html
-
-  serveDiscogs :: Maybe Text -> Maybe Text -> Maybe Int -> Maybe Int -> AppM RawHtml
-  serveDiscogs token username nreleases release = do
-    liftIO $ print ("------Updating from Discogs" :: Text, token, username, nreleases, release)
-    envUpdate token username (fromMaybe 0 nreleases)
-    let ln :: Text; ln = "Discogs"
-    gl <- asks getList
-    aids <- gl ln
-    html <- renderAlbumsView ln [] aids
-    pure . RawHtml $ L.renderBS html
-
-  serveTidal :: Maybe Int -> AppM RawHtml
-  serveTidal nalbums = do
-    liftIO $ print ("------Connecting to Tidal" :: Text)
-    _ <- envTidalConnect (fromMaybe 0 nalbums)
-    let ln = "Tidal"
-    gl <- asks getList
-    aids <- gl ln
-    html <- renderAlbumsView ln [] aids
     pure . RawHtml $ L.renderBS html
 
 -- the player's address: CLUTTER_BLUOS, else the Node's mDNS name
@@ -2132,8 +2077,8 @@ updateAlbumsPlayed a = do
   dc <- envGetDiscogs
   case (key, dc) of
     (D rid, DiscogsSession ttok tu) -> updateDiscogsPlayed ttok tu rid a
-    (D _, _) -> putTextLn "-----no Discogs session, Discogs not updated"
-    _ -> liftIO . hPutStrLn stderr $ "listened: " <> show key <> " is not a Discogs release, no Discogs calls"
+    (D _, _) -> putTextLn "played: no Discogs session, Discogs not updated"
+    _ -> pass
   --
   -- a journal entry in Day One; the cover only if the download succeeded
   forM_ journal $ \jn -> do
@@ -2187,7 +2132,7 @@ updateDiscogsPlayed ttok tu rid a = do
 
   wantsFlag <- lookupEnv "CLUTTER_DISCOGS_WANTS"
   when (wantsFlag == Just "1") $ do
-    putTextLn "-----add to Discogs Want List (CLUTTER_DISCOGS_WANTS=1)"
+    putTextLn "played: adding to the Discogs Want List"
     -- see if this release is on Want list, and get current notes
     res <-
       ( eitherDecode . TLE.encodeUtf8 . TL.pack
@@ -2208,7 +2153,7 @@ updateDiscogsPlayed ttok tu rid a = do
         AppM (Either String WantsJ)
     case res of
       Left err -> putTextLn $ "Error decoding Want List: " <> show err
-      Right wants -> print wants -- pure ()
+      Right _ -> pass
     let tno = case res of
           Left _ -> ""
           Right wants -> wnotes wants
@@ -2240,9 +2185,9 @@ updateDiscogsPlayed ttok tu rid a = do
   let tfield = "7"
       tpls = "1" :: Text
   if albumInst a == 0
-    then putTextLn "-----not in the Discogs collection, Play Count not marked"
+    then pass
     else if albumPlays a > 0
-    then putTextLn "-----Play Count already marked on Discogs"
+    then pass
     else do
       exitCode4 <-
         liftIO $
@@ -2269,13 +2214,10 @@ startApp :: Int -> Bool -> IO ()
 startApp p offline = do
   sd <- resolveStaticDir
   ldir <- listenedDir
-  hPutStrLn stderr $ "logging plays to " <> ldir
+  hPutStrLn stderr $ "plays log: " <> ldir
   (notesDir, journal) <- playedEffects
   hPutStrLn stderr $
-    "Album Played also writes: a note in "
-      <> fromMaybe "(off)" notesDir
-      <> "; a Day One entry in "
-      <> fromMaybe "(off)" journal
+    "played: note " <> fromMaybe "off" notesDir <> ", Day One " <> fromMaybe "off" journal
   -- the self-refreshing cache (src/Refresh.hs): serve from the snapshots at once; only a
   -- source with no snapshot at all is fetched before serving
   unless offline $ do
@@ -2283,7 +2225,7 @@ startApp p offline = do
     forM_ missing $ \s -> do
       hPutStrLn stderr $ "no " <> toString (sourceName s) <> " snapshot in cache/: fetching it before serving"
       runScript "./update-json" [sourceFlag s] >>= either (hPutStrLn stderr . toString) (const pass)
-  env <- envInit True
+  env <- envInit
   -- the files' quality of the file albums that share an album with another version (Slice 9)
   _ <- forkIO $ threadDelay 20000000 >> fillFileQuality env
   if offline
@@ -2400,7 +2342,7 @@ resolveStaticDir = do
   --- stderr, not stdout: stdout is block-buffered once redirected to a log file,
   --- so a warning printed there can sit unflushed for the life of the process.
   if haveBundle
-    then hPutStrLn stderr $ "serving static assets from " <> sd
+    then hPutStrLn stderr $ "static: " <> sd
     else
       hPutStrLn stderr $
         "WARNING: no index.js under "

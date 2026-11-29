@@ -89,7 +89,7 @@ readJellyfinStore = do
         Left err -> hPutStrLn stderr ("Jellyfin albums " <> fn <> ": " <> err) $> JellyfinStore (web "") M.empty
         Right (StoreFile w as) -> do
           let as' = M.mapKeys T.toLower as
-          hPutStrLn stderr $ "read " <> show (M.size as') <> " Jellyfin albums from " <> fn
+          hPutStrLn stderr $ "jellyfin: " <> show (M.size as') <> " albums"
           pure (JellyfinStore (web w) as')
 
 -- playing times in seconds, where Jellyfin has one

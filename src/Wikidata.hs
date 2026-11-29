@@ -62,8 +62,7 @@ readWikiStore = do
         Left err -> hPutStrLn stderr ("Wikidata store " <> fn <> ": " <> err) $> emptyWikiStore
         Right ws -> do
           hPutStrLn stderr $
-            "read Wikidata store " <> fn <> ": " <> show (M.size (wsAlbums ws)) <> " album keys, "
-              <> show (M.size (wsArtists ws)) <> " artist keys"
+            "wikidata: " <> show (M.size (wsAlbums ws)) <> " albums, " <> show (M.size (wsArtists ws)) <> " artists"
           pure ws
 
 -- a Discogs artist name without its disambiguation suffix: "John Williams (4)" -> "John Williams"

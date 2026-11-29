@@ -8,7 +8,6 @@ module Provider (
   readDiscogsListAids,
   readAlbum,
   readAlbumFrom,
-  readAlbums,
   readFolders,
   -- readLists,
   -- IO
@@ -63,7 +62,6 @@ import Types (
   Tidal (..),
   TidalInfo (..),
   envGetDiscogs,
-  envGetListName,
   getAMusic,
   getTidal,
  )
@@ -137,19 +135,8 @@ readAlbumFrom p aid = do
     DiscogsSession _ _ -> liftIO $ FD.readDiscogsRelease p lns aid
     _ -> pure Nothing
   let a = dToAlbum <$> d
-  putTextLn $ "Retrieved Discogs Album " <> "\"" <> maybe "Nothing" albumTitle a <> "\""
+  putTextLn $ "discogs: release " <> maybe "not found" albumTitle a
   pure a
-
-readAlbums :: Int -> AppM (Vector Album)
-readAlbums nreleases = do
-  lns <- asks listNamesR >>= readIORef
-  di <- envGetDiscogs
-  ds <- case di of
-    DiscogsFile fn -> liftIO $ FD.readDiscogsReleasesCache fn lns
-    _ -> liftIO $ FD.readDiscogsReleases di lns nreleases
-  let as = dToAlbum <$> ds
-  putTextLn $ "Total # Discogs Albums read: " <> show (length as)
-  pure $ V.fromList as
 
 readDiscogsAlbums :: Discogs -> Map Text Int -> IO (Vector Album)
 readDiscogsAlbums di lns = do
@@ -157,14 +144,12 @@ readDiscogsAlbums di lns = do
     DiscogsFile fn -> FD.readDiscogsReleasesCache fn lns
     _ -> FD.readDiscogsReleases di lns 0
   let as = dToAlbum <$> ds
-  putTextLn $ "Total # Discogs Albums read: " <> show (length as)
+  putTextLn $ "discogs: " <> show (length as) <> " releases"
   pure $ V.fromList as
 
 readDiscogsListAids :: Int -> AppM (Vector AlbumKey)
 readDiscogsListAids i = do
   di <- envGetDiscogs
-  ln <- envGetListName i
-  putTextLn $ "-----------------Getting List " <> show i <> " >>" <> fromMaybe "???" ln <> "<< from Discogs-----"
   liftIO $ V.map D <$> FD.readDiscogsListAids di i
 
 readFolders :: AppM (Map Text Int)
@@ -359,7 +344,7 @@ readTidalAlbums p = do
     TidalFile fn -> FT.readTidalReleasesCache fn
     _ -> FT.readTidalReleases (getTidal p)
   let as = toAlbum <$> ds
-  putTextLn $ "Total # Tidal Albums: " <> show (length as)
+  putTextLn $ "tidal: " <> show (length as) <> " albums"
   -- print $ drop (length as - 4) as
   pure $ V.fromList as
 
@@ -399,5 +384,5 @@ readAMusicAlbums p = do
   ds <- FA.readAMusicReleases (getAMusic p)
   let as = toAlbum <$> ds
   -- print as
-  putTextLn $ "Total # Apple Music Albums: " <> show (length as)
+  unless (null as) $ putTextLn $ "apple music: " <> show (length as) <> " albums"
   pure $ V.fromList as

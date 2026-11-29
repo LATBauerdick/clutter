@@ -104,7 +104,7 @@ readDiscogs = go 1 M.empty
         when (n == 1) $ hPutStrLn stderr ("no Discogs cache at " <> fn <> " -- no labels/styles")
         when (n > 1) $
           hPutStrLn stderr $
-            "read Discogs details from " <> show (n - 1) <> " cache files: " <> show (M.size acc) <> " releases"
+            "details: discogs " <> show (M.size acc) <> " releases"
         pure acc
       else
         eitherDecode <$> readFileLBS fn >>= \case
@@ -191,8 +191,7 @@ readTidal = do
                   , Just f <- [parseMaybe parseTidal v]
                   ]
           hPutStrLn stderr $
-            "read Tidal details from " <> fn <> ": " <> show (M.size facts) <> " of "
-              <> show (M.size m) <> " albums"
+            "details: tidal " <> show (M.size facts) <> "/" <> show (M.size m)
           pure facts
 
 -- store and lookup ------------------------------------------------------------------------
@@ -227,8 +226,7 @@ readLengths = do
                   , Just e <- [parseMaybe entry x]
                   ]
           hPutStrLn stderr $
-            "read album lengths from " <> fn <> ": " <> show (M.size (M.filter (isJust . fst) m))
-              <> " of " <> show (M.size m) <> " releases have one"
+            "lengths: " <> show (M.size (M.filter (isJust . fst) m)) <> "/" <> show (M.size m)
           pure m
  where
   releases :: Value -> Parser (Map Text Value)

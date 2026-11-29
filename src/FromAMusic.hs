@@ -193,7 +193,6 @@ ramr fget off
   | otherwise = do
       res <- fget off
       let (rs, next, tot) = maybe ([], -1, 0) getReleases res
-      putTextLn $ "-----------------Got " <> show (if next == 0 then off + length rs else next) <> " of " <> show tot <> " Library Albums from Apple Music -----"
       pure $
         if next > 0
           then Just (rs, next)
@@ -211,9 +210,6 @@ getAMusicReleasesCache off = do
   let handler :: SomeException -> IO (Either String WAMusic)
       handler ex = pure $ Left ("Caught exception reading file! " <> show ex)
   res <- catch ((eitherDecode <$> readFileLBS fn) :: IO (Either String WAMusic)) handler
-  case res of
-    Left err -> putTextLn $ "Error: " <> show err
-    Right _ -> pure ()
   pure $ case res of
     Left _ -> Nothing
     Right a -> Just a
@@ -241,10 +237,10 @@ getAMusicReleases ainf off = do
               (Just "ClutterApp/0.1")
               (Just ("Bearer " <> devt))
               (Just mut)
-  putTextLn "-----------------Getting Library Albums from Apple Music -----"
+  putTextLn "apple music: getting library albums"
   res <- runClientM aquery (mkClientEnv m (BaseUrl Https "api.music.apple.com" 443 "v1"))
   case res of
-    Left err -> putTextLn $ "Error: " <> show err
+    Left err -> putTextLn $ "apple music error: " <> show err
     Right _ -> pure ()
   pure $ case res of
     Left _ -> Nothing

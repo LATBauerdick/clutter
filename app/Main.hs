@@ -6,7 +6,6 @@ module Main where
 
 import Relude
 import System.Environment (getArgs, getProgName)
-import System.IO (hPutStrLn)
 import qualified Relude.Unsafe as Unsafe
 -- import qualified Data.Text as T
 
@@ -41,16 +40,3 @@ process offline args =
     "-o" : rest -> process True rest
     [port] -> startApp (readInt port) offline
     _ -> usage >> exitFailure
-
-main' :: IO ()
-main' = do
-  args <- System.Environment.getArgs
-  putStrLn "Clutter app starting... arguments are:"
-  name <- getProgName
-  hPutStrLn stderr $ "usage: " ++ name ++ " <port number>"
-
-  let p = case args of
-         [ps] -> fromMaybe 8080 $ readMaybe ps :: Int
-         _ -> 8080
-
-  startApp p False

@@ -5,12 +5,10 @@
 {-# OPTIONS_GHC -Wno-missing-fields #-}
 
 module Env (
-  envUpdate,
   envInit,
   envUpdateAlbum,
   envGetAlbum,
   envRefreshAlbum,
-  envTidalConnect,
   envTidalReload,
   envJellyfinReload,
   envDiscogsReload,
@@ -42,7 +40,6 @@ import Provider (
   readAMusicAlbums,
   readAlbum,
   readAlbumFrom,
-  readAlbums,
   readDiscogsAlbums,
   readDiscogsFolders,
   readDiscogsListAids,
@@ -88,7 +85,6 @@ import Types (
   rowOfName,
   Tidal (..),
   TidalInfo (..),
-  envGetDiscogs,
   envGetEnvr,
   pLocList,
  )
@@ -107,78 +103,21 @@ data TokJ = TokJ
   deriving (Generic, Show)
 instance FromJSON TokJ
 
--- get authorization info from a text file
-getProviders :: IO (Tidal, Tidal, AMusic, Discogs, Discogs)
+-- the snapshot readers and the Discogs credentials (tok.json), for the live calls left:
+-- "Update this album", Played, the Want list
+getProviders :: IO (Tidal, AMusic, Discogs, Discogs)
 getProviders = do
-  ejson <- (decode <$> readFileLBS "tok.json") :: IO (Maybe TokJ)
-  -- ts <- case ejson of
-  --   Nothing -> exitFailure
-  --   -- putTextLn $ "Error: " <> show err
-  --   -- putTextLn "Failed to parse JSON"
-  --   Just x -> pure x
-  let ts = fromJust ejson
-  -- jsonData <- B.readFile "tok.json"
-  -- let mts = eitherDecode jsonData :: Maybe TokJ
-  -- let ts = fromJust mts
+  ts <- fromJust . decode <$> readFileLBS "tok.json" :: IO TokJ
   let appleMusicDevToken = amt ts
       appleMusicUserToken = aky ts
       discogsDevToken = tok ts
       discogsUserName = usr ts
-      jellyfinAPIKey = jky ts
-      tidalUserId = fromMaybe 0 $ readMaybe (toString $ tid ts) :: Int
-      tidalSessionId = tsi ts
-      tidalCountryCode = tcc ts
-      tidalAccessToken = tdt ts
-  -- t <- readFileBS "tok.dat" -- for debug, get from file with authentication data
-  -- let ts :: [Text]
-  --     ts = words . decodeUtf8 $ t
-  --     appleMusicDevToken = fromJust $ ts !!? 0 -- t6
-  --     appleMusicUserToken = fromJust $ ts !!? 1 -- t7
-  --     discogsDevToken = fromJust $ ts !!? 2
-  --     discogsUserName = fromJust $ ts !!? 3
-  --     jellyfinAPIKey = fromJust $ ts !!? 4
-  --     tidalUserId = fromMaybe 0 $ readMaybe (toString . fromJust $ ts !!? 5) :: Int
-  --     tidalSessionId = fromJust $ ts !!? 6 -- t3
-  --     tidalCountryCode = fromJust $ ts !!? 7 -- t4
-  --     tidalAccessToken = fromJust $ ts !!? 8 -- t5
   pure
-    ( Tidal $ TidalSession tidalUserId tidalSessionId tidalCountryCode tidalAccessToken
-    , Tidal $ TidalFile "cache/traw.json" -- Tidal from cache
+    ( Tidal $ TidalFile "cache/traw.json" -- Tidal from cache
     , AMusic $ AMusicSession appleMusicDevToken appleMusicUserToken
     , DiscogsSession discogsDevToken discogsUserName
     , DiscogsFile "cache/" -- Discogs from cache
     )
-
-envTidalConnect :: Int -> AppM Env
-envTidalConnect _nalbums = do
-  -- (_, tidal, aMusic, _, _) <- liftIO getProviders
-  (_, tidal, aMusic, dci, _) <- liftIO getProviders
-
-  env <- ask
-  oldAlbums <- readIORef $ baseR env
-  vta <- liftIO $ readTidalAlbums tidal
-  vma <- liftIO $ readAMusicAlbums aMusic
-  newFolders <- readFolders
-  let tidalAlbums = M.fromList $ (\a -> (albumID a, a)) <$> V.toList vta
-  let aMusicAlbums = M.fromList $ (\a -> (albumID a, a)) <$> V.toList vma
-  writeIORef (baseR env) (oldAlbums <> tidalAlbums <> aMusicAlbums)
-  rebuild
-  allAlbums <- readIORef (albumsR env)
-
-  -- reread Discogs lists info
-  lm <- liftIO $ readDiscogsLists dci
-  -- reread folder album ids
-  let fm :: Map Text (Int, Vector AlbumKey)
-      fm = readFolderAids newFolders allAlbums
-  let allLists = lm <> fm
-  _ <- M.traverseWithKey (\n (i, vi) -> putTextLn $ show n <> "--" <> show i <> ": " <> show (length vi)) allLists
-
-  _ <- writeIORef (listsR env) allLists
-  _ <- writeIORef (listNamesR env) $ M.fromList . map (\(ln, (lid, _)) -> (ln, lid)) $ M.toList allLists
-  _ <- writeIORef (sortNameR env) "Default"
-  _ <- writeIORef (sortOrderR env) Asc
-
-  pure env
 
 envUpdateMenuParams :: AppM MenuParams
 envUpdateMenuParams = do
@@ -237,7 +176,7 @@ envUpdateMenuParams = do
 envTidalReload :: AppM Int
 envTidalReload = do
   env <- ask
-  (_, tidalCached, _, _, _) <- liftIO getProviders
+  (tidalCached, _, _, _) <- liftIO getProviders
   vta <- liftIO $ readTidalAlbums tidalCached
   liftIO readWikiStore >>= writeIORef (wikiLinksR env) . attachWiki
   liftIO readDetailStore >>= writeIORef (albumFactsR env) . factsFor
@@ -294,7 +233,7 @@ envJellyfinReload = do
 envDiscogsReload :: AppM (Either Text (Int, Int))
 envDiscogsReload = do
   env <- ask
-  (_, _, _, _, dc) <- liftIO getProviders -- the cached snapshot, cache/
+  (_, _, _, dc) <- liftIO getProviders -- the cached snapshot, cache/
   fns <- liftIO $ readDiscogsFolders dc
   vda <- liftIO $ readDiscogsAlbums dc fns
   lm <- liftIO $ readDiscogsLists dc
@@ -329,52 +268,6 @@ envLinksReload = do
   liftIO readWikiStore >>= writeIORef (wikiLinksR env) . attachWiki
   liftIO readDetailStore >>= writeIORef (albumFactsR env) . factsFor
   rebuild
-
--- also update folders and lists, update other metadata
-envUpdate :: Maybe Text -> Maybe Text -> Int -> AppM ()
-envUpdate _tok _un nreleases = do
-  env <- ask
-
-  -- the albums as the readers gave them (Tidal's among them)
-  oldAlbums <- readIORef $ baseR env
-
-  -- update with the new discogs info
-  -- let discogs' = DiscogsSession (fromMaybe "" tok) (fromMaybe "" un)
-  -- putTextLn $ "-----------------Updating from " <> show discogs'
-  -- _ <- writeIORef (discogsR env) discogs'
-
-  -- reread Discogs folders info
-  newFolders <- readFolders
-
-  -- reread Discogs albums info, overwriting with changes
-  -- newAlbums <- if nreleases == 0
-  --                   then
-  --                     M.fromList . map (\a -> (albumID a, a)) . V.toList
-  --                       <$> readAlbums env
-  --                   else
-  --                     M.fromList . map (\a -> (albumID a, a)) . V.toList
-  --                       <$> readAlbums env nreleases
-  newAlbums <-
-    M.fromList . map (\a -> (albumID a, a)) . V.toList
-      <$> readAlbums nreleases
-  writeIORef (baseR env) (newAlbums <> oldAlbums)
-  rebuild
-  allAlbums <- readIORef (albumsR env)
-
-  -- reread Discogs lists info
-  dci <- envGetDiscogs
-  lm <- liftIO $ readDiscogsLists dci
-  -- reread folder album ids
-  let fm :: Map Text (Int, Vector AlbumKey)
-      fm = readFolderAids newFolders allAlbums
-  let allLists = lm <> fm
-  _ <- M.traverseWithKey (\n (i, vi) -> putTextLn $ show n <> "--" <> show i <> ": " <> show (length vi)) allLists
-
-  _ <- writeIORef (listsR env) allLists
-  _ <- writeIORef (listNamesR env) $ M.fromList . map (\(ln, (lid, _)) -> (ln, lid)) $ M.toList allLists
-  _ <- writeIORef (sortNameR env) "Default"
-  _ <- writeIORef (sortOrderR env) Asc
-  pure ()
 
 -- create list of [ <albumID>, (locList name, locList position) ]
 discogsLocList :: (Text, (Int, Vector AlbumKey)) -> [(AlbumKey, (Text, Int))]
@@ -439,20 +332,12 @@ rebuild = do
   writeIORef (tagsR env) (buildTags (M.elems am))
   writeIORef (shelfTagsR env) (buildTagsWith shelf am)
 
--- initialize Env
--- get info from Tidal
--- get folder, list, release info from Discogs or cached JSON, depending on flag c
+-- initialize Env from the snapshots in cache/ (the server refreshes them itself, src/Refresh.hs)
 -- we do not yet have the App Monad, so this is in the IO Monad instead
 --
-initInit :: Bool -> IO (Discogs, Map AlbumKey Album, Map Text Int, Map Text (Int, Vector AlbumKey), Text)
-initInit cached = do
-  (tidal, tidalCached, aMusic, dci, dci_) <- getProviders
-
-  let t = if cached then tidalCached else tidal
-  let dc = if cached then dci_ else dci
-  if cached
-    then putTextLn "-----------------using cached Discogs and Tidal collection info"
-    else putTextLn "-----------------reading Discogs and Tidal collection info from the web"
+initInit :: IO (Discogs, Map AlbumKey Album, Map Text Int, Map Text (Int, Vector AlbumKey), Text)
+initInit = do
+  (t, aMusic, dci, dc) <- getProviders
 
   -- read the map of Discogs folder names and ids
   -- fns :: Map Text Int
@@ -476,8 +361,8 @@ initInit cached = do
 
   pure (dci, albums', fns, lm, jsWeb jstore)
 
-envInit :: Bool -> IO Env
-envInit c = do
+envInit :: IO Env
+envInit = do
   -- set up the sort functions
   -- and populate the initial env maps from cache files
   --
@@ -490,12 +375,12 @@ envInit c = do
   --  albums' :: Map AlbumKey Album          -- map of Albums indexed with their IDs
   --  fns :: Map Text Int               -- map of folder names with their IDs
   --  lm :: Map Text (Int, Vector AlbumKey)  -- map of list names with IDs and contents
-  (dc, albums'', fns, lm, jweb) <- initInit c
+  (dc, albums'', fns, lm, jweb) <- initInit
 
   -- clutter's play log, attached to the albums before the tags index is built
   ldir <- listenedDir
   plays0 <- readPlays ldir
-  hPutStrLn stderr $ "read " <> show (length plays0) <> " plays from " <> ldir
+  hPutStrLn stderr $ "plays: " <> show (length plays0)
   -- Wikipedia/AllMusic links (docs/wikidata-plan.md), also re-attached by withPlays
   wstore <- readWikiStore
   -- facts for the album page (docs/album-page-plan.md, phase 1)
@@ -509,12 +394,12 @@ envInit c = do
         <> "(scripts/album-layer-migrate.py --write), so no album here has two versions"
   let plays' = plays0
   let (layer', albums', shelfTags') = derive alog plays' (attachWiki wstore) (factsFor dstore) albums''
-  hPutStrLn stderr $ "album layer: " <> show (M.size (lyVersions layer')) <> " albums with an id, " <> show (M.size (lyRow layer')) <> " keys shown as another's row"
+  hPutStrLn stderr $ "album layer: " <> show (M.size (lyVersions layer')) <> " albums, " <> show (M.size (lyRow layer')) <> " versions under another row"
 
   -- create the Tags index
   let tagsMap :: Map Text [AlbumKey]
       tagsMap = buildTags (M.elems albums')
-  putTextLn $ "----------------------envInit: " <> show (M.size tagsMap) <> " tags"
+  hPutStrLn stderr $ "tags: " <> show (M.size tagsMap)
 
   let fm :: Map Text (Int, Vector AlbumKey)
       fm = readFolderAids fns albums'
@@ -522,10 +407,7 @@ envInit c = do
   let lists' = lm <> fm
   let listNames' :: Map Text Int
       listNames' = M.fromList . map (\(ln, (lid, _)) -> (ln, lid)) $ M.toList lists'
-  _ <- M.traverseWithKey (\n (i, vi) -> putTextLn $ show n <> "--" <> show i <> ": " <> show (length vi)) lists'
   let lcs' = M.fromList . concatMap discogsLocList . filter (pLocList . fst) . M.toList $ lm
-  putTextLn "----------------------envInit: first 10 locs: "
-  print . take 10 . M.toList $ lcs'
 
   dr <- newIORef dc
   ar <- newIORef albums'
@@ -742,8 +624,6 @@ envUpdateAlbum aid = do
   ma'' <- case ma of
     Just a -> Just . fromMaybe a . M.lookup aid <$> readIORef (albumsR env)
     Nothing -> pure Nothing
-  putTextLn "----------------envUpdateAlbum-----------------------------"
-  print ma''
   pure ma''
 
 envPutAlbum :: Album -> AppM ()
@@ -768,7 +648,6 @@ envPutAlbum a = do
   let fm :: Map Text (Int, Vector AlbumKey)
       fm = readFolderAids newFolders am
   let allLists = lm <> fm
-  -- _ <- M.traverseWithKey (\n (i, vi) -> putTextLn $ show n <> "--" <> show i <> ": " <> show (length vi)) allLists
 
   _ <- writeIORef (listsR env) allLists
   writeIORef (listNamesR env) $ M.fromList . map (\(ln, (lid, _)) -> (ln, lid)) $ M.toList allLists

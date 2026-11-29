@@ -633,7 +633,7 @@ releasesFromDiscogsApi di nreleases = do
             r0 <- discogsGetReleases un 0 (Just "added") (Just "desc") (Just 1) (Just nreleases) (Just tok) userAgent
             let rs0 = getWr r0
             pure rs0
-  putTextLn $ "-----------------Getting Collection from Discogs (asked for " <> show nreleases <> " releases)-----"
+  putTextLn $ "discogs: getting the collection (" <> show nreleases <> " releases)"
   res <- runClientM query dc
   case res of
     Left err -> pure $ Left (show err)
@@ -641,7 +641,6 @@ releasesFromDiscogsApi di nreleases = do
 
 releasesFromCacheFile :: FilePath -> IO (Either String [WRelease])
 releasesFromCacheFile fn = do
-  putTextLn "-----------------Getting Collection from Discogs Cache-----"
   -- every collection page update-json left, draw1.json, draw2.json, ... in order: as many
   -- as Discogs had pages of 500 (4 at 1,770 releases, 5 above 2,000)
   names <- listDirectory fn
@@ -655,7 +654,7 @@ readDiscogsReleasesCache :: FilePath -> Map Text Int -> IO [Release]
 readDiscogsReleasesCache fn lns = do
   res <- liftIO $ releasesFromCacheFile fn
   case res of
-    Left err -> putTextLn $ "Error: " <> show err
+    Left err -> putTextLn $ "discogs error: " <> show err
     Right _ -> pure ()
   let rs = case res of
         Left _ -> []
@@ -665,10 +664,10 @@ readDiscogsReleasesCache fn lns = do
 -- getting n Discogs Releases, all if n == 0
 readDiscogsReleases :: Discogs -> Map Text Int -> Int -> IO [Release]
 readDiscogsReleases di lns n = do
-  putTextLn "-----------------Getting Releases from Discogs-----"
+  putTextLn "discogs: getting releases"
   res <- liftIO $ releasesFromDiscogsApi di n
   case res of
-    Left err -> putTextLn $ "Error: " <> show err
+    Left err -> putTextLn $ "discogs error: " <> show err
     Right _ -> pure ()
   let rs = case res of
         Left _ -> []
@@ -693,7 +692,7 @@ releaseFromDiscogsApi di aid = do
       query :: ClientM WReleases
       query = do
         discogsGetRelease un aid (Just tok) userAgent
-  putTextLn $ "-----------------Getting Release " <> show aid <> " from Discogs-----"
+  putTextLn $ "discogs: getting release " <> show aid
   res <- runClientM query dc
   case res of
     Left err -> pure $ Left (show err)
@@ -718,14 +717,13 @@ readDiscogsLists :: Discogs -> IO (Map Text (Int, Vector Int))
 readDiscogsLists di = do
   res <- case di of
     DiscogsFile fn -> do
-      putTextLn "-----------------Getting Lists from Discogs Cache-----"
       listsFromCacheFile fn
     _ -> do
-      putTextLn "-----------------Getting Lists from Discogs-----"
+      putTextLn "discogs: getting lists"
       listsFromDiscogsApi di
 
   case res of
-    Left err -> putTextLn $ "Error: " <> show err
+    Left err -> putTextLn $ "discogs error: " <> show err
     Right _ -> pure ()
   let ls :: [WList]
       ls = case res of
@@ -775,10 +773,10 @@ foldersFromCacheFile fn =
 readDiscogsFolders :: Discogs -> IO (Map Text Int)
 readDiscogsFolders di = do
   -- get list and folder names and ids
-  putTextLn "-----------------Getting Folders from Discogs-----"
+  putTextLn "discogs: getting folders"
   res <- foldersFromDiscogsApi di
   case res of
-    Left err -> putTextLn $ "Error: " <> show err
+    Left err -> putTextLn $ "discogs error: " <> show err
     Right _ -> do pure ()
   let fs :: [WList]
       fs = case res of
@@ -791,10 +789,9 @@ readDiscogsFolders di = do
 readDiscogsFoldersCache :: FilePath -> IO (Map Text Int)
 readDiscogsFoldersCache fn = do
   -- get list and folder names and ids
-  putTextLn "-----------------Getting Folders from Discogs Cache-----"
   res <- foldersFromCacheFile fn
   case res of
-    Left err -> putTextLn $ "Error: " <> show err
+    Left err -> putTextLn $ "discogs error: " <> show err
     Right _ -> do pure ()
   let fs :: [WList]
       fs = case res of
@@ -836,7 +833,7 @@ readDiscogsListAids di i = do
           readWLItemsCache fn'
         DiscogsSession tok _ -> readWLItems tok i
       case res of
-        Left err -> putTextLn $ "Error: " <> show err
+        Left err -> putTextLn $ "discogs error: " <> show err
         Right _ -> pure ()
 
       -- F.traverse_ print $ take 5 . wlitems $ ls
@@ -866,11 +863,10 @@ readBoxListAids di = do
   let i = 1627102
   res <- case di of
     DiscogsFile fn -> do
-      putTextLn "-----------------Getting Box List from Discogs Cache-----"
       let fn' = fn <> "l" <> show i <> "-raw.json"
       readWLItemsCache fn'
     DiscogsSession tok _ -> do
-      putTextLn "-----------------Getting Box List from Discogs-----"
+      putTextLn "discogs: getting box list"
       readWLItems tok i
 
   case res of
@@ -897,18 +893,17 @@ readDiscogsListAidsWithComments di i = do
       query = discogsGetList i (Just tok) userAgent
   res <- liftIO $ runClientM query dc
   case res of
-    Left err -> putTextLn $ "Error: " <> show err
+    Left err -> putTextLn $ "discogs error: " <> show err
     Right _ -> pure ()
   let aids = (\WLAid {wlaid = aid, wlcomment = c} -> (aid, c)) <$> V.fromList (wlitems (fromRight (WLItems []) res))
   pure aids
 
 readListAidsWithCommentsCache :: FilePath -> Int -> IO (Vector (Int, Maybe Text))
 readListAidsWithCommentsCache fn i = do
-  putTextLn $ "-----------------Getting List " <> show i <> " with comments from Discogs Cache-----"
   let fn' = fn <> "l" <> show i <> "-raw.json"
   res <- readWLItemsCache fn'
   case res of
-    Left err -> putTextLn $ "Error: " <> show err
+    Left err -> putTextLn $ "discogs error: " <> show err
     Right _ -> pure ()
   let aids = (\WLAid {wlaid = aid, wlcomment = c} -> (aid, c)) <$> V.fromList (wlitems (fromRight (WLItems []) res))
   pure aids
