@@ -1125,3 +1125,44 @@ body { margin: 0; }
 .list-more { text-align: center; margin: 18px 0 40px; }
 /* the ids on an album page, to type into "Open an album by id" */
 .av-ids { font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: #6a6a70; user-select: all; }
+
+/* ---- list cards (docs/list-view-proposal.md): a clean cover, the facts in one line below.
+   The older .album-thumb / .cover-* / .rat / .plays rules above now serve only the old
+   server-rendered pages. ---- */
+.main .albums { margin: 18px 20px 0 16px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 22px 16px; }
+.cards-s .cards { grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 16px 12px; }
+.tile { position: relative; min-width: 0; }
+.tile-cover { display: block; width: 100%; aspect-ratio: 1; padding: 0; border: 0; border-radius: 6px; overflow: hidden; background: #eeeeef; cursor: pointer; }
+.tile-img, .tile-img:hover { display: block; width: 100%; height: 100%; object-fit: cover; padding: 0; border-radius: 0; box-shadow: none; }
+.tile-text { padding: 7px 1px 0 1px; }
+.tile-text > p { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; line-height: 1.3; }
+.tile-title { font-size: 14px; color: #1d1d1f; }
+.tile-artist { font-size: 12px; color: #55555a; }
+.tile-played { font-size: 12px; color: #6b6b70; }
+.tile-text > p.tile-facts { display: flex; justify-content: space-between; gap: 8px; margin-top: 3px; font-size: 12px; color: #8a8a90; }
+.tile-vers { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tile-vers a:link, .tile-vers a:visited { color: inherit; text-decoration: none; }
+.tile-vers a:hover { color: #5b5bd6; text-decoration: underline; }
+.tile-pos { color: #55555a; }
+.tile-marks { flex: none; }
+.tile-stars { color: #d9a400; letter-spacing: -1px; }
+/* played: a small dot -- grey for once (paler for before the log), blue for more than once */
+.tile-plays { margin-left: 5px; font-size: 9px; vertical-align: 1px; color: #9a9aa0; }
+.tile-early { color: #d4d4d8; }
+.tile-again { color: #5b5bd6; }
+/* a record of several discs: their number in a folded corner of the cover (as Roon does) */
+.tile-cover { position: relative; }
+.tile-discs { position: absolute; top: 0; right: 0; width: 0; height: 0; border-top: 34px solid rgba(40, 40, 44, .78); border-left: 34px solid transparent; }
+.tile-discs span { position: absolute; top: -32px; right: 4px; font-size: 12px; font-weight: 600; color: white; }
+.cards-s .tile-discs { border-top-width: 28px; border-left-width: 28px; }
+.cards-s .tile-discs span { top: -27px; right: 3px; font-size: 11px; }
+.cards-s .tile-title { font-size: 12.5px; }
+.cards-s .tile-artist, .cards-s .tile-played, .cards-s .tile-text > p.tile-facts { font-size: 11px; }
+/* the hover card sits under the whole tile, so the tile's own lines and links stay free */
+.tile .hov-album-info { top: calc(100% - 2px); left: -6px; width: calc(100% + 12px); min-width: 200px; }
+.tile:hover .hov-album-info { opacity: 1; pointer-events: auto; }
+.hov-loc { border: 0; background: none; padding: 0; font: inherit; color: #5b5bd6; cursor: pointer; }
+.hov-loc:hover { text-decoration: underline; }
+.album-sel .tile-cover { outline: 4px solid #5b5bd6; outline-offset: -4px; }
+.album-sel .tile-img { opacity: .6; }

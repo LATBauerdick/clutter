@@ -55,3 +55,11 @@ export const isClamped = (sel) => () => {
 
 // the browser's own "are you sure?" dialog (native on iPad and iPhone too): true for OK
 export const confirmBox = (msg) => () => window.confirm(msg);
+
+// a small setting kept in this browser (the cover size); storage may be off, then ""
+export const saveSetting = (k) => (v) => () => {
+  try { localStorage.setItem(k, v); } catch (e) {}
+};
+export const loadSetting = (k) => () => {
+  try { return localStorage.getItem(k) || ""; } catch (e) { return ""; }
+};

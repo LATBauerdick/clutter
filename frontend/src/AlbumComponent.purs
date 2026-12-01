@@ -29,7 +29,7 @@ import Data.Foldable (all)
 import Data.String.CodeUnits (toCharArray)
 import Data.Set as Set
 import RenderTopMenu (shownAlbums)
-import GetStuff (confirmBox, getUrl, postStrings, getNow, _encodeURIComponent, initHistory, pushHistory, historyBack, historyForward, onPopState, onNearBottom, focusSel, isClamped, saveView, loadView)
+import GetStuff (confirmBox, getUrl, postStrings, getNow, _encodeURIComponent, initHistory, pushHistory, historyBack, historyForward, onPopState, onNearBottom, focusSel, isClamped, saveView, loadView, saveSetting)
 import Render (render)
 import Quality (bestVersion)
 
@@ -551,6 +551,9 @@ handleAction = case _ of
       Left _ -> H.modify_ _ { notice = Just "Add to Tidal: no answer" }
   -- bulk Keep: select albums in a list, then mark them all at once
   ToggleSelect -> H.modify_ \st -> st { selecting = not st.selecting, selected = (Set.empty :: Set.Set String) }
+  ToggleCardSize -> do
+    st <- H.modify \s -> s { smallCards = not s.smallCards }
+    H.liftEffect (saveSetting "clutter.cards" (if st.smallCards then "small" else "large"))
   SelectAlbum aid -> H.modify_ \st -> st { selected = if Set.member aid st.selected then Set.delete aid st.selected else Set.insert aid st.selected }
   SelectShown -> H.modify_ \st -> st { selected = Set.fromFoldable (map _.albumID (shownAlbums st)) }
   SelectNone -> H.modify_ _ { selected = (Set.empty :: Set.Set String) }

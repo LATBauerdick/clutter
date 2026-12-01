@@ -12,6 +12,8 @@ module GetStuff ( confirmBox
                 , focusSel
                 , isClamped
                 , saveView
+                , saveSetting
+                , loadSetting
                 , loadView
                 ) where
 
@@ -73,3 +75,6 @@ foreign import loadView :: Effect String
 
 -- the browser's "are you sure?" dialog: true for OK
 foreign import confirmBox :: String -> Effect Boolean
+
+foreign import saveSetting :: String -> String -> Effect Unit
+foreign import loadSetting :: String -> Effect String

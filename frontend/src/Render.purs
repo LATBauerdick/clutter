@@ -24,7 +24,7 @@ import Halogen.HTML.Events as HE
 
 import Data.DateTime (DateTime)
 import Data.Formatter.DateTime (formatDateTime)
-import Data.String (take, drop, length, indexOf, contains, stripPrefix, joinWith, toLower, split, trim) as S
+import Data.String (take, drop, length, contains, stripPrefix, joinWith, toLower, split, trim) as S
 import Data.String.Common (replaceAll)
 import Data.String.Pattern (Pattern(..), Replacement(..))
 
@@ -111,10 +111,10 @@ render state =
 
   renderListView :: forall m. H.ComponentHTML Action () m
   renderListView =
-    HH.div  [ HP.class_ $ HH.ClassName "albums" ]
+    HH.div  [ HP.class_ $ HH.ClassName (if state.smallCards then "albums cards-s" else "albums") ]
             ( [ HH.div
-                [ HP.class_ $ HH.ClassName "row"]
-                ( map (\(Tuple i a) -> renderAlbumTN i a) $ take state.shownMax $ zip idxs  as )
+                [ HP.class_ $ HH.ClassName "cards" ]
+                ( map renderAlbumTN $ take state.shownMax as )
               ]
               -- a long list draws its cards in steps (State.shownMax): more as the page
               -- nears its end, or with this button
@@ -124,35 +124,103 @@ render state =
                             [ HH.text ("Show more · " <> show state.shownMax <> " of " <> show (length as) <> " shown") ] ] ])
             )
     where as = shownAlbums state -- what the search box lets through
-          idxs = if pLocList state.listName
-            then replicate (length as) 0
-            else range 1 (length as)
 
-  renderAlbumTN :: forall m. Int -> Album -> H.ComponentHTML Action () m
-  renderAlbumTN idx' a =
-    let idx = maybe idx' snd a.albumShelf in
+  tc :: forall r i. String -> HP.IProp ( class :: String | r ) i
+  tc = HP.class_ <<< HH.ClassName
+
+  -- a card in a list (docs/list-view-proposal.md): the cover with nothing on it, then
+  -- title, artist and one line of facts
+  renderAlbumTN :: forall m. Album -> H.ComponentHTML Action () m
+  renderAlbumTN a =
     -- in select mode (bulk Keep) a click on the cover selects the album instead of opening it
-    HH.div [ HP.class_ $ HH.ClassName (if state.selecting && Set.member a.albumID state.selected then "album-thumb album-sel" else "album-thumb") ]
-      [ HH.div [ HP.class_ $ HH.ClassName "cover-container" ] (
-          [ HH.div [ HP.class_ $ HH.ClassName "cover-img" ]
-              [ HH.button [ HE.onClick \_ -> if state.selecting then SelectAlbum a.albumID else ShowAlbum (a.albumID) ]
-                [ HH.img [ HP.src (if a.albumCover == "" then "/icons/no-cover.png" else a.albumCover)
-                          , HP.alt "cover image"
-                          , HP.class_ $ HH.ClassName "cover-image"
-                          -- a list has thousands: fetch a cover when it comes near the window
-                          , HP.attr (HH.AttrName "loading") "lazy"
-                          ]
-                ]
-              ]
-          ] <> renderBadges idx a
-        )
-      -- , HH.span [ HP.class_ $ HH.ClassName "hovtext" ]
-      --       [ HH.text a.albumTitle
-      --       , HH.text a.albumArtist
-      --       ]
+    HH.div [ tc (if state.selecting && Set.member a.albumID state.selected then "tile album-sel" else "tile") ]
+      [ HH.button [ tc "tile-cover", HE.onClick \_ -> if state.selecting then SelectAlbum a.albumID else ShowAlbum (a.albumID) ]
+          $ [ HH.img [ HP.src (if a.albumCover == "" then "/icons/no-cover.png" else a.albumCover)
+                   , HP.alt "cover image"
+                   , tc "tile-img"
+                   -- a list has thousands: fetch a cover when it comes near the window
+                   , HP.attr (HH.AttrName "loading") "lazy"
+                   ]
+          ] <> ( case discsOf a of
+                   -- a record of several discs: their number in the cover's corner
+                   Just (Tuple what n) -> [ HH.span [ tc "tile-discs", HP.title (show n <> " × " <> what) ] [ HH.span_ [ HH.text (show n) ] ] ]
+                   Nothing -> [] )
+      , HH.div [ tc "tile-text" ] $
+          [ HH.p [ tc "tile-title" ] [ HH.text a.albumTitle ]
+          , HH.p [ tc "tile-artist" ] [ HH.text (artistOf a) ]
+          ] <> ( case a.albumPlayedAt of
+                   -- in the Listened views: when this play was, "2026-11-01 13:50"
+                   Just p -> [ HH.p [ tc "tile-played" ]
+                                    [ HH.text $ replaceAll (Pattern "T") (Replacement " ") (S.take 16 p) ] ]
+                   Nothing -> [] )
+            <> [ renderFacts a ]
       , renderHovAlbumInfo a
-      , renderAlbumInfo a
       ]
+
+  -- a version's name as the card says it: the server's label ("Vinyl", "Tidal",
+  -- "Files · imspl", "Apple Music") or, for an album of one, its format
+  shortVersion :: String -> String
+  shortVersion f
+    | S.take 5 f == "Files" || f == "Jellyfin" = "Files"
+    | f == "Apple Music" || f == "AppleMusic" = "Apple"
+    | f == "Streaming" = "Stream"
+    | otherwise = S.trim (fromMaybe f (head (S.split (Pattern ",") f)))
+
+  -- a record of several discs: the server writes a Discogs format with a quantity as
+  -- "Vinyl, Vinyl x 2, LP" (FromDiscogs); the first such part, as (name, number)
+  discsOf :: Album -> Maybe (Tuple String Int)
+  discsOf a
+    | S.take 1 a.albumID /= "D" = Nothing
+    | otherwise = head (mapMaybe part (S.split (Pattern ",") a.albumFormat))
+    where
+    part s = case S.split (Pattern " x ") (S.trim s) of
+      [ n, q ] | Just i <- fromString q, i > 1 -> Just (Tuple n i)
+      _ -> Nothing
+
+  -- the card's line of facts. Left: on a shelf the record's position, then the versions
+  -- held -- the record's name opens Discogs, "Tidal" the Tidal app. Right: the rating
+  -- where there is one, and a tick for played, two for played more than once.
+  renderFacts :: forall m. Album -> H.ComponentHTML Action () m
+  renderFacts a =
+    HH.p [ tc "tile-facts" ]
+      [ HH.span [ tc "tile-vers" ] (pos <> between (map ver labels))
+      , HH.span [ tc "tile-marks" ] (stars <> plays)
+      ]
+    where
+    labels0 = case a.albumVersions of
+      Just vs | length vs > 1 -> nub (map shortVersion vs)
+      _ -> [ shortVersion a.albumFormat ]
+    -- the face's record says how many discs it has: "Vinyl ×2"
+    labels = case discsOf a of
+      Just (Tuple what n) ->
+        let rec = fromMaybe "" (find (not <<< isStream) labels0)
+        in map (\l -> if l == rec then what <> " ×" <> show n else l) labels0
+      Nothing -> labels0
+    between xs = concat (mapWithIndex (\i x -> if i == 0 then [ x ] else [ HH.text " · ", x ]) xs)
+    isStream l = elem l [ "Tidal", "Files", "Apple", "Qobuz", "Stream" ]
+    ver l
+      | l == "Tidal", Just tid <- a.albumTidal, tid /= "" =
+          HH.a [ HP.href ("tidal://album/" <> tid), HP.title "Open in the Tidal app" ] [ HH.text l ]
+      | not (isStream l) && S.take 1 a.albumID == "D" && a.albumURL /= "" =
+          HH.a [ HP.href a.albumURL, HP.target "_blank", HP.title "Open on Discogs" ] [ HH.text l ]
+      | otherwise = HH.text l
+    pos = if not (pLocList state.listName) then [] else
+      case map snd a.albumShelf <|> a.albumLocIdx of
+        Just i -> [ HH.span [ tc "tile-pos" ] [ HH.text ("#" <> show i) ], HH.text " · " ]
+        Nothing -> []
+    stars = if a.albumRating < 1 || a.albumRating > 5 then [] else
+      [ HH.span [ tc "tile-stars", HP.title (show a.albumRating <> (if a.albumRating == 1 then " star" else " stars")) ]
+                [ HH.text (S.joinWith "" (replicate a.albumRating "★")) ] ]
+    -- plays from clutter's play log; albumPlays also holds plays from before the log
+    np = length a.albumListenedDates
+    early = a.albumPlays > np
+    last' = S.take 10 (fromMaybe "" (head a.albumListenedDates))
+    plays
+      | np == 0 && early = [ HH.span [ tc "tile-plays tile-early", HP.title "Played before the log" ] [ HH.text "●" ] ]
+      | np == 0 = []
+      | np == 1 && not early = [ HH.span [ tc "tile-plays", HP.title ("Played once, " <> last') ] [ HH.text "●" ] ]
+      | otherwise = [ HH.span [ tc "tile-plays tile-again", HP.title ("Played " <> show np <> " times, last " <> last' <> (if early then " (also before the log)" else "")) ]
+                              [ HH.text "●" ] ]
 
   -- the artists' display names, without the Discogs "(n)" suffix, where the backend sends them
   artistOf :: Album -> String
@@ -162,39 +230,32 @@ render state =
 
   renderHovAlbumInfo :: forall m. Album -> H.ComponentHTML Action () m
   renderHovAlbumInfo a =
-    -- a card under the cover while the pointer is on it: title and artist in full (the
-    -- lines under the cover cut them off), then year and format, the plays, the location
+    -- a card under the tile while the pointer is on it: title and artist in full (the
+    -- lines under the cover cut them off), then year and versions, the plays, and the
+    -- location -- a click shows that shelf
     let np = length a.albumListenedDates
-        fmt = fromMaybe "" (head (S.split (Pattern ",") a.albumFormat))
         year = if a.albumReleased == "0" then "" else S.take 4 a.albumReleased
+        vers = case a.albumVersions of
+          Just vs | length vs > 1 -> S.joinWith ", " vs
+          _ -> shortVersion a.albumFormat
         plays = if np == 0 then (if a.albumPlays > 0 then "played before the log" else "not played yet")
                 else "played " <> show np <> (if np == 1 then " time" else " times") <> " · last "
                      <> S.take 10 (fromMaybe "" (head a.albumListenedDates))
         loc = case a.albumShelf of
-          Just (Tuple shelf i) -> shelf <> " · #" <> show i
-          Nothing -> ""
-        meta t = if t == "" then [] else [ HH.p [ HP.class_ $ HH.ClassName "hov-meta" ] [ HH.text t ] ]
+          Just (Tuple shelf i) ->
+            [ HH.p [ tc "hov-meta" ]
+                [ HH.button [ tc "hov-loc", HE.onClick \_ -> ShowListSort (AlbumList (Just shelf)) "Default" Asc, HP.title ("Show " <> shelf) ]
+                            [ HH.text (shelf <> " · #" <> show i) ] ] ]
+          Nothing -> []
+        meta t = if t == "" then [] else [ HH.p [ tc "hov-meta" ] [ HH.text t ] ]
     in
-    HH.div [ HP.class_ $ HH.ClassName "hov-album-info" ] $
-           [ HH.p [ HP.class_ $ HH.ClassName "hov-title" ] [ HH.text a.albumTitle ]
-           , HH.p [ HP.class_ $ HH.ClassName "hov-artist" ] [ HH.text (artistOf a) ]
+    HH.div [ tc "hov-album-info" ] $
+           [ HH.p [ tc "hov-title" ] [ HH.text a.albumTitle ]
+           , HH.p [ tc "hov-artist" ] [ HH.text (artistOf a) ]
            ]
-           <> meta (S.joinWith " · " (filter (_ /= "") [ year, fmt ]))
+           <> meta (S.joinWith " · " (filter (_ /= "") [ year, vers ]))
            <> meta plays
-           <> meta loc
-
-  renderAlbumInfo :: forall m. Album -> H.ComponentHTML Action () m
-  renderAlbumInfo a =
-    HH.div [ HP.class_ $ HH.ClassName "album-info" ] $
-           [ HH.p [ HP.class_ $ HH.ClassName "album-title"]
-                  [ HH.text a.albumTitle ]
-           , HH.p [ HP.class_ $ HH.ClassName "album-artist"]
-                  [ HH.text (artistOf a) ]
-           ] <> case a.albumPlayedAt of
-                  -- in the Listened views: when this play was, "2026-11-01 13:50"
-                  Just p -> [ HH.p [ HP.class_ $ HH.ClassName "album-played" ]
-                                   [ HH.text $ replaceAll (Pattern "T") (Replacement " ") (S.take 16 p) ] ]
-                  Nothing -> []
+           <> loc
 
   -- the album page, laid out after Roon's (docs/album-page-plan.md, design A, phase 0):
   -- one view for a Discogs release (D…) and for a stream without one (T…, A…)
@@ -1014,302 +1075,3 @@ render state =
           [ HH.h2 [ ] [ HH.text "...server is working..." ] ]
         ]
       ]
-
-  renderBadges :: forall m. Int -> Album -> Array (H.ComponentHTML Action () m)
-  renderBadges idx a =
-    [ rbIndex idx
-    , rbVersions a
-    , rbFormat a
-    , rbTidal a
-    , rbAMusic a
-    , rbJellyfin a
-    , rbRating a
-    , rbPlays a
-    , rbLocation a
-    ]
-
-  -- an album with more than one version: how many, which on hover ("Vinyl, Tidal, Files · imspl")
-  rbVersions :: forall m. Album -> H.ComponentHTML Action () m
-  rbVersions a = case a.albumVersions of
-    Just vs | length vs > 1 ->
-      HH.div [ HP.class_ (HH.ClassName "vers"), HP.title (show (length vs) <> " versions: " <> S.joinWith ", " vs) ]
-             [ HH.text ("×" <> show (length vs)) ]
-    _ -> HH.div_ []
-
-  rbIndex :: forall m. Int -> H.ComponentHTML Action () m
-  rbIndex idx =
-    HH.div  [ HP.class_ $ HH.ClassName "idx"
-            -- , HC.style do
-            --     let idxColor :: Color
-            --         idxColor = rgb 0xfd 0x7e 0x14
-            --     backgroundColor idxColor
-            ]
-            [ HH.text $ " " <> show idx <> " " ]
-
-  rbFormat :: forall m. Album -> H.ComponentHTML Action () m
-  rbFormat a = do
-    let f = a.albumFormat
-        isInfixOf :: String -> String -> Boolean
-        isInfixOf p s = S.indexOf (Pattern p) s /= Nothing
-        c
-          | f == "CD-R" = 'r'
-          | "Vinyl" `isInfixOf` f && "Box Set" `isInfixOf` f = 'b'
-          | "Vinyl, Vinly" `isInfixOf` f = 'b'
-          | "Vinyl" `isInfixOf` f = 'v'
-          | "SACD" `isInfixOf` f = 'g'
-          | "CD" `isInfixOf` f && "Box Set" `isInfixOf` f = 'd'
-          | "CD" `isInfixOf` f = 'c'
-          | "DVD" `isInfixOf` f = 'e'
-          | "Hybrid" `isInfixOf` f = 'c'
-          | f == "Streaming" = 's'
-          | f == "Files" = 'f'
-          | f == "Jellyfin" = 'f'
-          | f == "Tidal" = 't'
-          | f == "AppleMusic" = 'a'
-          | otherwise = 'x'
-
-    HH.div [ HP.class_ $ HH.ClassName "cover-obackground" ]
-      [ HH.a [ HP.href a.albumURL]
-        case c of
-          'v' ->
-            [ HH.span [ HP.class_ $ HH.ClassName "fas fa-record-vinyl fa-sm" ] [] ]
-          't' ->
-            [ HH.img
-                [ HP.src (state.menu.params.muhq <> "icons/tidal-is.png"), HP.alt "T"
-                , HP.class_ $ HH.ClassName "cover-oimage"
-                ]
-            ]
-          'a' ->
-            [ HH.img
-                [ HP.src (state.menu.params.muhq <> "icons/am-icon.png"), HP.alt "A"
-                , HP.class_ $ HH.ClassName "cover-oimage"
-                ]
-            ]
-          'b' ->
-            [ HH.span [ HP.class_ $ HH.ClassName "far fa-clone fa-sm" ] [] ]
-          'c' ->
-            [ HH.img
-                [ HP.src (state.menu.params.muhq <> "icons/cd-icon.png"), HP.alt "CD"
-                , HP.class_ $ HH.ClassName "cover-oimage"
-                ]
-            ]
-            -- [ HH.span [ HP.class_ $ HH.ClassName "fas fa-compact-disc fa-sm" ] [] ]
-          'd' ->
-            [ HH.span
-                [ HP.class_ $ HH.ClassName "fa-stack fa-sm" ]
-                [ HH.span [ HP.class_ $ HH.ClassName "fa fa-square-o fa-stack-1x" ] []
-                , HH.span [ HP.class_ $ HH.ClassName "fa fa-compact-disc fa-stack-1x" ] []
-                ]
-            ]
-          'e' ->
-            [ HH.img
-                [ HP.src (state.menu.params.muhq <> "icons/dvd-icon.png"), HP.alt "T"
-                , HP.class_ $ HH.ClassName "cover-oimage"
-                ]
-            ]
-          'f' ->
-            [ HH.span [ HP.class_ $ HH.ClassName "far fa-file-audio fa-sm" ] [] ]
-          'g' ->
-            [ HH.img
-                [ HP.src (state.menu.params.muhq <> "icons/sacd-icon.png"), HP.alt "SACD"
-                , HP.class_ $ HH.ClassName "cover-oimage"
-                ]
-            ]
-          'r' ->
-            [ HH.img
-                [ HP.src (state.menu.params.muhq <> "icons/cd-r-icon.png"), HP.alt "CDR"
-                , HP.class_ $ HH.ClassName "cover-oimage"
-                ]
-            ]
-          's' ->
-            [ HH.span [ HP.class_ $ HH.ClassName "fas fa-wifi fa-sm" ] [] ]
-          _ ->
-            [ HH.text a.albumFormat ]
-    ]
-
-  rbTidal :: forall m. Album -> H.ComponentHTML Action () m
-  rbTidal a = case a.albumTidal of
-    Nothing -> HH.div_ []
-    Just tid -> if a.albumFormat == "Tidal" then HH.div_ [] else -- don't show if just Tidal
-      HH.div [ HP.class_ $ HH.ClassName "cover-obackground1" ]
-      [ HH.a
-        -- [ HP.href ("https://listen.tidal.com/album/" <> tid)]
-        [ HP.href ("tidal://album/" <> tid)]
-        [ HH.img
-          [ HP.src (state.menu.params.muhq <> "icons/tidal-is.png")
-          , HP.alt "T"
-          , HP.class_ $ HH.ClassName "cover-oimage"
-          ]
-        ]
-      ]
-
-  rbAMusic :: forall m. Album -> H.ComponentHTML Action () m
-  rbAMusic a = case a.albumAMusic of
-    Nothing -> HH.div_ []
-    Just amid -> if a.albumFormat == "AppleMusic" then HH.div_ [] else -- don't show if just Apple Music
-      HH.div [ HP.class_ $ HH.ClassName "cover-obackground3" ]
-      [ HH.a
-        [ HP.href if S.take 2 amid == "l."
-              then "https://music.apple.com/library/albums/" <> amid
-              else "music://music.apple.com/us/album/" <> amid
-              -- else "https://music.apple.com/us/album/" <> amid
-        ]
-        [ HH.img
-          [ HP.src (state.menu.params.muhq <> "icons/am-icon.png")
-          , HP.alt "A"
-          , HP.class_ $ HH.ClassName "cover-oimage"
-          ]
-        ]
-      ]
-
-  rbJellyfin :: forall m. Album -> H.ComponentHTML Action () m
-  rbJellyfin a = case a.albumJellyfin of
-    Nothing -> HH.div_ []
-    Just jid -> if a.albumFormat == "Jellyfin" || state.menu.params.mjellyfin == "" then HH.div_ [] else -- don't show if just Jellyfin
-      HH.div [ HP.class_ $ HH.ClassName "cover-obackground4"]
-      [ HH.a
-        [ HP.href (state.menu.params.mjellyfin <> "/web/#/details?id=" <> jid)]
-        [ HH.img
-            [ HP.src (state.menu.params.muhq <> "icons/jellyfin-icon.png"), HP.alt "J"
-            , HP.class_ $ HH.ClassName "cover-oimage"
-            ]
-        ]
-      ]
-
-  rbRating :: forall m. Album -> H.ComponentHTML Action () m
-  rbRating a = case a.albumRating of
-    1 ->  HH.div [ HP.class_ $ HH.ClassName "rat" ]
-            [ HH.i [ HP.class_ $ HH.ClassName "fa fa-star fa-sm" ] []
-            , HH.i [ HP.class_ $ HH.ClassName "fa fa-star-o fa-sm"
-                    , HP.style "color:lightgray" ] []
-            , HH.i [ HP.class_ $ HH.ClassName "fa fa-star-o fa-sm"
-                    , HP.style "color:lightgray" ] []
-            , HH.i [ HP.class_ $ HH.ClassName "fa fa-star-o fa-sm"
-                    , HP.style "color:lightgray" ] []
-            , HH.i [ HP.class_ $ HH.ClassName "fa fa-star-o fa-sm"
-                    , HP.style "color:lightgray" ] []
-            ]
-    2 ->  HH.div [ HP.class_ $ HH.ClassName "rat" ]
-            [ HH.i [ HP.class_ $ HH.ClassName "fa fa-star fa-sm" ] []
-            , HH.i [ HP.class_ $ HH.ClassName "fa fa-star fa-sm" ] []
-            , HH.i [ HP.class_ $ HH.ClassName "fa fa-star-o fa-sm"
-                    , HP.style "color:lightgray" ] []
-            , HH.i [ HP.class_ $ HH.ClassName "fa fa-star-o fa-sm"
-                    , HP.style "color:lightgray" ] []
-            , HH.i [ HP.class_ $ HH.ClassName "fa fa-star-o fa-sm"
-                    , HP.style "color:lightgray" ] []
-            ]
-    3 ->  HH.div [ HP.class_ $ HH.ClassName "rat" ]
-            [ HH.i [ HP.class_ $ HH.ClassName "fa fa-star fa-sm" ] []
-            , HH.i [ HP.class_ $ HH.ClassName "fa fa-star fa-sm" ] []
-            , HH.i [ HP.class_ $ HH.ClassName "fa fa-star fa-sm" ] []
-            , HH.i [ HP.class_ $ HH.ClassName "fa fa-star-o fa-sm"
-                    , HP.style "color:lightgray" ] []
-            , HH.i [ HP.class_ $ HH.ClassName "fa fa-star-o fa-sm"
-                    , HP.style "color:lightgray" ] []
-            ]
-    4 ->  HH.div [ HP.class_ $ HH.ClassName "rat" ]
-            [ HH.i [ HP.class_ $ HH.ClassName "fa fa-star fa-sm" ] []
-            , HH.i [ HP.class_ $ HH.ClassName "fa fa-star fa-sm" ] []
-            , HH.i [ HP.class_ $ HH.ClassName "fa fa-star fa-sm" ] []
-            , HH.i [ HP.class_ $ HH.ClassName "fa fa-star fa-sm" ] []
-            , HH.i [ HP.class_ $ HH.ClassName "fa fa-star-o fa-sm"
-                    , HP.style "color:lightgray" ] []
-            ]
-    5 ->  HH.div [ HP.class_ $ HH.ClassName "rat" ]
-            [ HH.i [ HP.class_ $ HH.ClassName "fa fa-star fa-sm" ] []
-            , HH.i [ HP.class_ $ HH.ClassName "fa fa-star fa-sm" ] []
-            , HH.i [ HP.class_ $ HH.ClassName "fa fa-star fa-sm" ] []
-            , HH.i [ HP.class_ $ HH.ClassName "fa fa-star fa-sm" ] []
-            , HH.i [ HP.class_ $ HH.ClassName "fa fa-star fa-sm" ] []
-            ]
-    _ -> HH.div_ []
-
-  rbPlays :: forall m. Album -> H.ComponentHTML Action () m
-  rbPlays a =
-    -- plays from clutter's play log; albumPlays is the Discogs field 7 mark, which also
-    -- holds plays from before the log began
-    let np = length a.albumListenedDates
-        early = a.albumPlays > np in
-    if np == 0 && early then
-      HH.div [ HP.class_ $ HH.ClassName "plays"]
-      [ HH.span_ [ HH.i [ HP.class_ $ HH.ClassName "far fa-check-circle", HP.style "color:lightgray" ] [] ]
-      , HH.span [ HP.class_ $ HH.ClassName "hovtext" ] [ HH.text "Played before the log" ]
-      ]
-    else if np > 0 then
-      HH.div [ HP.class_ $ HH.ClassName "plays"]
-      [ case np of
-      cnt | cnt == 1 -> HH.span_
-            [ HH.i [ HP.class_ $ HH.ClassName "far fa-check-circle" ] [] ]
-          | cnt == 2 -> HH.span_
-            [ HH.i [ HP.class_ $ HH.ClassName "fa fa-thermometer-1" ] [] ]
-          | cnt == 3 -> HH.span_
-            [ HH.i [ HP.class_ $ HH.ClassName "fa fa-thermometer-2" , HP.style "color:orange" ] [] ]
-          | cnt == 4 -> HH.span_
-            [ HH.i [ HP.class_ $ HH.ClassName "fa fa-thermometer-3" , HP.style "color:red" ] [] ]
-          | cnt >= 5 -> HH.span_
-            [ HH.i
-              [ HP.class_ $ HH.ClassName "fa fa-thermometer-4" , HP.style "color:red" ] [] ]
-      _ ->  HH.div_ []
-      , HH.span [ HP.class_ $ HH.ClassName "hovtext" ]
-          [ HH.text $ "Played " <> show np <> " times, last " <> S.take 10 (fromMaybe "" (head a.albumListenedDates)) <> (if early then " (also before the log)" else "") ]
-      ]
-    else HH.div_ []
-
-  rbLocation :: forall m. Album -> H.ComponentHTML Action () m
-  rbLocation a = case a.albumLocation of
-    Just loc ->
-      let shelf = "Box CDs" in
-      if S.contains (Pattern shelf) $ S.take 7 loc
-        then
-        -- treat CD Box special: this was a Discogs Release tagged with Loc C<id>
-          HH.div [ HP.class_ $ HH.ClassName "cover-obackground2" ]
-          [ HH.i [ HP.class_ $ HH.ClassName "fa fa-barcode" , HP.style "color:black" ] []
-          , HH.button
-            [ HP.class_ $ HH.ClassName "hovtext"
-            , HE.onClick \_ -> ShowListSort (AlbumList (Just shelf)) "Default" Asc ]
-            [ HH.text $ shelf <> " #" <> show (fromMaybe 0 a.albumLocIdx)
-            ]
-          ]
-        else
-        -- treat it as a URL...
-          HH.div [ HP.class_ $ HH.ClassName "cover-obackground2" ]
-            [ HH.i [ HP.class_ $ HH.ClassName "fa fa-barcode" , HP.style "color:red" ] []
-            , HH.span
-              [ HP.class_ $ HH.ClassName "hovtext" ] [ HH.text ""
-              , HH.a
-                  [ HP.class_ $ HH.ClassName "loclink"
-                  , HP.href loc
-                  ]
-                  [ HH.text $ loc
-                  ]
-              ]
-            ]
-    Nothing ->
-      case a.albumShelf of
-        Just (Tuple shelf ipos) ->
-          HH.div [ HP.class_ $ HH.ClassName "cover-obackground2" ]
-          [ HH.i [ HP.class_ $ HH.ClassName "fa fa-barcode" , HP.style "color:black" ] []
-          , HH.button
-            [ HP.class_ $ HH.ClassName "hovtext"
-            , HE.onClick \_ -> ShowListSort (AlbumList (Just shelf)) "Default" Asc ]
-            [ HH.text $ "" <> shelf <> " #" <> show ipos
-            ]
-          ]
-        Nothing ->
-          case a.albumLocation of
-            Just loc ->
-              -- just treat loc as an URL
-              HH.div [ HP.class_ $ HH.ClassName "cover-obackground2" ]
-                [ HH.i [ HP.class_ $ HH.ClassName "fa fa-barcode" , HP.style "color:red" ] []
-                , HH.span
-                  [ HP.class_ $ HH.ClassName "hovtext" ] [ HH.text "Location: "
-                  , HH.a
-                      [ HP.class_ $ HH.ClassName "loclink"
-                      , HP.href loc
-                      ]
-                      [ HH.text $ loc <> " #" <> show 12
-                      ]
-                  ]
-                ]
-            Nothing -> HH.div [] []

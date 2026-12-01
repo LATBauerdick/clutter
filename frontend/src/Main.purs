@@ -5,6 +5,8 @@ import Prelude
 import Data.Maybe (Maybe(..))
 import Data.Either (Either(..))
 import Data.Tuple (fst, snd)
+import Data.Array (mapWithIndex, index)
+import Effect.Class (liftEffect)
 import Data.Set as Set
 
 import Data.Argonaut.Decode (JsonDecodeError, decodeJson, parseJson)
@@ -15,7 +17,7 @@ import Effect.Class.Console as Console
 import Halogen.Aff as HA
 import Halogen.VDom.Driver (runUI)
 
-import GetStuff (getUrl, getNow)
+import GetStuff (getUrl, getNow, loadSetting)
 import Types (AlbumsJ, State, AlbumList(..), MenuState, MenuParams, ParamsJ, SortOrder(..), pageSize)
 
 import AlbumComponent (aComponent)
@@ -51,10 +53,12 @@ initialState = do -- should eventually be saved in preferences
   r <- getUrl (apiBaseUrl <> "albumsq/" <> ln)
   let lje = (decodeJson =<< parseJson r) :: Either JsonDecodeError AlbumsJ
   let lss = case lje of
-                      Right { lalbums: ls' } -> ls'
+                      Right { lalbums: ls', lversions: vs } ->
+                        mapWithIndex (\i a -> (fst a) { albumShelf = snd a, albumVersions = vs >>= \v -> index v i }) ls'
                       Left _ -> []
 
-      ls = map (\a -> (fst a) { albumShelf = (snd a) } ) lss
+      ls = lss
+  cards <- liftEffect (loadSetting "clutter.cards")
 
   let ms :: MenuState
       ms = { sortName : "Default"
@@ -72,6 +76,7 @@ initialState = do -- should eventually be saved in preferences
         , playFiles: false
         , selecting: false
         , selected: Set.empty
+        , smallCards: cards == "small"
         , shownMax: pageSize
         , notice: Nothing
         , confirmDrop: false

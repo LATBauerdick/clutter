@@ -279,6 +279,8 @@ renderTools state =
        ]
     <> (if null ffs then [] else [ HH.button [ cls "pill", HE.onClick \_ -> SetFocus [] ] [ HH.text "Clear" ] ])
     <> [ HH.span [ cls "grow" ] []
+       , HH.button [ cls "pill", HE.onClick \_ -> ToggleCardSize, HP.title "Small or large covers" ]
+                   [ HH.text ("Covers: " <> (if state.smallCards then "small" else "large")) ]
        -- bulk Keep: select mode, where a click on a cover selects it
        , HH.button [ cls (if state.selecting then "pill av-on" else "pill"), HE.onClick \_ -> ToggleSelect
                    , HP.title "Select albums in this list, then mark them all: Keep / Not for me" ]

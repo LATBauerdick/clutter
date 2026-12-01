@@ -282,6 +282,7 @@ type State =      { apiUrl :: String
                   , playFiles :: Boolean -- an album with a Tidal version and files: ▶ plays the files (the album page's chooser)
                   , selecting :: Boolean -- a list in select mode: a click on a cover selects it (bulk Keep)
                   , selected :: Set String -- the album ids selected; emptied whenever the list is loaded
+                  , smallCards :: Boolean -- a list's covers small (kept in this browser)
                   , shownMax :: Int -- a long list draws this many cards; more as the page is scrolled down
                   , loading :: Boolean
                   , albumID :: String
@@ -344,6 +345,7 @@ data Action = ToggleSortOrder
             | KeepAlbum String String -- album id; yes | no | unset: the keep mark (docs/jellyfin-plan.md)
             | TidalAdd String String -- album id, Tidal id: add the album to the Tidal collection (favourites)
             | ToggleSelect -- a list: select mode on or off
+            | ToggleCardSize -- a list: small or large covers
             | SelectAlbum String -- in select mode: this album in or out of the selection
             | SelectShown -- everything the list shows (what the search box lets through)
             | ShowMore -- a long list: draw the next cards (scrolled near the end, or the button)
