@@ -12,6 +12,19 @@ export const initHistory = () => {
   document.addEventListener("click", (e) => {
     const a = e.target && e.target.closest && e.target.closest('a[href="#"]');
     if (a) e.preventDefault();
+    // app links (tidal://, music://) go to the app from a hidden iframe, not as a link the
+    // page follows: Zen opens a link clicked in a pinned tab in a new tab, and that tab stays
+    // empty once the app has the link. The href stays, for hover and "Copy Link".
+    const app = !e.defaultPrevented && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey
+      && e.target && e.target.closest && e.target.closest('a[href^="tidal:"], a[href^="music:"]');
+    if (app) {
+      e.preventDefault();
+      const f = document.createElement("iframe");
+      f.style.display = "none";
+      f.src = app.getAttribute("href");
+      document.body.appendChild(f);
+      setTimeout(() => f.remove(), 2000);
+    }
   });
 };
 export const pushHistory = (i) => () => { history.pushState({ i: i }, ""); };
