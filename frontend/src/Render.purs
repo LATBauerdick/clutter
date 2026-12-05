@@ -178,13 +178,13 @@ render state =
       Just o -> HH.a ([ HP.href o.href, HP.title (o.title <> " · " <> v.l), tc "ver" ] <> (if o.app then [] else [ HP.target "_blank" ])) body
       Nothing -> HH.span [ tc "ver", HP.title v.l ] body
 
-  -- the order of an album's versions, the face rule's (LATB, 12-05): records, Tidal, files,
-  -- Apple Music, Qobuz (the server sends them so; sorted here too, for an older server)
+  -- the order of an album's versions (LATB, 12-05): records, files, Tidal, Apple Music,
+  -- Qobuz -- what he owns first (the server sends them so; sorted here too)
   versionRank :: VersionRef -> Int
   versionRank v = case S.take 1 v.k of
     "D" -> 0
-    "T" -> 1
-    "J" -> 2
+    "J" -> 1
+    "T" -> 2
     "A" -> 3
     "Q" -> 4
     _ -> 5
