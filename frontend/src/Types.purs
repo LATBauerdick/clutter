@@ -1,4 +1,5 @@
 module Types  ( Album
+              , VersionRef
               , ArtistRef
               , AlbumFacts
               , AlbumRef
@@ -68,6 +69,7 @@ pLocList (AlbumList xx) = maybe false xxx xx where
 type Album =      { albumID :: String
                   , albumAMusic :: Maybe String
                   , albumTidal :: Maybe String
+                  , albumQobuz :: Maybe String
                   , albumJellyfin :: Maybe String
                   , albumAdded :: Maybe String
                   , albumArtist :: String
@@ -91,8 +93,10 @@ type Album =      { albumID :: String
                   , albumArtists :: Maybe (Array ArtistRef)
                   , albumShelf :: Maybe (Tuple String Int)
                   , albumPlayedAt :: Maybe String -- set in the Listened views: the time of this play
-                  , albumVersions :: Maybe (Array String) -- set from the list's lversions: the album's versions ("Vinyl", "Tidal", "Files · imspl"); none or [] for an album of one
+                  , albumVersions :: Maybe (Array VersionRef) -- set from the list's lversions: the album's versions, key and label ("Vinyl", "Tidal", "Files · imspl"); none or [] for an album of one
                   }
+-- one version of an album as the list names it: its key (D…, T…, A…, Q…, J…) and label
+type VersionRef = { k :: String, l :: String }
 type ArtistRef =  { arName :: String -- without the Discogs "(n)" suffix
                   , arKey :: String
                   , arWiki :: Maybe String
@@ -126,6 +130,7 @@ type AlbumXJ =    { xid :: String
                   , xfacts :: AlbumFacts
                   , xrelated :: Related
                   , xloc :: Maybe (Tuple String Int) -- location list and position in it
+                  , xlocs :: Maybe (Array (Tuple String (Tuple String Int))) -- the album's other records: key, location list and position
                   , xstreams :: Maybe (Array String) -- Tidal / Apple albums linked to this release in clutter's log (T…, A…)
                   , xcandidates :: Maybe (Array CandV) -- for a file album: albums it may be a version of
                   , xfiles :: Maybe (Array FileV) -- file albums on the server that are versions of this album
@@ -234,14 +239,14 @@ type AlbumJ =     { aid :: String
 
 type AlbumsJ =    { listName :: String
                   , lalbums :: Array (Tuple Album (Maybe (Tuple String Int)))
-                  , lversions :: Maybe (Array (Array String)) -- row by row (an older backend: none)
+                  , lversions :: Maybe (Array (Array VersionRef)) -- row by row (an older backend: none)
                   }
 
 -- /api/listenedq: AlbumsJ, one row per play, plus the time of each play
 type ListenedJ =  { listName :: String
                   , lalbums :: Array (Tuple Album (Maybe (Tuple String Int)))
                   , lplayed :: Array String
-                  , lversions :: Maybe (Array (Array String))
+                  , lversions :: Maybe (Array (Array VersionRef))
                   }
 
 newtype AlbumList = AlbumList (Maybe  String)

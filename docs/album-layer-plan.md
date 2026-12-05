@@ -769,3 +769,28 @@ primary image; a master's main release's).
   no cover → the Calliope LP cover from Discogs on the page and in the server's
   album → "Update this album" with a stand-in Jellyfin that has an image →
   Jellyfin's cover. The Discogs image loads without a login (600×600 JPEG).
+
+### Slice 12 — every version shown, with its mark (asked for and built 2026-12-05)
+
+LATB linked an Apple Music and a Qobuz album to a Tidal-only album and could not see them: the cards said "Tidal", the Versions block left them out, Qobuz had no link anywhere. The cause was the store distinction leaking into the model: a version clutter has no details of (an Apple or Qobuz album only linked) was not treated as a version. By The model above it is one.
+
+- `versionLabels` sends each row's versions as `{k, l}` (key and label) and counts linked Apple Music and Qobuz albums (`lversions`; the frontend's `albumVersions :: Array VersionRef`).
+- The card's facts line shows each version as a small mark of its kind plus its name (a record by its format: vinyl, CD, SACD, …; Tidal, Apple, Qobuz, files), each a link where it lives: Discogs, the Tidal and Music apps, Qobuz's web player, Jellyfin. Two editions of one service are one entry ("Tidal ×2"). Small covers show the marks only.
+- The Versions block lists linked versions as "Apple Music · linked ↗" (↗ opens the app or player, × takes it off), each row with its mark; "Open in" gets Qobuz.
+- Standard order everywhere (LATB): records, Tidal, Apple Music, Qobuz, files. The hover card shows the versions the same way, with full names ("Files · imspl").
+- Every record in Versions shows its place (shelf and position, or its CD box), a click shows that shelf: `xlocs` beside `xloc`.
+- No "linked" word: a version clutter has no details of is just a version; its ↗ says so in the tooltip.
+- New icons `qobuz-icon.svg`, `files-icon.svg`, `record-icon.svg` (generic marks, not the services' logos).
+- Before this, from 12-05 too: the link box takes a stream on any album (a Tidal-only album its Apple Music album), `c223710`.
+
+### Slice 13 — the album as the row (proposed 2026-12-05, LATB: next slice)
+
+Today the server has no album object: a list row is the **face version's** own record (`D…`, `T…`, `J…`), decorated by `attachAlbums` with the album's streams (one `albumTidal`, `albumAMusic`, `albumQobuz`: the first of each), files and tags. The list behaves as a list of albums, but the row's key, the page's address and every action are a version's — the Volodos page is a `T…` page. Slice 12 made the versions visible without changing that.
+
+The step that finishes the model:
+
+- **Row key = the album.** A row carries the `C` id (an album of one version keeps its version key, or gets a `C` id too — to decide) and an explicit list of versions (key, kind, service, edition, held or linked, quality); the single stream fields go.
+- **Album pages by album:** `/album/C…`, the version picked inside the page (as the Versions block already does); a version's own page stays reachable.
+- **An album with no held version** (only an Apple link, say) can exist as a row.
+- **Touches:** the list and page endpoints, `attachAlbums`, the album page (`AlbumComponent`, `Render`), plays (a play names a version; the album's total is already by `C`), tags and rating (already against the `C` id), the scripts that read rows.
+- Check: on a scratch log every list has the same rows as before; each row's key is a `C` id or a lone version; plays, tags and ratings per album unchanged; old version-key URLs still open their album.

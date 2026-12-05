@@ -1153,8 +1153,8 @@ body { margin: 0; }
 .tile-again { color: #5b5bd6; }
 /* a record of several discs: their number in a folded corner of the cover (as Roon does) */
 .tile-cover { position: relative; }
-.tile-discs { position: absolute; top: 0; right: 0; width: 0; height: 0; border-top: 34px solid rgba(40, 40, 44, .78); border-left: 34px solid transparent; }
-.tile-discs span { position: absolute; top: -32px; right: 4px; font-size: 12px; font-weight: 600; color: white; }
+.tile-discs { position: absolute; top: 0; right: 0; width: 0; height: 0; border-top: 34px solid rgba(40, 40, 44, .38); border-left: 34px solid transparent; }
+.tile-discs span { position: absolute; top: -32px; right: 4px; font-size: 12px; font-weight: 600; color: white; text-shadow: 0 0 3px rgba(0, 0, 0, .6); }
 .cards-s .tile-discs { border-top-width: 28px; border-left-width: 28px; }
 .cards-s .tile-discs span { top: -27px; right: 3px; font-size: 11px; }
 .cards-s .tile-title { font-size: 12.5px; }
@@ -1166,3 +1166,29 @@ body { margin: 0; }
 .hov-loc:hover { text-decoration: underline; }
 .album-sel .tile-cover { outline: 4px solid #5b5bd6; outline-offset: -4px; }
 .album-sel .tile-img { opacity: .6; }
+
+/* the versions in a card's facts line (12-05): a mark of each kind with its name; small
+   cards show the marks only */
+.tile-vers { display: inline-flex; align-items: center; }
+.tile-vers .ver { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.tile-vers .ver-sep, .hov-vers .ver-sep { white-space: pre; }
+.hov-vers { display: flex; flex-wrap: wrap; align-items: center; row-gap: 2px; }
+.hov-vers .ver { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; color: inherit; }
+.hov-vers .ver-icon { width: 14px; height: 14px; object-fit: contain; padding: 0; border-radius: 2px; }
+.tile-vers .ver-icon { width: 13px; height: 13px; object-fit: contain; flex: none; padding: 0; border-radius: 2px; }
+.cards-s .tile-vers .ver-name { display: none; }
+.cards-s .tile-vers .ver-icon { width: 14px; height: 14px; }
+.av-ver .ver-icon, .av-links .ver-icon { width: 14px; height: 14px; object-fit: contain; vertical-align: -2px; margin-right: 5px; padding: 0; border-radius: 2px; }
+.cards-s .tile-vers .ver-sep { font-size: 0; margin-right: 5px; }
+
+/* vertical alignment (12-05): rows centre their parts on one line -- the key beside its
+   value, chips and buttons without the bottom margin that pushed them up */
+.av-facts { align-items: baseline; }
+.av-v .av-tag, .av-v .av-mytag, .av-v .av-mytag-add, .av-v .av-star { vertical-align: middle; }
+.av-v .av-tag { margin: 2px 4px 2px 0; }
+.av-v .av-mytag .av-tag { margin-right: 0; }
+.av-v .av-ids { vertical-align: middle; }
+.av-ver .av-tag { margin: 0; }
+.av-ver-pick { display: inline-flex; align-items: center; }
+.av-ver .ver-icon { vertical-align: middle; }
+.av-ver-open, .av-ver-note { line-height: 1; }

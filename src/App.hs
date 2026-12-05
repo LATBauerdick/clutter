@@ -217,6 +217,7 @@ data AlbumXJ = AlbumXJ
   , xfacts :: AlbumFacts
   , xrelated :: Related
   , xloc :: Maybe (Text, Int) -- where the physical album is: location list and position in it
+  , xlocs :: [(AlbumKey, (Text, Int))] -- the same for the album's other records (12-05: every record's place shows in Versions)
   , xfiles :: [FileV] -- the file albums on the server that are versions of this album
   , xcandidates :: [CandV] -- for a file album: the albums it may be a version of, best first
   , xstreams :: [AlbumKey] -- the Tidal / Apple albums this release has from the collection log (they can be taken off here)
@@ -513,7 +514,7 @@ data AlbumsJ = AlbumsJ
   { listName :: Text
   , -- , lalbums :: [Album]
     lalbums :: [(Album, Maybe (Text, Int))]
-  , lversions :: [[Text]] -- row by row: the album's versions as the Versions block names them ("Vinyl", "Tidal", "Files · imspl"); [] for an album of one
+  , lversions :: [[VersionL]] -- row by row: the album's versions, key and label as the Versions block names them ("Vinyl", "Tidal", "Files · imspl"); [] for an album of one
   }
   deriving (Eq, Show, Generic)
 instance ToJSON AlbumsJ
@@ -523,7 +524,7 @@ data ListenedJ = ListenedJ
   { ljName :: Text
   , ljAlbums :: [(Album, Maybe (Text, Int))]
   , ljPlayed :: [Text]
-  , ljVersions :: [[Text]]
+  , ljVersions :: [[VersionL]]
   }
   deriving (Eq, Show, Generic)
 instance ToJSON ListenedJ where
@@ -833,10 +834,16 @@ clutterServer sd =
         versionV k = maybe CandV{cvKey = k, cvTitle = "", cvArtist = "", cvFormat = "", cvReleased = "", cvHas = ""} candV (M.lookup k am)
         -- a version that is not its album's lead: the album, with all its versions, is its lead's row
         versionOf = let r = rowOf ly i in if r /= i then candV <$> M.lookup r am else Nothing
+        -- where each other record is: its shelf and position, or its CD box from the Discogs
+        -- Location field ("Box CDs …", as the page reads its own)
+        boxOf k = M.lookup k am >>= \b -> case albumLocation b of
+          Just loc | "Box CDs" `T.isInfixOf` TX.take 7 loc -> Just ("Box CDs", fromMaybe 0 (albumLocIdx b))
+          _ -> Nothing
+        otherLocs = [(k, l) | k@(D _) <- others, Just l <- [M.lookup k lcs <|> boxOf k]]
     pure $ case M.lookup i am of
-      Just a -> AlbumXJ{xnode = onNode, xid = i, xfacts = facts a, xrelated = related am a, xloc = M.lookup i lcs, xfiles = map (\f -> case fvKey f of J j -> f{fvQuality = qualityOf j, fvNode = onNodeOf j}; _ -> f) (filesOf ly am a), xcandidates = filter ((`notElem` excl) . cvKey) (candidatesFor ly am a), xstreams = filter isStreamKey others, xof = versionOf, xnotsame = mapMaybe (fmap candV . (`M.lookup` am)) excl, xversions = map versionV others, xlead = rowOf ly i, xleadSet = Set.member (nameOf ly i) (lyLeadSet ly), xmembers = let ms = membersOf ly i in if length ms > 1 then ms else [], xrefs = lyRefs ly i, xquality = case i of J j -> qualityOf j; _ -> Nothing, xname = nameOf ly i}
+      Just a -> AlbumXJ{xnode = onNode, xid = i, xfacts = facts a, xrelated = related am a, xloc = M.lookup i lcs, xlocs = otherLocs, xfiles = map (\f -> case fvKey f of J j -> f{fvQuality = qualityOf j, fvNode = onNodeOf j}; _ -> f) (filesOf ly am a), xcandidates = filter ((`notElem` excl) . cvKey) (candidatesFor ly am a), xstreams = filter isStreamKey others, xof = versionOf, xnotsame = mapMaybe (fmap candV . (`M.lookup` am)) excl, xversions = map versionV others, xlead = rowOf ly i, xleadSet = Set.member (nameOf ly i) (lyLeadSet ly), xmembers = let ms = membersOf ly i in if length ms > 1 then ms else [], xrefs = lyRefs ly i, xquality = case i of J j -> qualityOf j; _ -> Nothing, xname = nameOf ly i}
       -- not in the collection (an album made up from a play): no details
-      Nothing -> AlbumXJ{xnode = False, xid = i, xfacts = AlbumFacts Nothing Nothing Nothing Nothing Nothing Nothing False [] Nothing, xrelated = noRelated, xloc = Nothing, xfiles = [], xcandidates = [], xstreams = [], xof = Nothing, xnotsame = [], xversions = [], xlead = i, xleadSet = False, xmembers = [], xrefs = [], xquality = Nothing, xname = i}
+      Nothing -> AlbumXJ{xnode = False, xid = i, xfacts = AlbumFacts Nothing Nothing Nothing Nothing Nothing Nothing False [] Nothing, xrelated = noRelated, xloc = Nothing, xlocs = [], xfiles = [], xcandidates = [], xstreams = [], xof = Nothing, xnotsame = [], xversions = [], xlead = i, xleadSet = False, xmembers = [], xrefs = [], xquality = Nothing, xname = i}
 
   serveAlbumtq :: AlbumKey -> Maybe Text -> Maybe Text -> AppM AlbumTJ
   serveAlbumtq i mrefresh msource = do
@@ -1889,17 +1896,27 @@ fillFileQuality env = do
     when (done > 0) (writeFileQualities store)
     hPutStrLn stderr ("file quality: " <> show done <> " of " <> show (length todo) <> " asked" <> (if stopped then "; stopped after ten failures in a row (Jellyfin not reachable?)" else ""))
 
+-- One version of an album as a list row names it: its key (the page opens it from that:
+-- a Discogs release, the Tidal / Apple Music / Qobuz album, the files) and its label.
+data VersionL = VersionL {vlKey :: AlbumKey, vlLabel :: Text}
+  deriving (Eq, Show)
+
+instance ToJSON VersionL where
+  toJSON v = object ["k" .= vlKey v, "l" .= vlLabel v]
+
 -- The versions of the album a row belongs to, named as the Versions block names them: a
 -- record by its format ("Vinyl", "CD"), "Tidal", "Files · <storage>", "Apple Music",
--- "Qobuz"; the record first, then Tidal, files, Apple, Qobuz. Only what the block lists:
--- not the stand-in releases, not an Apple or Qobuz album clutter only links. [] for an album
--- of one version (the card shows no badge).
-versionLabels :: Layer -> Map AlbumKey Album -> AlbumKey -> [Text]
+-- "Qobuz"; in the standard order (LATB, 12-05): records, then Tidal, Apple Music, Qobuz,
+-- then files. Every version, held or only
+-- linked (since 12-05: an Apple Music or Qobuz album clutter has no details of is still a
+-- version of the album, album-layer-plan › The model); not the stand-in releases, nor a
+-- file album gone from Jellyfin. [] for an album of one version (the card shows no badge).
+versionLabels :: Layer -> Map AlbumKey Album -> AlbumKey -> [VersionL]
 versionLabels ly am k =
   let standIns = concat (M.elems (lyStandIns ly))
-      vs = [v | v <- versionsOfKey ly k, v `notElem` standIns, M.member v am || isT v]
-      isT = \case T _ -> True; _ -> False
-      rank = \case D _ -> 0 :: Int; T _ -> 1; J _ -> 2; A _ -> 3; Q _ -> 4; _ -> 5
+      vs = [v | v <- versionsOfKey ly k, v `notElem` standIns, M.member v am || isStream v]
+      isStream = \case T _ -> True; A _ -> True; Q _ -> True; _ -> False
+      rank = \case D _ -> 0 :: Int; T _ -> 1; A _ -> 2; Q _ -> 3; J _ -> 4; _ -> 5
       label v = case (v, M.lookup v am) of
         (D _, Just a) -> TX.strip (fromMaybe (albumFormat a) (viaNonEmpty head (TX.splitOn "," (albumFormat a))))
         (D _, Nothing) -> "Record"
@@ -1909,7 +1926,7 @@ versionLabels ly am k =
         (A _, _) -> "Apple Music"
         (Q _, _) -> "Qobuz"
         _ -> keyText v
-  in if length vs < 2 then [] else map label (sortOn rank vs)
+  in if length vs < 2 then [] else map (\v -> VersionL v (label v)) (sortOn rank vs)
 
 -- "Update this album" for its Apple Music versions: NOT DONE YET (Slice 10). clutter holds no
 -- Apple album -- the 819 Apple versions are links only -- and library access broke with the

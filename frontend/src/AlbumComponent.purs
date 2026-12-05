@@ -23,7 +23,7 @@ import Web.Event.Event as Event
 
 import Data.Argonaut.Decode (JsonDecodeError, decodeJson, parseJson)
 
-import Types  (Album, AlbumJ, AlbumXJ, AlbumTJ, RefJ, CandV, AlbumsJ, ListenedJ, ReviewJ, State, ParamsJ, AlbumList(..), Action(..), SortOrder(..), View(..), pageSize)
+import Types  (Album, VersionRef, AlbumJ, AlbumXJ, AlbumTJ, RefJ, CandV, AlbumsJ, ListenedJ, ReviewJ, State, ParamsJ, AlbumList(..), Action(..), SortOrder(..), View(..), pageSize)
 import Data.Array (filter, length, mapMaybe, mapWithIndex, null) as A
 import Data.Foldable (all)
 import Data.String.CodeUnits (toCharArray)
@@ -871,7 +871,7 @@ handleAction = case _ of
             Left _, _ -> H.modify_ _ { tracksLoading = false }
 
     -- each row's versions, from the answer's lversions (row by row)
-    withVersions :: Maybe (Array (Array String)) -> Array Album -> Array Album
+    withVersions :: Maybe (Array (Array VersionRef)) -> Array Album -> Array Album
     withVersions mvs = A.mapWithIndex (\i a -> a { albumVersions = mvs >>= \vs -> index vs i })
 
     updateAlbumList :: forall output' m'. MonadAff m' => H.HalogenM State Action () output' m' Unit

@@ -28,7 +28,7 @@ import Data.String (take, drop, length, contains, stripPrefix, joinWith, toLower
 import Data.String.Common (replaceAll)
 import Data.String.Pattern (Pattern(..), Replacement(..))
 
-import Types (Album, AlbumRef, ReviewJ, Track, State, AlbumList(..), Action(..), SortOrder(..), pLocList)
+import Types (Album, VersionRef, AlbumRef, ReviewJ, Track, State, AlbumList(..), Action(..), SortOrder(..), pLocList)
 import RenderTopMenu (renderSide, renderTop, renderTools, shownAlbums)
 import Quality (bestVersion)
 
@@ -166,6 +166,61 @@ render state =
     | f == "Streaming" = "Stream"
     | otherwise = S.trim (fromMaybe f (head (S.split (Pattern ",") f)))
 
+  -- a version's mark: the icon of its kind (a record by its format, Tidal, Apple Music,
+  -- Qobuz, files) with its name beside it, a link where the version lives
+  versionMark :: forall m. VersionRef -> String -> H.ComponentHTML Action () m
+  versionMark v txt =
+    let body = (case versionIcon v of
+                  Just f -> [ HH.img [ HP.src ("/icons/" <> f), HP.alt "", tc "ver-icon" ] ]
+                  Nothing -> [])
+               <> [ HH.span [ tc "ver-name" ] [ HH.text txt ] ]
+    in case versionOpen v of
+      Just o -> HH.a ([ HP.href o.href, HP.title (o.title <> " · " <> v.l), tc "ver" ] <> (if o.app then [] else [ HP.target "_blank" ])) body
+      Nothing -> HH.span [ tc "ver", HP.title v.l ] body
+
+  -- the standard order of an album's versions (LATB, 12-05): records, Tidal, Apple Music,
+  -- Qobuz, files (the server sends them so; sorted here too, for an older server)
+  versionRank :: VersionRef -> Int
+  versionRank v = case S.take 1 v.k of
+    "D" -> 0
+    "T" -> 1
+    "A" -> 2
+    "Q" -> 3
+    "J" -> 4
+    _ -> 5
+
+  versionIcon :: VersionRef -> Maybe String
+  versionIcon v = case S.take 1 v.k of
+    "T" -> Just "tidal-is.png"
+    "A" -> Just "am-is.png"
+    "Q" -> Just "qobuz-icon.svg"
+    "J" -> Just "files-icon.svg"
+    "D" -> case toLower' (shortVersion v.l) of
+      "vinyl" -> Just "vinyl-icon.png"
+      "cd" -> Just "cd-icon.png"
+      "cdr" -> Just "cd-r-icon.png"
+      "sacd" -> Just "sacd-icon.png"
+      "hybrid" -> Just "sacd-icon.png"
+      "dvd" -> Just "dvd-icon.png"
+      "blu-ray" -> Just "blueray-icon-4.jpg.png"
+      _ -> Just "record-icon.svg"
+    _ -> Nothing
+    where toLower' = S.toLower
+
+  -- where a version opens: the app for Tidal and Apple Music (tidal://, music://; GetStuff
+  -- hands those to the app), a new tab for Discogs, Qobuz, Jellyfin and an Apple library album
+  versionOpen :: VersionRef -> Maybe { href :: String, title :: String, app :: Boolean }
+  versionOpen v =
+    let id = S.drop 1 v.k
+    in case S.take 1 v.k of
+      "D" -> Just { href: "https://www.discogs.com/release/" <> id, title: "Open on Discogs", app: false }
+      "T" -> Just { href: "tidal://album/" <> id, title: "Open in the Tidal app", app: true }
+      "A" | S.take 2 id == "l." -> Just { href: "https://music.apple.com/library/albums/" <> id, title: "Open in Apple Music (web)", app: false }
+          | otherwise -> Just { href: "music://music.apple.com/us/album/" <> id, title: "Open in the Music app", app: true }
+      "Q" -> Just { href: "https://open.qobuz.com/album/" <> id, title: "Open in Qobuz (web player)", app: false }
+      "J" | state.menu.params.mjellyfin /= "" -> Just { href: state.menu.params.mjellyfin <> "/web/#/details?id=" <> id, title: "Open in Jellyfin", app: false }
+      _ -> Nothing
+
   -- a record of several discs: the server writes a Discogs format with a quantity as
   -- "Vinyl, Vinyl x 2, LP" (FromDiscogs); the first such part, as (name, number)
   discsOf :: Album -> Maybe (Tuple String Int)
@@ -177,33 +232,33 @@ render state =
       [ n, q ] | Just i <- fromString q, i > 1 -> Just (Tuple n i)
       _ -> Nothing
 
-  -- the card's line of facts. Left: on a shelf the record's position, then the versions
-  -- held -- the record's name opens Discogs, "Tidal" the Tidal app. Right: the rating
-  -- where there is one, and a tick for played, two for played more than once.
+  -- the card's line of facts. Left: on a shelf the record's position, then the album's
+  -- versions, each a small mark of its kind and its name, and each opens where it lives:
+  -- the record on Discogs, Tidal and Apple Music in their apps, Qobuz and the files in the
+  -- browser (versionOpen). Two editions of one service are one entry ("Tidal ×2"). Small
+  -- cards show the marks only. Right: the rating where there is one, and a dot for played.
   renderFacts :: forall m. Album -> H.ComponentHTML Action () m
   renderFacts a =
     HH.p [ tc "tile-facts" ]
-      [ HH.span [ tc "tile-vers" ] (pos <> between (map ver labels))
+      [ HH.span [ tc "tile-vers" ] (pos <> between (map ver groups))
       , HH.span [ tc "tile-marks" ] (stars <> plays)
       ]
     where
-    labels0 = case a.albumVersions of
-      Just vs | length vs > 1 -> nub (map shortVersion vs)
-      _ -> [ shortVersion a.albumFormat ]
+    vs0 = case a.albumVersions of
+      Just vs | length vs > 1 -> sortWith versionRank vs
+      _ -> [ { k: a.albumID, l: a.albumFormat } ]
+    -- one entry per name, with the number of versions under it
+    names = nub (map (\v -> shortVersion v.l) vs0)
+    groups = mapMaybe (\n -> map (\v -> { v, n, count: length (filter (\w -> shortVersion w.l == n) vs0) })
+                                   (find (\w -> shortVersion w.l == n) vs0)) names
     -- the face's record says how many discs it has: "Vinyl ×2"
-    labels = case discsOf a of
-      Just (Tuple what n) ->
-        let rec = fromMaybe "" (find (not <<< isStream) labels0)
-        in map (\l -> if l == rec then what <> " ×" <> show n else l) labels0
-      Nothing -> labels0
-    between xs = concat (mapWithIndex (\i x -> if i == 0 then [ x ] else [ HH.text " · ", x ]) xs)
-    isStream l = elem l [ "Tidal", "Files", "Apple", "Qobuz", "Stream" ]
-    ver l
-      | l == "Tidal", Just tid <- a.albumTidal, tid /= "" =
-          HH.a [ HP.href ("tidal://album/" <> tid), HP.title "Open in the Tidal app" ] [ HH.text l ]
-      | not (isStream l) && S.take 1 a.albumID == "D" && a.albumURL /= "" =
-          HH.a [ HP.href a.albumURL, HP.target "_blank", HP.title "Open on Discogs" ] [ HH.text l ]
-      | otherwise = HH.text l
+    discs = discsOf a
+    between xs = concat (mapWithIndex (\i x -> if i == 0 then [ x ] else [ HH.span [ tc "ver-sep" ] [ HH.text " · " ], x ]) xs)
+    ver g =
+      let txt = case discs of
+            Just (Tuple what d) | S.take 1 g.v.k == "D" && g.v.k == a.albumID -> what <> " ×" <> show d
+            _ -> g.n <> (if g.count > 1 then " ×" <> show g.count else "")
+      in versionMark g.v txt
     pos = if not (pLocList state.listName) then [] else
       case map snd a.albumShelf <|> a.albumLocIdx of
         Just i -> [ HH.span [ tc "tile-pos" ] [ HH.text ("#" <> show i) ], HH.text " · " ]
@@ -235,9 +290,12 @@ render state =
     -- location -- a click shows that shelf
     let np = length a.albumListenedDates
         year = if a.albumReleased == "0" then "" else S.take 4 a.albumReleased
-        vers = case a.albumVersions of
-          Just vs | length vs > 1 -> S.joinWith ", " vs
-          _ -> shortVersion a.albumFormat
+        -- the versions as on the card, each with its mark and full name ("Files · imspl")
+        vs0 = case a.albumVersions of
+          Just vs | length vs > 1 -> sortWith versionRank vs
+          _ -> [ { k: a.albumID, l: shortVersion a.albumFormat } ]
+        vers = [ HH.p [ tc "hov-meta hov-vers" ]
+                   (concat (mapWithIndex (\i v -> (if i == 0 then [] else [ HH.span [ tc "ver-sep" ] [ HH.text " · " ] ]) <> [ versionMark v v.l ]) vs0)) ]
         plays = if np == 0 then (if a.albumPlays > 0 then "played before the log" else "not played yet")
                 else "played " <> show np <> (if np == 1 then " time" else " times") <> " · last "
                      <> S.take 10 (fromMaybe "" (head a.albumListenedDates))
@@ -253,7 +311,8 @@ render state =
            [ HH.p [ tc "hov-title" ] [ HH.text a.albumTitle ]
            , HH.p [ tc "hov-artist" ] [ HH.text (artistOf a) ]
            ]
-           <> meta (S.joinWith " · " (filter (_ /= "") [ year, vers ]))
+           <> meta year
+           <> vers
            <> meta plays
            <> loc
 
@@ -578,9 +637,12 @@ render state =
     -- a file album also has its storage location (a click shows it), Jellyfin, and × for a
     -- wrong match. Shown where there is more than one.
     versionsView =
-      let pick key label tip extra =
+      let icon vk = case versionIcon vk of
+            Just f -> [ HH.img [ HP.src ("/icons/" <> f), HP.alt "", cls "ver-icon" ] ]
+            Nothing -> []
+          pick vk key label tip extra =
             HH.div [ cls (if state.version == key then "av-ver av-ver-on" else "av-ver") ] $
-              [ HH.button [ cls "av-ver-pick", HE.onClick \_ -> ShowVersion key, HP.title tip ] [ HH.text label ] ] <> extra
+              [ HH.button [ cls "av-ver-pick", HE.onClick \_ -> ShowVersion key, HP.title tip ] (icon vk <> [ HH.text label ]) ] <> extra
           -- the album layer by hand (slice 3): every version of an album of two or more
           -- can be taken off (×), and one that clutter holds can lead the album
           -- (the server's list: not a stand-in release, nor the page of an Apple twin)
@@ -619,13 +681,13 @@ render state =
           tidalRow =
             -- a release's or a file album's Tidal album (a Tidal album is its own row)
             if not isTidalAlbum && hasTidal
-              then [ pick "tidal" ("Tidal" <> if isGone then " · gone" else "") ("The Tidal album: its tracks, quality and ▶ · T" <> tidalId)
+              then [ pick { k: "T" <> tidalId, l: "Tidal" } "tidal" ("Tidal" <> if isGone then " · gone" else "") ("The Tidal album: its tracks, quality and ▶ · T" <> tidalId)
                        (qualNote (facts >>= _.afQuality)
                         <> [ HH.a [ HP.href "#", HE.onClick \_ -> ShowAlbum ("T" <> tidalId), cls "av-ver-open", HP.title "Open the Tidal album's own page" ] [ HH.text "↗" ] ]
                         <> leadCtl ("T" <> tidalId) tidalHeld <> splitCtl ("T" <> tidalId)) ]
               else []
           fileRow f =
-            pick f.fvKey ("Files" <> (if f.fvStorage == "" then "" else " · " <> f.fvStorage))
+            pick { k: f.fvKey, l: "Files" } f.fvKey ("Files" <> (if f.fvStorage == "" then "" else " · " <> f.fvStorage))
                  (f.fvTitle <> " — " <> f.fvArtist <> ": its tracks, quality and ▶ · " <> f.fvKey)
                  ( qualNote f.fvQuality
                    <> [ HH.a [ HP.href "#", HE.onClick \_ -> ShowAlbum f.fvKey, cls "av-ver-open", HP.title "Open this file album's own page" ] [ HH.text "↗" ] ]
@@ -659,35 +721,39 @@ render state =
                 -- Discogs gives year 0 where it has none
                 year = S.take 4 v.cvReleased
                 label = kind <> (if held && year /= "" && year /= "0" && year /= "0000" then " · " <> year else "")
-                extra = (if held then [ HH.a [ HP.href "#", HE.onClick \_ -> ShowAlbum v.cvKey, cls "av-ver-open", HP.title "Open this version's own page" ] [ HH.text "↗" ] ] else [])
+                -- a record's place, so that every copy can be found (a click shows that shelf)
+                place = case find (\(Tuple k _) -> k == v.cvKey) (fromMaybe [] (detail >>= _.xlocs)) of
+                  Just (Tuple _ (Tuple shelf n)) ->
+                    [ HH.button [ cls "av-tag av-ver-loc", HE.onClick \_ -> ShowListSort (AlbumList (Just shelf)) "Default" Asc, HP.title ("Show " <> shelf) ]
+                                [ HH.text (shelf <> " #" <> show n) ] ]
+                  Nothing -> []
+                extra = place
+                        <> (if held then [ HH.a [ HP.href "#", HE.onClick \_ -> ShowAlbum v.cvKey, cls "av-ver-open", HP.title "Open this version's own page" ] [ HH.text "↗" ] ] else [])
                         <> leadCtl v.cvKey held <> splitCtl v.cvKey
             in
             -- another record of the album that clutter holds is picked like the other
             -- versions (its facts and tracklist); the rest are named only
             if held && S.take 1 v.cvKey == "D"
-              then pick v.cvKey label (v.cvTitle <> " — " <> v.cvArtist <> ": its facts and tracklist · " <> v.cvKey) extra
+              then pick { k: v.cvKey, l: kind } v.cvKey label (v.cvTitle <> " — " <> v.cvArtist <> ": its facts and tracklist · " <> v.cvKey) extra
               else HH.div [ cls "av-ver" ] $
-                     [ HH.span [ cls "av-ver-pick", HP.title (if held then v.cvTitle <> " — " <> v.cvArtist <> " · " <> v.cvKey else v.cvKey <> ": not in clutter's library") ]
-                               [ HH.text label ] ]
+                     [ HH.span [ cls "av-ver-pick", HP.title (if held then v.cvTitle <> " — " <> v.cvArtist <> " · " <> v.cvKey else v.cvKey <> ": linked; clutter has no details of it") ]
+                               (icon { k: v.cvKey, l: kind } <> [ HH.text label ]) ]
+                     <> (if held then [] else
+                           case versionOpen { k: v.cvKey, l: kind } of
+                             Just o -> [ HH.a ([ HP.href o.href, cls "av-ver-open", HP.title (o.title <> " (clutter has no details of it: no tracks or quality here)") ] <> (if o.app then [] else [ HP.target "_blank" ])) [ HH.text "↗" ] ]
+                             Nothing -> [])
                      <> extra
-          -- a version clutter does not hold (an Apple Music or Qobuz album only linked, not in
-          -- the library) is not listed: nothing to show or play; it stays linked, under
-          -- "Open in" and, with its ×, in the link block. A Tidal album is listed held or not
-          -- (its tracks are fetched and it plays on the Node).
-          others = filter (\v -> not (elem v.cvKey shownKeys) && (v.cvTitle /= "" || S.take 1 v.cvKey == "T"))
+          -- every version is listed (since 12-05), also one clutter has no details of (an Apple
+          -- Music or Qobuz album only linked): ↗ opens it in its app or player, × takes
+          -- it off. A Tidal album held or not (its tracks are fetched and it plays on the Node).
+          others = filter (\v -> not (elem v.cvKey shownKeys) && (v.cvTitle /= "" || elem (S.take 1 v.cvKey) [ "T", "A", "Q" ]))
                           (fromMaybe [] (detail >>= _.xversions))
-          ownRow = pick "" ownLabel ("The album as it was opened · " <> a.albumID)(qualNote ownQuality <> leadCtl a.albumID true <> splitCtl a.albumID)
+          ownRow = pick { k: a.albumID, l: a.albumFormat } "" ownLabel ("The album as it was opened · " <> a.albumID)(qualNote ownQuality <> leadCtl a.albumID true <> splitCtl a.albumID)
           keyed = [ Tuple a.albumID ownRow ]
                   <> map (Tuple ("T" <> tidalId)) tidalRow
                   <> map (\f -> Tuple f.fvKey (fileRow f)) files
                   <> map (\v -> Tuple v.cvKey (otherRow v)) others
-          kindRank k = case S.take 1 k of
-            "D" -> 0
-            "T" -> 1
-            "J" -> 2
-            "A" -> 3
-            "Q" -> 4
-            _ -> 5
+          kindRank k = versionRank { k, l: "" }
           rows = map (\r -> r.row) $ sortWith (\r -> r.order) $
                    mapWithIndex (\i (Tuple k rw) -> { order: (if k == leadKey then 0 else 1000) + kindRank k * 100 + i, row: rw }) keyed
           -- a version that is not its album's lead: the album, with all its versions, one click away
@@ -864,6 +930,9 @@ render state =
               _ -> [])
         <> (case a.albumAMusic of
               Just am | am /= "" -> apple am
+              _ -> [])
+        <> (case a.albumQobuz of
+              Just q | q /= "" -> ext "qobuz-icon.svg" ("https://open.qobuz.com/album/" <> q) "Qobuz"
               _ -> [])
         <> (case a.albumJellyfin of
               Just j | j /= "" && jellyfin /= "" -> ext "jellyfin-icon-c.png" (jellyfin <> "/web/#/details?id=" <> j) "Jellyfin"
