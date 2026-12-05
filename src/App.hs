@@ -1047,17 +1047,18 @@ clutterServer sd =
     am <- asks albumsR >>= readIORef
     ly <- asks layerR >>= readIORef
     -- the album's streams (held or not)
+    -- Any version can take a stream (since 12-05): until the album layer, streams were kept
+    -- per release or file album, so only those could hold one; now a link is a version line,
+    -- and a Tidal-only album takes its Apple Music album like any other. A stream page never
+    -- replaces its own stream: another edition of the same service joins through "Same album as…".
     let mine = filter isStreamKey (versionsOfKey ly i)
-        holder = case i of
-          D _ -> True
-          J _ -> True
-          _ -> False
+        selfKind s = isStreamKey i && sameKind s i
     case (M.lookup i am, mref >>= parseStreamRef, mop) of
-      _ | not holder -> pure $ answer False "Only a Discogs release or a file album gets a stream linked here"
       _ | not (lyFormat ly) -> pure $ answer False notAlbumFormat
       (Nothing, _, _) -> pure $ answer False "Not in clutter"
       (Just a, Just s, Just "link")
-        | s `elem` mine -> pure $ answer False ("Already linked: " <> name s)
+        | s `elem` mine || s == i -> pure $ answer False ("Already linked: " <> name s)
+        | selfKind s -> pure $ answer False ("This page is a " <> name i <> " itself: another edition joins through “Same album as…”")
         | otherwise ->
             -- one stream of a service per album, as before: the one it had leaves the album
             -- (several editions as versions come with slice 3). A stream that is a version

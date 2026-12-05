@@ -702,15 +702,15 @@ render state =
         HH.div [ cls "av-files av-versions" ] ([ HH.h3_ [ HH.text "Versions" ] ] <> ofRow <> (if length rows < 2 then [] else rows))
 
     -- one box for what the album is linked to by hand (kept in clutter's log, nothing is
-    -- written to Discogs): a release or a file album gets its Tidal / Apple Music / Qobuz
+    -- written to Discogs): any album gets its Tidal / Apple Music / Qobuz
     -- album (T<id>, A<id>, Q<id> or a share link), and any album a Discogs release or master
     -- that describes it without being owned (D<id>, a discogs.com address;
     -- docs/album-layer-plan.md › Discogs references). Each can be taken off (×).
     streamView =
       let linked = fromMaybe [] (detail >>= _.xstreams)
           refs = fromMaybe [] (detail >>= _.xrefs)
-          -- a stream can be linked only to a release or a file album (which may stand for itself)
-          streams = isDiscogs || S.take 1 a.albumID == "J"
+          -- any album takes a stream (since 12-05; a Tidal-only album its Apple Music album, say)
+          streams = true
           label s = (case S.take 1 s of
                        "T" -> "Tidal "
                        "A" -> "Apple Music "
