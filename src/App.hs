@@ -1906,8 +1906,8 @@ instance ToJSON VersionL where
 
 -- The versions of the album a row belongs to, named as the Versions block names them: a
 -- record by its format ("Vinyl", "CD"), "Tidal", "Files · <storage>", "Apple Music",
--- "Qobuz"; in the standard order (LATB, 12-05): records, then Tidal, Apple Music, Qobuz,
--- then files. Every version, held or only
+-- "Qobuz"; in the order of the face rule (LATB, 12-05): records, Tidal, files, Apple Music,
+-- Qobuz. Every version, held or only
 -- linked (since 12-05: an Apple Music or Qobuz album clutter has no details of is still a
 -- version of the album, album-layer-plan › The model); not the stand-in releases, nor a
 -- file album gone from Jellyfin. [] for an album of one version (the card shows no badge).
@@ -1916,7 +1916,7 @@ versionLabels ly am k =
   let standIns = concat (M.elems (lyStandIns ly))
       vs = [v | v <- versionsOfKey ly k, v `notElem` standIns, M.member v am || isStream v]
       isStream = \case T _ -> True; A _ -> True; Q _ -> True; _ -> False
-      rank = \case D _ -> 0 :: Int; T _ -> 1; A _ -> 2; Q _ -> 3; J _ -> 4; _ -> 5
+      rank = \case D _ -> 0 :: Int; T _ -> 1; J _ -> 2; A _ -> 3; Q _ -> 4; _ -> 5
       label v = case (v, M.lookup v am) of
         (D _, Just a) -> TX.strip (fromMaybe (albumFormat a) (viaNonEmpty head (TX.splitOn "," (albumFormat a))))
         (D _, Nothing) -> "Record"

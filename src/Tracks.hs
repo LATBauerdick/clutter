@@ -135,12 +135,15 @@ albumTracks' refresh want a = do
   dir <- cacheDir
   let key = keyText (albumID a)
       msrc = sourceOf want a
-      -- the Tidal version or the files of an album are cached next to its own tracks
+      -- the Tidal version or the files of an album are cached next to its own tracks, named
+      -- by the version they come from ("D123-tidal-T456"): a link changed to another Tidal
+      -- album or file album then finds no cache and fetches the new one (12-05: a track link
+      -- pasted by mistake left its one track cached as the album's Tidal version)
       suffix = case (albumID a, msrc) of
-        (D _, Just (FromTidal _)) -> "-tidal"
-        (J _, Just (FromTidal _)) -> "-tidal"
+        (D _, Just (FromTidal n)) -> "-tidal-T" <> show n
+        (J _, Just (FromTidal n)) -> "-tidal-T" <> show n
         (J _, _) -> ""
-        (_, Just (FromJellyfin _ _)) -> "-files"
+        (_, Just (FromJellyfin j _)) -> "-files-J" <> toString j
         _ -> ""
       fn = dir </> (toString key <> suffix <> ".json")
   cached <- if refresh then pure Nothing else readCache fn

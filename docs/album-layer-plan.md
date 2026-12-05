@@ -777,7 +777,7 @@ LATB linked an Apple Music and a Qobuz album to a Tidal-only album and could not
 - `versionLabels` sends each row's versions as `{k, l}` (key and label) and counts linked Apple Music and Qobuz albums (`lversions`; the frontend's `albumVersions :: Array VersionRef`).
 - The card's facts line shows each version as a small mark of its kind plus its name (a record by its format: vinyl, CD, SACD, …; Tidal, Apple, Qobuz, files), each a link where it lives: Discogs, the Tidal and Music apps, Qobuz's web player, Jellyfin. Two editions of one service are one entry ("Tidal ×2"). Small covers show the marks only.
 - The Versions block lists linked versions as "Apple Music · linked ↗" (↗ opens the app or player, × takes it off), each row with its mark; "Open in" gets Qobuz.
-- Standard order everywhere (LATB): records, Tidal, Apple Music, Qobuz, files. The hover card shows the versions the same way, with full names ("Files · imspl").
+- One order everywhere, the face rule's (LATB, 12-05; briefly records › Tidal › Apple › Qobuz › files the same day): records, Tidal, files, Apple Music, Qobuz. The hover card shows the versions the same way, with full names ("Files · imspl").
 - Every record in Versions shows its place (shelf and position, or its CD box), a click shows that shelf: `xlocs` beside `xloc`.
 - No "linked" word: a version clutter has no details of is just a version; its ↗ says so in the tooltip.
 - New icons `qobuz-icon.svg`, `files-icon.svg`, `record-icon.svg` (generic marks, not the services' logos).

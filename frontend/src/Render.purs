@@ -178,15 +178,15 @@ render state =
       Just o -> HH.a ([ HP.href o.href, HP.title (o.title <> " · " <> v.l), tc "ver" ] <> (if o.app then [] else [ HP.target "_blank" ])) body
       Nothing -> HH.span [ tc "ver", HP.title v.l ] body
 
-  -- the standard order of an album's versions (LATB, 12-05): records, Tidal, Apple Music,
-  -- Qobuz, files (the server sends them so; sorted here too, for an older server)
+  -- the order of an album's versions, the face rule's (LATB, 12-05): records, Tidal, files,
+  -- Apple Music, Qobuz (the server sends them so; sorted here too, for an older server)
   versionRank :: VersionRef -> Int
   versionRank v = case S.take 1 v.k of
     "D" -> 0
     "T" -> 1
-    "A" -> 2
-    "Q" -> 3
-    "J" -> 4
+    "J" -> 2
+    "A" -> 3
+    "Q" -> 4
     _ -> 5
 
   versionIcon :: VersionRef -> Maybe String
@@ -563,8 +563,10 @@ render state =
         -- versions) and the version shown
         , let shown = if state.version == "" then a.albumID else if state.version == "tidal" then "T" <> tidalId else state.version
               name = fromMaybe a.albumID (detail >>= _.xname)
-          in row "Id" [ HH.span [ cls "av-ids", HP.title "Type one into the search (loupe) to open it" ]
-                          [ HH.text (if name == shown then shown else name <> " · " <> shown) ] ]
+              -- each id on its own: a click selects that one, ready to copy
+              one t = HH.span [ cls "av-id", HP.title "Click to select; type it into the search (loupe) to open it" ] [ HH.text t ]
+          in row "Id" [ HH.span [ cls "av-ids" ]
+                          (if name == shown then [ one shown ] else [ one name, HH.text " · ", one shown ]) ]
         ]
     -- the rating from the rated.* tags ("rated.****": 4), 0 if none
     rating = fromMaybe 0 (maximum (mapMaybe (\t -> S.stripPrefix (Pattern "rated.*") t <#> \r -> 1 + S.length r) a.albumTags))
