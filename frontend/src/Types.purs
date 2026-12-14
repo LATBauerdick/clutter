@@ -104,7 +104,8 @@ type ArtistRef =  { arName :: String -- without the Discogs "(n)" suffix
                   , arAllMusic :: Maybe String
                   }
 -- /api/players: a player ▶ can use -- the Node, or one of the Lyrion server's
-type Player = { plId :: String, plName :: String, plKind :: String }
+-- plWeb: the player's page in the server's web UI (Lyrion's Now Playing); an older backend has none
+type Player = { plId :: String, plName :: String, plKind :: String, plWeb :: Maybe String }
 
 -- /api/albumxq: the album page's details (backend Details.hs, Related.hs)
 type AlbumFacts = { afLength :: Maybe Int -- seconds

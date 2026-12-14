@@ -218,6 +218,7 @@ data PlayerJ = PlayerJ
   { plId :: Text -- "node" or "lms:<mac>"
   , plName :: Text
   , plKind :: Text -- "BluOS" or "Lyrion"
+  , plWeb :: Maybe Text -- the player's page on the server's web UI (Lyrion: Material, this player chosen)
   }
   deriving (Eq, Show, Generic)
 instance ToJSON PlayerJ
@@ -1768,7 +1769,11 @@ clutterServer sd =
   servePlayers = liftIO $ do
     (okN, nameN) <- bluosName
     lms <- lmsPlayers
-    let ps = [PlayerJ "node" nameN "BluOS" | okN] <> [PlayerJ ("lms:" <> mac) name "Lyrion" | (mac, name) <- lms]
+    base <- lmsBase
+    -- Lyrion's Material web UI, this player chosen, on its Now Playing: page= for the narrow
+    -- (mobile) layout, the expandNowPlaying action for the wide one (Material 6.5 reads both)
+    let web mac = (\b -> toText b <> "/material/?player=" <> mac <> "&page=now-playing&action=expandNowPlaying/true") <$> base
+        ps = [PlayerJ "node" nameN "BluOS" Nothing | okN] <> [PlayerJ ("lms:" <> mac) name "Lyrion" (web mac) | (mac, name) <- lms]
     hPutStrLn stderr ("players: " <> toString (TX.intercalate ", " (map plName ps)))
     pure ps
 

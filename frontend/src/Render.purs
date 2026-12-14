@@ -939,6 +939,10 @@ render state =
         <> (case a.albumJellyfin of
               Just j | j /= "" && jellyfin /= "" -> ext "jellyfin-icon-c.png" (jellyfin <> "/web/#/details?id=" <> j) "Jellyfin"
               _ -> [])
+        -- the chosen player's Now Playing in Lyrion's web UI, until clutter has its own
+        <> (case find (\p -> p.plId == state.player) state.players >>= _.plWeb of
+              Just url | url /= "" -> ext "lyrion-icon.png" url ("Now playing on " <> state.nodeName)
+              _ -> [])
 
     -- tracks, credits and review from /api/albumtq, once they are there and belong to this album
     tj = case state.albumT of
