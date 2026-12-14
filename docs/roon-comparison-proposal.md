@@ -483,6 +483,12 @@ Mojo 2 on USB) plays Tidal and files.
   album or playlist: `tidal://album:<id>`, `tidal://playlist:<uuid>` (also `artist:`, `mix:`),
   a track is `tidal://<id>.flc`; the plain `https://tidal.com/album/<id>` links work too. So
   ▶ is `playlist play tidal://album:<id>`, and item 7's playlists need no track queueing.
+- **Tidal hi-res works on Lyrion 9.2 (12-13, 19:15).** umini now runs 9.2.0 from the
+  development branch (dotfiles overlay `overlays/slimserver.nix`, commit `6b23d65`, pinned to
+  public/9.2 at `6d68cd9`). The TIDAL plugin then offers "Hi-Res (FLAC)", and Max albums
+  arrive at the Mojo 2 at 96 kHz (green) and 192 kHz (blue). So the Pi 4 + Mojo 2 plays
+  Tidal at full quality and every file in the library: nothing the Node does is missing on
+  the audio side. Remove the overlay once nixpkgs has a 9.2 release.
 - **Files: every rate arrives unchanged** (LATB, read off the Mojo 2's colour): 24/96 green,
   24/192 blue, 24/352.8 purple, DSD64 as DoP white; no clicks, also at 352.8 kHz. Lyrion plays
   DSD natively (no plugin), Squeezelite on lmojo runs with `-D dop`. Media folders on umini:
