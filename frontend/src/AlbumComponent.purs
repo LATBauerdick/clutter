@@ -4,7 +4,7 @@ module AlbumComponent (
 
 import Prelude
 import Data.Newtype (unwrap)
-import Data.Maybe (Maybe(..), fromMaybe, isJust)
+import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
 import Data.Int (fromString)
 import Data.Tuple (Tuple(..), fst, snd)
 import Data.Either (Either(..))
@@ -23,13 +23,13 @@ import Web.Event.Event as Event
 
 import Data.Argonaut.Decode (JsonDecodeError, decodeJson, parseJson)
 
-import Types  (Album, VersionRef, AlbumJ, AlbumXJ, AlbumTJ, RefJ, CandV, AlbumsJ, ListenedJ, ReviewJ, State, ParamsJ, AlbumList(..), Action(..), SortOrder(..), View(..), pageSize)
-import Data.Array (filter, length, mapMaybe, mapWithIndex, null) as A
+import Types  (Album, Player, VersionRef, AlbumJ, AlbumXJ, AlbumTJ, RefJ, CandV, AlbumsJ, ListenedJ, ReviewJ, State, ParamsJ, AlbumList(..), Action(..), SortOrder(..), View(..), pageSize)
+import Data.Array (filter, find, head, length, mapMaybe, mapWithIndex, null) as A
 import Data.Foldable (all)
 import Data.String.CodeUnits (toCharArray)
 import Data.Set as Set
 import RenderTopMenu (shownAlbums)
-import GetStuff (confirmBox, getUrl, postStrings, getNow, _encodeURIComponent, initHistory, pushHistory, historyBack, historyForward, onPopState, onNearBottom, focusSel, isClamped, saveView, loadView, saveSetting)
+import GetStuff (confirmBox, getUrl, postStrings, getNow, _encodeURIComponent, initHistory, pushHistory, historyBack, historyForward, onPopState, onNearBottom, focusSel, isClamped, saveView, loadView, saveSetting, loadSetting)
 import Render (render)
 import Quality (bestVersion)
 
@@ -130,7 +130,8 @@ handleAction = case _ of
     case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String } of
       Right { reqInfo: i } -> H.modify_ _ { notice = Just i }
       Left _ -> H.modify_ _ { notice = Just "Not the same: no answer" }
-    rx <- H.liftAff $ getUrl (api <> "albumxq/" <> aid)
+    pl <- H.gets _.player
+    rx <- H.liftAff $ getUrl (api <> "albumxq/" <> aid <> "?player=" <> pl)
     case (decodeJson =<< parseJson rx) :: Either JsonDecodeError AlbumXJ of
       Right x -> H.modify_ \st -> if map _.albumID st.album == Just aid then st { albumX = Just x } else st
       Left _ -> pure unit
@@ -228,7 +229,8 @@ handleAction = case _ of
       case (decodeJson =<< parseJson ra) :: Either JsonDecodeError AlbumJ of
         Right { aid: _, album: va } -> H.modify_ \st -> if st.version == v then st { verA = Just va } else st
         Left _ -> pure unit
-      rx <- H.liftAff $ getUrl (api <> "albumxq/" <> v)
+      pl <- H.gets _.player
+      rx <- H.liftAff $ getUrl (api <> "albumxq/" <> v <> "?player=" <> pl)
       case (decodeJson =<< parseJson rx) :: Either JsonDecodeError AlbumXJ of
         Right x -> H.modify_ \st -> if st.version == v then st { verX = Just x } else st
         Left _ -> pure unit
@@ -339,9 +341,10 @@ handleAction = case _ of
       loadDetail false "" am
   NodePlay tid mode -> do
     -- the album view stays; only the status line under the button changes
-    H.modify_ _ { nodeMsg = Just "Node: starting…" }
+    H.modify_ \s -> s { nodeMsg = Just (s.nodeName <> ": starting…") }
     api <- H.gets _.apiUrl
-    r <- H.liftAff $ getUrl (api <> "nodeplay/" <> tid <> "?mode=" <> mode)
+    pl <- H.gets _.player
+    r <- H.liftAff $ getUrl (api <> "nodeplay/" <> tid <> "?mode=" <> mode <> "&player=" <> pl)
     let msg = case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String } of
                 Right { reqInfo: i } -> i
                 Left _ -> r
@@ -349,9 +352,10 @@ handleAction = case _ of
     H.modify_ _ { nodeMsg = Just msg }
   SetPlayFiles b -> H.modify_ _ { playFiles = b, nodeMsg = Nothing }
   NodePlayFiles aid mode -> do
-    H.modify_ _ { nodeMsg = Just "Node: starting…" }
+    H.modify_ \s -> s { nodeMsg = Just (s.nodeName <> ": starting…") }
     api <- H.gets _.apiUrl
-    r <- H.liftAff $ getUrl (api <> "nodeplayfiles/" <> aid <> "?mode=" <> mode)
+    pl <- H.gets _.player
+    r <- H.liftAff $ getUrl (api <> "nodeplayfiles/" <> aid <> "?mode=" <> mode <> "&player=" <> pl)
     let msg = case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String } of
                 Right { reqInfo: i } -> i
                 Left _ -> r
@@ -377,15 +381,50 @@ handleAction = case _ of
         H.modify_ _ { listName = AlbumList (Just ln), loading = true, menu { ln = ln, ffs = ffs, sortName = sn, sso = if so == "Desc" then Desc else Asc } }
         updateAlbumList
       _ -> pure unit
-    api <- H.gets _.apiUrl
-    r <- H.liftAff $ getUrl (api <> "nodeinfo")
-    case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String, reqResult :: Int } of
-      Right { reqInfo: n, reqResult: 1 } -> H.modify_ _ { nodeName = n }
-      _ -> H.liftAff $ Console.log ("nodeinfo: " <> r) -- keep "Node"
+    -- the players, in the background (a player that is off answers late): the one chosen
+    -- in this browser last time if it is still there, else the first -- the Node, where it
+    -- answers. An older backend has no /api/players; then it is the Node, as before.
+    _ <- H.fork do
+      api <- H.gets _.apiUrl
+      r <- H.liftAff $ getUrl (api <> "players")
+      case (decodeJson =<< parseJson r) :: Either JsonDecodeError (Array Player) of
+        Right ps | not (A.null ps) -> do
+          savedPl <- H.liftEffect (loadSetting "clutter.player")
+          let chosen = case A.find (\p -> p.plId == savedPl) ps of
+                Just p -> Just p
+                Nothing -> A.head ps
+          H.modify_ _ { players = ps, player = maybe "" _.plId chosen, nodeName = maybe "Node" _.plName chosen }
+          -- an album opened meanwhile was asked about for the Node: again, for this player
+          st <- H.get
+          when (st.player /= "node" && isJust st.album) (handleAction (SetPlayer st.player))
+        _ -> do
+          rn <- H.liftAff $ getUrl (api <> "nodeinfo")
+          case (decodeJson =<< parseJson rn) :: Either JsonDecodeError { reqInfo :: String, reqResult :: Int } of
+            Right { reqInfo: n, reqResult: 1 } -> H.modify_ _ { nodeName = n }
+            _ -> H.liftAff $ Console.log ("nodeinfo: " <> rn) -- keep "Node"
     handleAction LoadCurated
+  SetPlayer pid -> do
+    st <- H.modify \s -> s { player = pid, nodeMsg = Nothing
+                           , nodeName = maybe s.nodeName _.plName (A.find (\p -> p.plId == pid) s.players) }
+    H.liftEffect (saveSetting "clutter.player" pid)
+    -- which files ▶ can play depends on the player: the page's details again
+    api <- H.gets _.apiUrl
+    case st.album of
+      Just a -> do
+        rx <- H.liftAff $ getUrl (api <> "albumxq/" <> a.albumID <> "?player=" <> pid)
+        case (decodeJson =<< parseJson rx) :: Either JsonDecodeError AlbumXJ of
+          Right x -> H.modify_ \s -> if map _.albumID s.album == Just a.albumID then s { albumX = Just x } else s
+          Left _ -> pure unit
+        when (S.take 1 st.version == "J") do
+          rv <- H.liftAff $ getUrl (api <> "albumxq/" <> st.version <> "?player=" <> pid)
+          case (decodeJson =<< parseJson rv) :: Either JsonDecodeError AlbumXJ of
+            Right x -> H.modify_ \s -> if s.version == st.version then s { verX = Just x } else s
+            Left _ -> pure unit
+      Nothing -> pure unit
   NodeCtl cmd -> do
     api <- H.gets _.apiUrl
-    r <- H.liftAff $ getUrl (api <> "nodectl/" <> cmd)
+    pl <- H.gets _.player
+    r <- H.liftAff $ getUrl (api <> "nodectl/" <> cmd <> "?player=" <> pl)
     let msg = case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String } of
                 Right { reqInfo: i } -> i
                 Left _ -> r
@@ -803,7 +842,8 @@ handleAction = case _ of
               when (st.version == "" && map _.albumID st.album == Just a.albumID) (handleAction (ShowVersion at))
         when (not choose && not restore) (void (H.fork (loadTracks false)))
         api <- H.gets _.apiUrl
-        r <- H.liftAff $ getUrl (api <> "albumxq/" <> a.albumID)
+        pl <- H.gets _.player
+        r <- H.liftAff $ getUrl (api <> "albumxq/" <> a.albumID <> "?player=" <> pl)
         cur <- H.gets _.album
         case (decodeJson =<< parseJson r) :: Either JsonDecodeError AlbumXJ, cur of
           Right x, Just c | x.xid == c.albumID -> do

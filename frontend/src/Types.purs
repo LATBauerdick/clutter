@@ -1,4 +1,5 @@
 module Types  ( Album
+              , Player
               , VersionRef
               , ArtistRef
               , AlbumFacts
@@ -102,6 +103,9 @@ type ArtistRef =  { arName :: String -- without the Discogs "(n)" suffix
                   , arWiki :: Maybe String
                   , arAllMusic :: Maybe String
                   }
+-- /api/players: a player ▶ can use -- the Node, or one of the Lyrion server's
+type Player = { plId :: String, plName :: String, plKind :: String }
+
 -- /api/albumxq: the album page's details (backend Details.hs, Related.hs)
 type AlbumFacts = { afLength :: Maybe Int -- seconds
                   , afTracks :: Maybe Int
@@ -294,7 +298,9 @@ type State =      { apiUrl :: String
                   , now :: DateTime
                   , result :: Maybe String
                   , nodeMsg :: Maybe String -- answer to the last ▶ Node
-                  , nodeName :: String -- the Bluesound player's name, "Node" until known
+                  , nodeName :: String -- the chosen player's name, "Node" until known
+                  , players :: Array Player -- every player ▶ can use (/api/players)
+                  , player :: String -- the chosen one's id ("node", "lms:<mac>"; kept in this browser); "" = the Node
                   , menu :: MenuState
                   , sortKept :: Maybe (Tuple String SortOrder) -- the other lists' sort, while a Listened list (which opens in play order) is on show
                   }
@@ -336,7 +342,8 @@ data Action = ToggleSortOrder
             | SetPlayFiles Boolean -- the album page's chooser: ▶ plays the files (true) or the Tidal version
             | ShowFocus String -- a tag: show all albums that carry it
             | NodeCtl String -- toggle | skip | stop
-            | LoadNodeName -- on start: ask the backend for the player's name
+            | LoadNodeName -- on start: ask the backend for the players
+            | SetPlayer String -- choose the player ▶ and the transport buttons use
             | UpdateDiscogs
             | SetStreamRef String
             | LinkStream String -- release id: link the stream named in the box

@@ -106,6 +106,8 @@ initialState = do -- should eventually be saved in preferences
         , result: Nothing
         , nodeMsg: Nothing
         , nodeName: "Node"
+        , players: []
+        , player: ""
         , menu : ms { params { muhq = baseUrl } }
         }
 

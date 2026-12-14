@@ -9,6 +9,7 @@ LATB has other TIDAL Connect players besides the Node, so the player is designed
 | kind | devices | how clutter talks to it | status |
 |---|---|---|---|
 | BluOS | the Node (lblue) | HTTP GET on port 11000, documented subset, no TIDAL token | works today: `/api/nodeplay`, `/api/nodeplayfiles`, `/api/nodectl` |
+| Lyrion (LMS) | Squeezelite players (lmojo = Pi 4 + Mojo 2), a Transporter | JSON-RPC to the Lyrion server on umini (`slim.request`), documented | **built 2026-12-13**: play (Tidal album, files by folder, four modes) and transport via `?player=lms:<mac>`; status/queue not yet |
 | TIDAL Connect | the other Connect players | mDNS `_tidalconnect._tcp`, WebSocket over TLS (TIDAL CA), JSON commands, a TIDAL token handed to the player | protocol read from the TIDAL app, **not tried**; open items below |
 
 | Music.app → AirPlay | the Node and every AirPlay device lmini sees (checked 12-04: lblue, Home Theater, HomePod, TVs …) | AppleScript to Music.app on lmini: `set current AirPlay devices`, then play. Catalogue album by id: open `music://…/album/<id>`; scripted play only for albums in the Apple Music library | the Node has **no Apple Music service** in BluOS (`/Services`: TIDAL, Library, radio, inputs), so AirPlay is the only Apple route; AirPlay sends CD quality, not hi-res |

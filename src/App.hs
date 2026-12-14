@@ -97,7 +97,8 @@ import Types (
   versionsOfKey,
  )
 
-import Data.Aeson (FromJSON (..), ToJSON (..), eitherDecode, encode, object, withObject, (.!=), (.:?), (.=))
+import Data.Aeson (FromJSON (..), ToJSON (..), Value (..), eitherDecode, encode, object, withObject, (.!=), (.:?), (.=))
+import qualified Data.Aeson.KeyMap as KM
 
 newtype WantsJ = WantsJ {wnotes :: Text} deriving (Show, Generic)
 instance FromJSON WantsJ where
@@ -189,6 +190,7 @@ type API11 =
     :> "nodeplay"
     :> Capture "tid" Int
     :> QueryParam "mode" Text
+    :> QueryParam "player" Text
     :> Get '[JSON] ReqJ
 
 -- Node transport: toggle (pause/resume) | pause | play | stop
@@ -196,13 +198,29 @@ type API12 =
   "api"
     :> "nodectl"
     :> Capture "cmd" Text
+    :> QueryParam "player" Text
     :> Get '[JSON] ReqJ
 
 -- the Node's player name from /SyncStatus (e.g. "lblue") in reqInfo
+-- /api/players: every player ▶ can use -- the Node ("node") and the players of the Lyrion
+-- Music Server ("lms:<mac>"); the play and transport routes take one as ?player=
 type API13 =
-  "api"
-    :> "nodeinfo"
-    :> Get '[JSON] ReqJ
+  ( "api"
+      :> "nodeinfo"
+      :> Get '[JSON] ReqJ
+  )
+    :<|> ( "api"
+            :> "players"
+            :> Get '[JSON] [PlayerJ]
+         )
+
+data PlayerJ = PlayerJ
+  { plId :: Text -- "node" or "lms:<mac>"
+  , plName :: Text
+  , plKind :: Text -- "BluOS" or "Lyrion"
+  }
+  deriving (Eq, Show, Generic)
+instance ToJSON PlayerJ
 
 -- the album page's details (docs/album-page-plan.md, phase 1): facts from the stores and
 -- the album strips. Asked for when an album is opened, so that Album stays small in lists.
@@ -210,6 +228,7 @@ type API14 =
   "api"
     :> "albumxq"
     :> Capture "aid" AlbumKey
+    :> QueryParam "player" Text
     :> Get '[JSON] AlbumXJ
 
 data AlbumXJ = AlbumXJ
@@ -361,6 +380,7 @@ type API23 =
     :> Capture "aid" AlbumKey
     :> QueryParam "mode" Text
     :> QueryParam "version" AlbumKey
+    :> QueryParam "player" Text
     :> Get '[JSON] ReqJ
 
 -- the album layer by hand (docs/album-layer-plan.md › Slices, 3):
@@ -639,7 +659,7 @@ clutterServer sd =
     :<|> serveListenedq
     :<|> serveNodeplay
     :<|> serveNodectl
-    :<|> serveNodeinfo
+    :<|> (serveNodeinfo :<|> servePlayers)
     :<|> serveAlbumxq
     :<|> serveAlbumtq
     :<|> serveAlbumdrop
@@ -803,13 +823,16 @@ clutterServer sd =
   serveAlbumrefresh :: AlbumKey -> AppM AlbumJ
   serveAlbumrefresh i = AlbumJ i <$> envRefreshAlbum i
 
-  serveAlbumxq :: AlbumKey -> AppM AlbumXJ
-  serveAlbumxq i = do
+  serveAlbumxq :: AlbumKey -> Maybe Text -> AppM AlbumXJ
+  serveAlbumxq i mplayer = do
     am <- asks albumsR >>= readIORef
     ly <- asks layerR >>= readIORef
     facts <- asks albumFactsR >>= readIORef
     lcs <- asks locsR >>= readIORef
-    onNode <- liftIO $ maybe (pure False) (fmap isJust . nodeFolder) (M.lookup i am >>= fileKey)
+    -- which files the chosen player can play: the Node those in a share it has indexed, a
+    -- Lyrion player every file album whose folder clutter knows
+    let playerFolder = if isJust (mplayer >>= lmsPlayer) then lmsFolder else nodeFolder
+    onNode <- liftIO $ maybe (pure False) (fmap isJust . playerFolder) (M.lookup i am >>= fileKey)
     -- the suggestions marked "not the same album" (×) for this one
     excl <- liftIO $ M.findWithDefault [] i <$> (collectionFile >>= notSame)
     -- the files' quality of the page's own file album and of its file versions, from the
@@ -821,7 +844,7 @@ clutterServer sd =
     fq <- liftIO $ M.fromList <$> mapM (\j -> (\q -> (j, q)) <$> cachedFileQuality qstore j) fileIds
     let qualityOf j = join (M.lookup j fq)
     -- which of them the player can play (its shares, asked for at most every two minutes)
-    fnode <- liftIO $ M.fromList <$> mapM (\j -> (\f -> (j, isJust f)) <$> nodeFolder j) fileIds
+    fnode <- liftIO $ M.fromList <$> mapM (\j -> (\f -> (j, isJust f)) <$> playerFolder j) fileIds
     let onNodeOf j = M.findWithDefault False j fnode
     -- a file album is named by its storage location ("Files · 1001"), not "Jellyfin": the
     -- page says which copy a version or the album's lead is
@@ -1680,19 +1703,22 @@ clutterServer sd =
           Right _ -> sj{reqInfo = "Added to the Tidal collection"}
           Left e -> sj{reqInfo = "Added to the Tidal collection, but " <> e, reqResult = 0}
 
-  serveNodeplay :: Int -> Maybe Text -> AppM ReqJ
-  serveNodeplay tid mm = do
+  serveNodeplay :: Int -> Maybe Text -> Maybe Text -> AppM ReqJ
+  serveNodeplay tid mm mplayer = do
     now <- liftIO getZonedTime
     let dtl = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
     base <- liftIO bluosBase
-    (ok, info) <- liftIO $ bluosAdd base tid (fromMaybe "replace" mm)
+    (ok, info) <- liftIO $ case mplayer >>= lmsPlayer of
+      -- a Lyrion player: its TIDAL plugin loads the whole album from one address
+      Just mac -> lmsPlay mac ("tidal://album:" <> show tid) (fromMaybe "replace" mm)
+      Nothing -> bluosAdd base tid (fromMaybe "replace" mm)
     liftIO $ hPutStrLn stderr ("nodeplay " <> show tid <> ": " <> toString info)
     pure ReqJ{reqTime = dtl, reqInfo = info, reqResult = if ok then 1 else 0}
 
   -- the files of an album on the Node: the file album's own title and artist are what the
   -- player has read from the same tags
-  serveNodeplayfiles :: AlbumKey -> Maybe Text -> Maybe AlbumKey -> AppM ReqJ
-  serveNodeplayfiles i mm mversion = do
+  serveNodeplayfiles :: AlbumKey -> Maybe Text -> Maybe AlbumKey -> Maybe Text -> AppM ReqJ
+  serveNodeplayfiles i mm mversion mplayer = do
     now <- liftIO getZonedTime
     let dtl = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
         answer ok info = ReqJ{reqTime = dtl, reqInfo = info, reqResult = if ok then 1 else 0}
@@ -1706,6 +1732,14 @@ clutterServer sd =
           _ -> Nothing
     case files of
       Nothing -> pure $ answer False "No files of this album are known to clutter"
+      -- a Lyrion player: the album's folder, as the server (on the files' own host) sees it
+      Just f | Just mac <- mplayer >>= lmsPlayer -> do
+        mfolder <- liftIO $ maybe (pure Nothing) lmsFolder (fileKey f)
+        (ok, info) <- liftIO $ case mfolder of
+          Just folder -> lmsPlay mac folder (fromMaybe "replace" mm)
+          Nothing -> pure (False, "clutter does not know the folder of these files")
+        liftIO $ hPutStrLn stderr ("nodeplayfiles " <> show (albumID f) <> " on " <> toString mac <> maybe "" (\p -> " (" <> toString p <> ")") mfolder <> ": " <> toString info)
+        pure $ answer ok info
       Just f -> do
         base <- liftIO bluosBase
         let mode = fromMaybe "replace" mm
@@ -1718,27 +1752,31 @@ clutterServer sd =
         liftIO $ hPutStrLn stderr ("nodeplayfiles " <> show (albumID f) <> maybe " (by tags)" (\p -> " (" <> toString p <> ")") mfolder <> ": " <> toString info)
         pure $ answer ok info
 
-  serveNodectl :: Text -> AppM ReqJ
-  serveNodectl cmd = do
+  serveNodectl :: Text -> Maybe Text -> AppM ReqJ
+  serveNodectl cmd mplayer = do
     now <- liftIO getZonedTime
     let dtl = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
     base <- liftIO bluosBase
-    (ok, info) <- liftIO $ bluosCtl base cmd
+    (ok, info) <- liftIO $ case mplayer >>= lmsPlayer of
+      Just mac -> lmsCtl mac cmd
+      Nothing -> bluosCtl base cmd
     liftIO $ hPutStrLn stderr ("nodectl " <> toString cmd <> ": " <> toString info)
     pure ReqJ{reqTime = dtl, reqInfo = info, reqResult = if ok then 1 else 0}
+
+  -- the players ▶ can use: the Node where it answers, then the Lyrion server's players
+  servePlayers :: AppM [PlayerJ]
+  servePlayers = liftIO $ do
+    (okN, nameN) <- bluosName
+    lms <- lmsPlayers
+    let ps = [PlayerJ "node" nameN "BluOS" | okN] <> [PlayerJ ("lms:" <> mac) name "Lyrion" | (mac, name) <- lms]
+    hPutStrLn stderr ("players: " <> toString (TX.intercalate ", " (map plName ps)))
+    pure ps
 
   serveNodeinfo :: AppM ReqJ
   serveNodeinfo = do
     now <- liftIO getZonedTime
     let dtl = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
-    base <- liftIO bluosBase
-    r <- liftIO $ bluosGet base "/SyncStatus"
-    let (ok, info) = case r of
-          Left err -> (False, err)
-          -- <SyncStatus … name="lblue" model="N130" modelName="NODE" …>
-          Right b -> case T.stripPrefix " name=\"" . snd $ T.breakOn " name=\"" b of
-            Just rest | T.takeWhile (/= '"') rest /= "" -> (True, T.takeWhile (/= '"') rest)
-            _ -> (False, "Node: no name in /SyncStatus")
+    (ok, info) <- liftIO bluosName
     liftIO $ hPutStrLn stderr ("nodeinfo: " <> toString info)
     pure ReqJ{reqTime = dtl, reqInfo = info, reqResult = if ok then 1 else 0}
 
@@ -1782,6 +1820,119 @@ clutterServer sd =
     aids <- decodeListQuery ln msb mso fs
     html <- renderAlbumsView ln fs aids
     pure . RawHtml $ L.renderBS html
+
+-- the Node's name from /SyncStatus, or why there is none
+bluosName :: IO (Bool, Text)
+bluosName = do
+  base <- bluosBase
+  r <- bluosGet base "/SyncStatus"
+  pure $ case r of
+    Left err -> (False, err)
+    -- <SyncStatus … name="lblue" model="N130" modelName="NODE" …>
+    Right b -> case T.stripPrefix " name=\"" . snd $ T.breakOn " name=\"" b of
+      Just rest | T.takeWhile (/= '"') rest /= "" -> (True, T.takeWhile (/= '"') rest)
+      _ -> (False, "Node: no name in /SyncStatus")
+
+-- Lyrion Music Server (formerly Logitech Media Server), the second kind of player
+-- (docs/roon-comparison-proposal.md › item 11, built 2026-12-13). Its players -- Squeezelite
+-- on a Raspberry Pi, a Transporter -- are steered through the server's JSON-RPC:
+-- POST /jsonrpc.js {"method":"slim.request","params":[<player mac>,[<command>…]]}.
+-- The address: CLUTTER_LMS, else the server on umini; CLUTTER_LMS="" switches it off.
+lmsBase :: IO (Maybe String)
+lmsBase = (\m -> case m of Just "" -> Nothing; Just b -> Just b; Nothing -> Just "http://umini.local:9000") <$> lookupEnv "CLUTTER_LMS"
+
+-- "lms:<mac>" names a Lyrion player in ?player=; anything else is the Node
+lmsPlayer :: Text -> Maybe Text
+lmsPlayer p = T.stripPrefix "lms:" p >>= \mac -> if T.null mac then Nothing else Just mac
+
+-- one command to the server ("" as player: the server itself); the reply's "result"
+lmsRequest :: Text -> [Text] -> IO (Either Text Value)
+lmsRequest mac cmd =
+  lmsBase >>= \case
+    Nothing -> pure (Left "Lyrion is switched off (CLUTTER_LMS is empty)")
+    Just base -> do
+      r <- try $ do
+        mgr <- HC.newManager HC.defaultManagerSettings{HC.managerResponseTimeout = HC.responseTimeoutMicro 8000000}
+        req0 <- HC.parseRequest (base <> "/jsonrpc.js")
+        let body = encode (object ["id" .= (1 :: Int), "method" .= ("slim.request" :: Text), "params" .= (toJSON mac, cmd)])
+            req = req0{HC.method = "POST", HC.requestBody = HC.RequestBodyLBS body, HC.requestHeaders = [("Content-Type", "application/json")]}
+        HC.responseBody <$> HC.httpLbs req mgr
+      pure $ case r of
+        Left (HC.HttpExceptionRequest _ c) -> Left ("Lyrion not reachable at " <> toText base <> ": " <> show c)
+        Left e -> Left ("Lyrion: bad request " <> show e)
+        Right b -> case eitherDecode b of
+          Right (Object o) | Just v <- KM.lookup "result" o -> Right v
+          _ -> Left ("Lyrion: unexpected answer " <> TX.take 200 (decodeUtf8 b))
+
+-- the server's connected players: (mac, name); none when it is off or unreachable
+lmsPlayers :: IO [(Text, Text)]
+lmsPlayers =
+  lmsRequest "" ["players", "0", "50"] <&> \case
+    Right (Object o)
+      | Just (Array ps) <- KM.lookup "players_loop" o ->
+          [ (mac, name)
+          | Object p <- toList ps
+          , Just (String mac) <- [KM.lookup "playerid" p]
+          , Just (String name) <- [KM.lookup "name" p]
+          , KM.lookup "connected" p == Just (Number 1)
+          ]
+    _ -> []
+
+-- a player's name and transport state ("play", "pause", "stop") after a command
+lmsState :: Text -> IO (Text, Text)
+lmsState mac =
+  lmsRequest mac ["status", "-", "1"] <&> \case
+    Right (Object o) -> (str "player_name" o, str "mode" o)
+    _ -> ("Lyrion", "")
+ where
+  str k o = case KM.lookup k o of Just (String t) -> t; _ -> ""
+
+-- Queue an album and play it: `item` is anything the server takes as a playlist item -- a
+-- tidal://album:<id> address (its TIDAL plugin loads the tracks) or a folder of files.
+-- The modes as on the Node: replace the queue; now = after the playing song and start it;
+-- next = after the playing song; last = at the end.
+lmsPlay :: Text -> Text -> Text -> IO (Bool, Text)
+lmsPlay mac item mode = do
+  let verb = case mode of
+        "now" -> "insert"
+        "next" -> "insert"
+        "last" -> "add"
+        _ -> "play"
+  r <- lmsRequest mac ["playlist", verb, item]
+  case r of
+    Left err -> pure (False, err)
+    Right _ -> do
+      -- an inserted album is loaded in the background; give it a moment before the jump
+      when (mode == "now") $ threadDelay 1500000 >> void (lmsRequest mac ["playlist", "index", "+1"])
+      (name, _) <- lmsState mac
+      pure (True, (if name == "" then "Lyrion" else name) <> ": " <> (if mode `elem` ["next", "last"] then "queued" else "playing"))
+
+-- transport: toggle (pause/resume), pause, play, stop, skip (the next track)
+lmsCtl :: Text -> Text -> IO (Bool, Text)
+lmsCtl mac cmd = case words' of
+  Nothing -> pure (False, "Lyrion: unknown command " <> cmd)
+  Just ws -> do
+    r <- lmsRequest mac ws
+    case r of
+      Left err -> pure (False, err)
+      Right _ -> do
+        (name, mode) <- lmsState mac
+        pure (True, (if name == "" then "Lyrion" else name) <> ": " <> (if cmd == "skip" then "next track" else mode))
+ where
+  words' :: Maybe [Text]
+  words' = case cmd of
+    "toggle" -> Just ["pause"]
+    "pause" -> Just ["pause", "1"]
+    "play" -> Just ["play"]
+    "stop" -> Just ["stop"]
+    "skip" -> Just ["playlist", "index", "+1"]
+    _ -> Nothing
+
+-- The folder of a file album as the Lyrion server sees it. The server runs on the host that
+-- holds the files (umini), as Jellyfin does, so Jellyfin's path is its path too; it plays a
+-- folder whether or not it is in its own library.
+lmsFolder :: Text -> IO (Maybe Text)
+lmsFolder j = M.lookup j <$> jellyfinPaths
 
 -- the player's address: CLUTTER_BLUOS, else the Node's mDNS name
 bluosBase :: IO String

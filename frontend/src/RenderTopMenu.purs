@@ -182,7 +182,11 @@ renderTop state =
                     [ HH.text "⏭" ]
         , HH.button [ cls "ic", HE.onClick \_ -> NodeCtl "stop", HP.title (state.nodeName <> ": stop" <> nodeTip) ]
                     [ HH.text "⏹" ]
-        , HH.small_ [ HH.text state.nodeName ]
+        -- the player ▶ and these buttons use: a chooser where there is more than one
+        , if length state.players > 1
+            then HH.select [ cls "player-pick", HP.title "The player ▶ and these buttons use", HE.onValueChange SetPlayer ]
+                   (map (\p -> HH.option [ HP.value p.plId, HP.selected (p.plId == state.player) ] [ HH.text p.plName ]) state.players)
+            else HH.small_ [ HH.text state.nodeName ]
         ]
     , HH.span [ cls "pop-anchor" ]
         [ HH.button [ cls "ic", HE.onClick \_ -> TogglePop "more", HP.title "More" ] [ HH.text "⋯" ]
