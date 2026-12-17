@@ -32,8 +32,9 @@ What is actually next lives in the project hub (`~/Notes/Claude/ws/clutter.md`
   probe. See `album-page-plan.md`.
 - 2026-11-22 · **"Open the player's app" button.** A button on the album page
   that opens the app belonging to the player in use: for the Node, the BluOS
-  app, if possible on its now-playing screen. Open: whether BluOS has a URL
-  scheme or deep link (Mac and iOS), and what the equivalent is for other
+  app, if possible on its now-playing screen. Mac answered 2026-12-17:
+  `sovi:/album?…` opens an album, `sovi://player` the app, nothing opens Now
+  Playing (`CLAUDE.md` › Players of a second kind). Open: iOS, and what the equivalent is for other
   players. Belongs with the configurable player work under Playback.
 
 

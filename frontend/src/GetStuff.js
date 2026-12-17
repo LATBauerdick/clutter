@@ -12,11 +12,11 @@ export const initHistory = () => {
   document.addEventListener("click", (e) => {
     const a = e.target && e.target.closest && e.target.closest('a[href="#"]');
     if (a) e.preventDefault();
-    // app links (tidal://, music://) go to the app from a hidden iframe, not as a link the
+    // app links (tidal://, music://, sovi:/) go to the app from a hidden iframe, not as a link the
     // page follows: Zen opens a link clicked in a pinned tab in a new tab, and that tab stays
     // empty once the app has the link. The href stays, for hover and "Copy Link".
     const app = !e.defaultPrevented && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey
-      && e.target && e.target.closest && e.target.closest('a[href^="tidal:"], a[href^="music:"]');
+      && e.target && e.target.closest && e.target.closest('a[href^="tidal:"], a[href^="music:"], a[href^="sovi:"]');
     if (app) {
       e.preventDefault();
       const f = document.createElement("iframe");

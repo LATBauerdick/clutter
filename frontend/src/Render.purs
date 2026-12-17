@@ -29,6 +29,7 @@ import Data.String.Common (replaceAll)
 import Data.String.Pattern (Pattern(..), Replacement(..))
 
 import Types (Album, VersionRef, AlbumRef, ReviewJ, Track, State, AlbumList(..), Action(..), SortOrder(..), pLocList)
+import GetStuff (_encodeURIComponent)
 import RenderTopMenu (renderSide, renderTop, renderTools, shownAlbums)
 import Quality (bestVersion)
 
@@ -418,8 +419,30 @@ render state =
                             [ HH.text (if useFiles then "Files" <> maybe "" (\f -> if f.fvStorage == "" then "" else " · " <> f.fvStorage) playFile else "Tidal") ] ] )
         <> [ HH.button [ cls "av-btn", HE.onClick \_ -> AlbumPlayed a.albumID ] [ HH.text "✓ Album Played" ] ]
         <> case state.nodeMsg of
-             Just m -> [ HH.span [ cls "av-msg" ] [ HH.text m ] ]
+             -- "<player>: playing" opens the player's Now Playing, as the link in Open in does;
+             -- on the Node ("Node: playing, 9 tracks in queue") the album in the BluOS app, which
+             -- has no link to its Now Playing; an error ("Lyrion: ...", "Node refused: ...")
+             -- stays plain text
+             Just m -> [ HH.span [ cls "av-msg" ]
+                           [ case nowPlayingUrl of
+                               Just url | starts (state.nodeName <> ": ") m ->
+                                 HH.a [ HP.href url, HP.target "_blank", HP.title ("Now playing on " <> state.nodeName) ] [ HH.text m ]
+                               Nothing | starts "Node: playing" m || starts "Node: queued" m ->
+                                 HH.a [ HP.href bluosUrl, HP.title "Open the album in the BluOS app" ] [ HH.text m ]
+                               _ -> HH.text m ] ]
              Nothing -> []
+    starts pre s = S.take (S.length pre) s == pre
+    -- the album ▶ plays, in the BluOS app: a Tidal album by its id, files by the album and
+    -- artist tags the player knows them by (one slash after sovi: -- the player refuses two)
+    bluosUrl =
+      if useFiles
+        then "sovi:/album?service=LocalMusic&album=" <> _encodeURIComponent (maybe a.albumTitle _.fvTitle playFile)
+               <> "&artist=" <> _encodeURIComponent (maybe a.albumArtist _.fvArtist playFile)
+        else "sovi:/album?service=Tidal&albumid=" <> tidalId
+    -- the chosen player's Now Playing in Lyrion's web UI, until clutter has its own
+    nowPlayingUrl = case find (\p -> p.plId == state.player) state.players >>= _.plWeb of
+      Just url | url /= "" -> Just url
+      _ -> Nothing
     tidalId = fromMaybe "" a.albumTidal
     hasTidal = tidalId /= ""
     tidalPlays = hasTidal && not isGone
@@ -939,10 +962,9 @@ render state =
         <> (case a.albumJellyfin of
               Just j | j /= "" && jellyfin /= "" -> ext "jellyfin-icon-c.png" (jellyfin <> "/web/#/details?id=" <> j) "Jellyfin"
               _ -> [])
-        -- the chosen player's Now Playing in Lyrion's web UI, until clutter has its own
-        <> (case find (\p -> p.plId == state.player) state.players >>= _.plWeb of
-              Just url | url /= "" -> ext "lyrion-icon.png" url ("Now playing on " <> state.nodeName)
-              _ -> [])
+        <> (case nowPlayingUrl of
+              Just url -> ext "lyrion-icon.png" url ("Now playing on " <> state.nodeName)
+              Nothing -> [])
 
     -- tracks, credits and review from /api/albumtq, once they are there and belong to this album
     tj = case state.albumT of

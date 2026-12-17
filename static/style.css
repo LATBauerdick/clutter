@@ -722,6 +722,7 @@ a:active {
 .av-play .av-btn:last-child { border-radius: 0 22px 22px 0; }
 .av-play .av-mode { padding: 8px 10px; font-size: 12px; font-weight: 400; }
 .av-msg { color: #6b6b70; font-size: 13px; }
+.av-msg a:link, .av-msg a:visited { color: #5b5bd6; text-decoration: none; }
 .av-chips {
   display: flex;
   flex-wrap: wrap;
