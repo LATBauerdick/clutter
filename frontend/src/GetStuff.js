@@ -29,6 +29,20 @@ export const initHistory = () => {
 };
 export const pushHistory = (i) => () => { history.pushState({ i: i }, ""); };
 
+// ?open=<id or stream link> in the page's address (an iOS share-sheet shortcut opens
+// …/app?open=https://tidal.com/album/…): its value, once -- the parameter is taken out of the
+// address, so a refresh or a bookmark does not open it again. "" if there is none.
+export const takeOpenParam = () => {
+  try {
+    const u = new URL(window.location.href);
+    const v = u.searchParams.get("open");
+    if (v === null) return "";
+    u.searchParams.delete("open");
+    history.replaceState(history.state, "", u.pathname + u.search + u.hash);
+    return v;
+  } catch (e) { return ""; }
+};
+
 // the last view shown, kept in this browser (a convenience: a refresh or a restart of clutter
 // opens it again); storage may be off or empty (a private window), then the start page
 export const saveView = (v) => () => {

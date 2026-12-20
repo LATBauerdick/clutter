@@ -4,6 +4,7 @@ module GetStuff ( confirmBox
                 , postStrings
                 , _encodeURIComponent
                 , pushHistory
+                , takeOpenParam
                 , historyBack
                 , historyForward
                 , initHistory
@@ -58,6 +59,8 @@ foreign import _encodeURIComponent :: String -> String
 -- every entry carries its index, so that a move is known to be Back or Forward
 foreign import initHistory :: Effect Unit
 foreign import pushHistory :: Int -> Effect Unit
+-- ?open=<id or stream link> in the page's address, taken out of it; "" if none
+foreign import takeOpenParam :: Effect String
 foreign import historyBack :: Effect Unit
 foreign import historyForward :: Effect Unit
 foreign import onPopState :: (Int -> Effect Unit) -> Effect Unit

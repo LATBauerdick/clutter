@@ -30,7 +30,7 @@ import Data.Foldable (all)
 import Data.String.CodeUnits (toCharArray)
 import Data.Set as Set
 import RenderTopMenu (shownAlbums)
-import GetStuff (confirmBox, getUrl, postStrings, getNow, _encodeURIComponent, initHistory, pushHistory, historyBack, historyForward, onPopState, onNearBottom, focusSel, isClamped, saveView, loadView, saveSetting, loadSetting)
+import GetStuff (confirmBox, getUrl, postStrings, getNow, _encodeURIComponent, initHistory, takeOpenParam, pushHistory, historyBack, historyForward, onPopState, onNearBottom, focusSel, isClamped, saveView, loadView, saveSetting, loadSetting)
 import Render (render)
 import Quality (bestVersion)
 
@@ -397,7 +397,15 @@ handleAction = case _ of
     H.liftEffect $ onNearBottom (HS.notify listener ShowMore)
     -- the last view shown in this browser (an album, or a list with its focus and sort);
     -- none: the start list (Collection) stays
-    saved <- H.liftEffect loadView
+    -- ?open=<id or link> in the address (the share-sheet shortcut) wins over the saved view;
+    -- what is not an album link stays in the loupe's box with a word why
+    opened <- trim <$> H.liftEffect takeOpenParam
+    let openId = streamLinkId opened
+    saved <- if opened == "" then H.liftEffect loadView
+             else if looksLikeId openId then pure ("album\t" <> openId)
+             else do
+               H.modify_ _ { searchOpen = true, search = opened, notice = Just "Not an album link: it takes a Tidal, Apple Music or Qobuz album link, or an album id" }
+               H.liftEffect loadView
     case S.split (Pattern "\t") saved of
       [ "album", aid ] | aid /= "" -> showAlbum aid
       [ "list", ln, sn, so, fs ] | ln /= "" -> do
