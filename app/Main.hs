@@ -10,9 +10,14 @@ import qualified Relude.Unsafe as Unsafe
 -- import qualified Data.Text as T
 
 import App (startApp)
+import Config (loadConfig)
 
 main :: IO ()
-main = System.Environment.getArgs >>= parse >>= process False
+main = do
+  args <- System.Environment.getArgs >>= parse
+  -- settings before anything reads one (src/Config.hs)
+  loadConfig "clutter.env"
+  process False args
 
 parse :: [String] -> IO [String]
 parse ["-h"] = usage >> exitSuccess

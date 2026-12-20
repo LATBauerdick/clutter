@@ -29,6 +29,7 @@ library
       AlbumLayer
       App
       Collection
+      Config
       Details
       Env
       FromAMusic

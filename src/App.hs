@@ -1,3 +1,4 @@
+{-# LANGUAGE TupleSections #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE DeriveGeneric #-}
@@ -213,12 +214,21 @@ type API13 =
             :> "players"
             :> Get '[JSON] [PlayerJ]
          )
+    -- the DAC a player feeds (CLUTTER_DAC): which of its sources has it (reqInfo, a player's
+    -- name); take=1 gives it to this player
+    :<|> ( "api"
+            :> "dac"
+            :> QueryParam "player" Text
+            :> QueryParam "take" Text
+            :> Get '[JSON] ReqJ
+         )
 
 data PlayerJ = PlayerJ
   { plId :: Text -- "node" or "lms:<mac>"
   , plName :: Text
   , plKind :: Text -- "BluOS" or "Lyrion"
   , plWeb :: Maybe Text -- the player's page on the server's web UI (Lyrion: Material, this player chosen)
+  , plDac :: Maybe Text -- the DAC it is a source of (CLUTTER_DAC, e.g. "Mojo"); /api/dac says which source has it
   }
   deriving (Eq, Show, Generic)
 instance ToJSON PlayerJ
@@ -660,7 +670,7 @@ clutterServer sd =
     :<|> serveListenedq
     :<|> serveNodeplay
     :<|> serveNodectl
-    :<|> (serveNodeinfo :<|> servePlayers)
+    :<|> (serveNodeinfo :<|> servePlayers :<|> serveDac)
     :<|> serveAlbumxq
     :<|> serveAlbumtq
     :<|> serveAlbumdrop
@@ -1722,8 +1732,8 @@ clutterServer sd =
     base <- liftIO bluosBase
     (ok, info) <- liftIO $ case mplayer >>= lmsPlayer of
       -- a Lyrion player: its TIDAL plugin loads the whole album from one address
-      Just mac -> lmsPlay mac ("tidal://album:" <> show tid) (fromMaybe "replace" mm)
-      Nothing -> bluosAdd base tid (fromMaybe "replace" mm)
+      Just mac -> dacEnsure mplayer >> lmsPlay mac ("tidal://album:" <> show tid) (fromMaybe "replace" mm)
+      Nothing -> dacEnsure mplayer >> bluosAdd base tid (fromMaybe "replace" mm)
     liftIO $ hPutStrLn stderr ("nodeplay " <> show tid <> ": " <> toString info)
     pure ReqJ{reqTime = dtl, reqInfo = info, reqResult = if ok then 1 else 0}
 
@@ -1748,7 +1758,7 @@ clutterServer sd =
       Just f | Just mac <- mplayer >>= lmsPlayer -> do
         mfolder <- liftIO $ maybe (pure Nothing) lmsFolder (fileKey f)
         (ok, info) <- liftIO $ case mfolder of
-          Just folder -> lmsPlay mac folder (fromMaybe "replace" mm)
+          Just folder -> dacEnsure mplayer >> lmsPlay mac folder (fromMaybe "replace" mm)
           Nothing -> pure (False, "clutter does not know the folder of these files")
         liftIO $ hPutStrLn stderr ("nodeplayfiles " <> show (albumID f) <> " on " <> toString mac <> maybe "" (\p -> " (" <> toString p <> ")") mfolder <> ": " <> toString info)
         pure $ answer ok info
@@ -1758,6 +1768,7 @@ clutterServer sd =
         -- by folder where the player has the album's folder in one of its shares (exact);
         -- else by album and artist tag
         mfolder <- liftIO $ maybe (pure Nothing) nodeFolder (fileKey f)
+        liftIO $ dacEnsure mplayer
         (ok, info) <- liftIO $ case mfolder of
           Just folder -> bluosAddFolder base folder (albumTitle f) mode
           Nothing -> bluosAddLocal base (albumTitle f) (albumArtist f) mode
@@ -1769,6 +1780,8 @@ clutterServer sd =
     now <- liftIO getZonedTime
     let dtl = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
     base <- liftIO bluosBase
+    -- resuming a player that does not have its DAC: give it the DAC first, else it plays to nothing
+    liftIO $ when (cmd `elem` ["toggle", "play"]) (dacEnsure mplayer)
     (ok, info) <- liftIO $ case mplayer >>= lmsPlayer of
       Just mac -> lmsCtl mac cmd
       Nothing -> bluosCtl base cmd
@@ -1783,10 +1796,29 @@ clutterServer sd =
     base <- lmsBase
     -- Lyrion's Material web UI, this player chosen, on its Now Playing: page= for the narrow
     -- (mobile) layout, the expandNowPlaying action for the wide one (Material 6.5 reads both)
-    let web mac = (\b -> toText b <> "/material/?player=" <> mac <> "&page=now-playing&action=expandNowPlaying/true") <$> base
-        ps = [PlayerJ "node" nameN "BluOS" Nothing | okN] <> [PlayerJ ("lms:" <> mac) name "Lyrion" (web mac) | (mac, name) <- lms]
+    dac <- dacConfig
+    let src n = dacName <$> mfilter (\d -> n `elem` dacSources d) dac
+        web mac = (\b -> toText b <> "/material/?player=" <> mac <> "&page=now-playing&action=expandNowPlaying/true") <$> base
+        ps = [PlayerJ "node" nameN "BluOS" Nothing (src nameN) | okN] <> [PlayerJ ("lms:" <> mac) name "Lyrion" (web mac) (src name) | (mac, name) <- lms]
     hPutStrLn stderr ("players: " <> toString (TX.intercalate ", " (map plName ps)))
     pure ps
+
+  -- the DAC this player feeds: which source has it; take=1 gives it to this player (the
+  -- source that had it paused, the USB source's power switched)
+  serveDac :: Maybe Text -> Maybe Text -> AppM ReqJ
+  serveDac mplayer mtake = do
+    now <- liftIO getZonedTime
+    let dtl = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
+    r <- liftIO $ dacConfig >>= \case
+      Nothing -> pure (Left "no DAC configured (CLUTTER_DAC in clutter.env)")
+      Just d -> do
+        name <- playerName mplayer
+        if name `notElem` dacSources d
+          then pure (Left (name <> " is not a source of the " <> dacName d))
+          else if isJust mtake then dacTake d name else dacHolder d
+    let (ok, info) = either (\e -> (False, e)) (True,) r
+    liftIO $ hPutStrLn stderr ("dac " <> maybe "" toString mplayer <> (if isJust mtake then " take" else "") <> ": " <> toString info)
+    pure ReqJ{reqTime = dtl, reqInfo = info, reqResult = if ok then 1 else 0}
 
   serveNodeinfo :: AppM ReqJ
   serveNodeinfo = do
@@ -1853,9 +1885,9 @@ bluosName = do
 -- (docs/roon-comparison-proposal.md › item 11, built 2026-12-13). Its players -- Squeezelite
 -- on a Raspberry Pi, a Transporter -- are steered through the server's JSON-RPC:
 -- POST /jsonrpc.js {"method":"slim.request","params":[<player mac>,[<command>…]]}.
--- The address: CLUTTER_LMS, else the server on umini; CLUTTER_LMS="" switches it off.
+-- The address: CLUTTER_LMS (clutter.env); unset or empty, there is no Lyrion server.
 lmsBase :: IO (Maybe String)
-lmsBase = (\m -> case m of Just "" -> Nothing; Just b -> Just b; Nothing -> Just "http://umini.local:9000") <$> lookupEnv "CLUTTER_LMS"
+lmsBase = (\m -> case m of Just "" -> Nothing; other -> other) <$> lookupEnv "CLUTTER_LMS"
 
 -- "lms:<mac>" names a Lyrion player in ?player=; anything else is the Node
 lmsPlayer :: Text -> Maybe Text
@@ -1865,7 +1897,7 @@ lmsPlayer p = T.stripPrefix "lms:" p >>= \mac -> if T.null mac then Nothing else
 lmsRequest :: Text -> [Text] -> IO (Either Text Value)
 lmsRequest mac cmd =
   lmsBase >>= \case
-    Nothing -> pure (Left "Lyrion is switched off (CLUTTER_LMS is empty)")
+    Nothing -> pure (Left "no Lyrion server configured (CLUTTER_LMS in clutter.env)")
     Just base -> do
       r <- try $ do
         mgr <- HC.newManager HC.defaultManagerSettings{HC.managerResponseTimeout = HC.responseTimeoutMicro 8000000}
@@ -1944,15 +1976,112 @@ lmsCtl mac cmd = case words' of
     "skip" -> Just ["playlist", "index", "+1"]
     _ -> Nothing
 
+-- A DAC fed by several players (2026-12-20): one on USB, whose host can switch its USB
+-- power, and others on inputs the DAC falls back to. The Chord Mojo 2 takes USB before coax
+-- before optical, and USB wins while it has 5 V, playing or not; so the USB source has the
+-- DAC while its power is on, and the (first) other source while it is off.
+-- CLUTTER_DAC = "<name>: <USB player>=usb@<ssh host>, <other player>, …", the players by
+-- their names (Lyrion's, the Node's); e.g. "Mojo: lmojo=usb@tc@lmojo.local, lblue". The ssh
+-- host as ssh takes it, key login without a prompt; its user needs password-less sudo (as
+-- piCorePlayer's tc has). Unset: no DAC.
+data Dac = Dac {dacName :: Text, dacUsb :: Text, dacUsbHost :: String, dacOthers :: [Text]}
+
+dacSources :: Dac -> [Text]
+dacSources d = dacUsb d : dacOthers d
+
+dacConfig :: IO (Maybe Dac)
+dacConfig = (>>= parse . toText) <$> lookupEnv "CLUTTER_DAC"
+ where
+  parse v =
+    let (n, rest) = breakOn ":" v
+        items = filter (not . T.null) (map T.strip (TX.splitOn "," (TX.drop 1 rest)))
+        usbs = [(T.strip p, toString h) | i <- items, let (p, r) = breakOn "=" i, Just h <- [stripPrefix "=usb@" r], not (T.null h)]
+        others = [i | i <- items, not ("=" `isInfixOf` i)]
+     in case usbs of
+          [(p, h)] | not (T.null (T.strip n)) -> Just (Dac (T.strip n) p h others)
+          _ -> Nothing
+
+-- which source has the DAC: the USB source while its power is on, else the first other one
+dacHolder :: Dac -> IO (Either Text Text)
+dacHolder d = fmap (\on -> if on then dacUsb d else fromMaybe "other" (listToMaybe (dacOthers d))) <$> usbPower (dacUsbHost d) Nothing
+
+-- give the DAC to a source: the one that had it paused first (else it plays on unheard -- the
+-- Node also feeds the sub), then the USB power switched; the answer is the new holder
+dacTake :: Dac -> Text -> IO (Either Text Text)
+dacTake d name =
+  dacHolder d >>= \case
+    Left e -> pure (Left e)
+    Right holder
+      | holder == name -> pure (Right name)
+      | otherwise -> do
+          pausePlayer holder
+          r <- usbPower (dacUsbHost d) (Just (name == dacUsb d))
+          -- a moment for the DAC to lock onto its new input before anything plays
+          when (isRight r) (threadDelay 1500000)
+          pure (r $> name)
+
+-- before ▶ or resume on a player: give it its DAC, if it is a source of one
+dacEnsure :: Maybe Text -> IO ()
+dacEnsure mplayer =
+  dacConfig >>= \case
+    Nothing -> pass
+    Just d -> do
+      name <- playerName mplayer
+      when (name `elem` dacSources d) $
+        dacTake d name >>= \r -> hPutStrLn stderr ("dac before play on " <> toString name <> ": " <> either toString toString r)
+
+-- a player's name from its id: a Lyrion player's from the server, else the Node's
+playerName :: Maybe Text -> IO Text
+playerName mplayer = case mplayer >>= lmsPlayer of
+  Just mac -> fst <$> lmsState mac
+  Nothing -> snd <$> bluosName
+
+-- pause a player by its name: a Lyrion player, else the Node if it has that name
+pausePlayer :: Text -> IO ()
+pausePlayer name = do
+  lms <- lmsPlayers
+  case [mac | (mac, n) <- lms, n == name] of
+    mac : _ -> void (lmsRequest mac ["pause", "1"])
+    [] -> do
+      (ok, nodeN) <- bluosName
+      when (ok && nodeN == name) $ bluosBase >>= \b -> void (bluosCtl b "pause")
+
+-- The ports' disable files in sysfs (kernel ≥ 5.x): writing 1 turns a port off, its 5 V
+-- too where the hub can switch power. On a Pi 4 the VL805's USB 2 ports (hub 1-1) and USB 3
+-- ports (root hub 2) share one switched supply, so the power drops only when every one of
+-- them is off. Tested on lmojo 2026-12-20: the Mojo 2 then takes the CD transport, and
+-- Squeezelite plays on when the power is back. Nothing persists: a reboot powers them on.
+usbPortFiles :: Text
+usbPortFiles = "/sys/bus/usb/devices/1-1:1.0/1-1-port*/disable /sys/bus/usb/devices/2-0:1.0/usb2-port*/disable"
+
+-- set the power (Just) or only ask (Nothing); the answer is the power afterwards: on while
+-- any port is on. Only ports not already in the wanted state are written.
+usbPower :: String -> Maybe Bool -> IO (Either Text Bool)
+usbPower host mset = do
+  let readAll = "cat " <> usbPortFiles
+      remote = case mset of
+        Nothing -> readAll
+        Just wantOn ->
+          let v = if wantOn then "0" else "1"
+           in "sudo sh -c 'for p in " <> usbPortFiles <> "; do [ \"$(cat \"$p\")\" = " <> v <> " ] || echo " <> v <> " > \"$p\"; done; " <> readAll <> "'"
+  r <- try . timeout 20000000 $ readProcessWithExitCode "ssh" ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", host, toString remote] ""
+  pure $ case r of
+    Left (e :: SomeException) -> Left ("ssh: " <> show e)
+    Right Nothing -> Left ("ssh " <> toText host <> ": no answer")
+    Right (Just (ExitSuccess, out, _)) ->
+      let vs = T.words (toText out)
+       in if null vs then Left ("ssh " <> toText host <> ": no ports") else Right ("0" `elem` vs)
+    Right (Just (_, _, err)) -> Left ("ssh " <> toText host <> ": " <> T.strip (toText err))
+
 -- The folder of a file album as the Lyrion server sees it. The server runs on the host that
 -- holds the files (umini), as Jellyfin does, so Jellyfin's path is its path too; it plays a
 -- folder whether or not it is in its own library.
 lmsFolder :: Text -> IO (Maybe Text)
 lmsFolder j = M.lookup j <$> jellyfinPaths
 
--- the player's address: CLUTTER_BLUOS, else the Node's mDNS name
+-- the Node's address: CLUTTER_BLUOS (clutter.env); "" = no Node (bluosGet answers so)
 bluosBase :: IO String
-bluosBase = fromMaybe "http://lblue.local:11000" <$> lookupEnv "CLUTTER_BLUOS"
+bluosBase = fromMaybe "" <$> lookupEnv "CLUTTER_BLUOS"
 
 -- BluOS: queue a Tidal album by its Tidal album id and play it. The parameters are
 -- those of the "Play now" entry in the player's own /Services menu (Tidal-Album);
@@ -2187,6 +2316,7 @@ bluosCtl base cmd = case cmdPath of
 
 -- one GET to the player; Left is a short, human-readable failure
 bluosGet :: String -> String -> IO (Either Text Text)
+bluosGet "" _ = pure (Left "no Node configured (CLUTTER_BLUOS in clutter.env)")
 bluosGet base path = do
   r <- try $ do
     mgr <- HC.newManager HC.defaultManagerSettings{HC.managerResponseTimeout = HC.responseTimeoutMicro 15000000}
@@ -2403,6 +2533,16 @@ startApp p offline = do
   (notesDir, journal) <- playedEffects
   hPutStrLn stderr $
     "played: note " <> fromMaybe "off" notesDir <> ", Day One " <> fromMaybe "off" journal
+  -- the players as configured (clutter.env): an unset address is that kind switched off
+  node <- bluosBase
+  lms <- lmsBase
+  dac <- dacConfig
+  dacSet <- isJust <$> lookupEnv "CLUTTER_DAC"
+  hPutStrLn stderr $
+    "players: Node " <> (if null node then "off" else node) <> ", Lyrion " <> fromMaybe "off" lms
+      <> ", DAC " <> case dac of
+        Just d -> toString (dacName d) <> " (USB " <> toString (dacUsb d) <> " via " <> dacUsbHost d <> concatMap (\o -> ", " <> toString o) (dacOthers d) <> ")"
+        Nothing -> if dacSet then "none -- CLUTTER_DAC not understood: \"<name>: <player>=usb@<ssh host>, <player>, …\"" else "none"
   -- the self-refreshing cache (src/Refresh.hs): serve from the snapshots at once; only a
   -- source with no snapshot at all is fetched before serving
   unless offline $ do

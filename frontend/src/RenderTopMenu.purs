@@ -196,6 +196,24 @@ renderTop state =
                    , HH.select [ HE.onValueChange SetPlayer ]
                        (map (\p -> HH.option [ HP.value p.plId, HP.selected (p.plId == state.player) ] [ HH.text p.plName ]) state.players) ]
             else HH.text ""
+        -- the DAC it feeds, where it is one of several sources (CLUTTER_DAC): lit while this
+        -- player has it; grey: another source has it, a click gives it to this one
+        , case find (\p -> p.plId == state.player) state.players of
+            Just p | Just dac <- p.plDac ->
+              case state.dacHolder of
+                Just h | h == p.plName ->
+                  HH.button [ cls "ic ic-dac ic-on", HE.onClick \_ -> DacAsk false
+                            , HP.title (p.plName <> " plays through the " <> dac) ]
+                            [ HH.text dac ]
+                Just h ->
+                  HH.button [ cls "ic ic-dac", HE.onClick \_ -> DacAsk true
+                            , HP.title ("The " <> dac <> " plays " <> h <> ". Click: give it to " <> p.plName <> " (" <> h <> " pauses; ▶ on " <> p.plName <> " does this too)") ]
+                            [ HH.text dac ]
+                Nothing ->
+                  HH.button [ cls "ic ic-dac ic-unknown", HE.onClick \_ -> DacAsk false
+                            , HP.title ("Not known who has the " <> dac <> nodeTip <> ". Click to ask again") ]
+                            [ HH.text (dac <> "?") ]
+            _ -> HH.text ""
         ]
     , HH.span [ cls "pop-anchor" ]
         [ HH.button [ cls "ic", HE.onClick \_ -> TogglePop "more", HP.title "More" ] [ HH.text "⋯" ]

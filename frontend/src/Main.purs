@@ -105,6 +105,7 @@ initialState = do -- should eventually be saved in preferences
         , now: now
         , result: Nothing
         , nodeMsg: Nothing
+        , dacHolder: Nothing
         , nodeName: "Node"
         , players: []
         , player: ""

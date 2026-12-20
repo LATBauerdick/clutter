@@ -26,7 +26,7 @@ import Data.Argonaut.Decode (JsonDecodeError, decodeJson, parseJson)
 import Types  (Album, Player, VersionRef, AlbumJ, AlbumXJ, AlbumTJ, RefJ, CandV, AlbumsJ, ListenedJ, ReviewJ, State, ParamsJ, AlbumList(..), Action(..), SortOrder(..), View(..), pageSize)
 import Data.Array (filter, find, head, last, length, mapMaybe, mapWithIndex, null) as A
 import Data.String.CodeUnits (takeWhile) as CU
-import Data.Foldable (all, elem)
+import Data.Foldable (all, elem, for_)
 import Data.String.CodeUnits (toCharArray)
 import Data.Set as Set
 import RenderTopMenu (shownAlbums)
@@ -378,6 +378,7 @@ handleAction = case _ of
                 Left _ -> r
     H.liftAff $ Console.log msg
     H.modify_ _ { nodeMsg = Just msg }
+    dacAgain
   SetPlayFiles b -> H.modify_ _ { playFiles = b, nodeMsg = Nothing }
   NodePlayFiles aid mode -> do
     H.modify_ \s -> s { nodeMsg = Just (s.nodeName <> ": starting…") }
@@ -388,6 +389,7 @@ handleAction = case _ of
                 Right { reqInfo: i } -> i
                 Left _ -> r
     H.modify_ _ { nodeMsg = Just msg }
+    dacAgain
   LoadNodeName -> do
     -- on start: also listen for the browser's Back and Forward
     { emitter, listener } <- H.liftEffect HS.create
@@ -430,6 +432,7 @@ handleAction = case _ of
                 Just p -> Just p
                 Nothing -> A.head ps
           H.modify_ _ { players = ps, player = maybe "" _.plId chosen, nodeName = maybe "Node" _.plName chosen }
+          handleAction (DacAsk false)
           -- an album opened meanwhile was asked about for the Node: again, for this player
           st <- H.get
           when (st.player /= "node" && isJust st.album) (handleAction (SetPlayer st.player))
@@ -443,6 +446,8 @@ handleAction = case _ of
     st <- H.modify \s -> s { player = pid, nodeMsg = Nothing
                            , nodeName = maybe s.nodeName _.plName (A.find (\p -> p.plId == pid) s.players) }
     H.liftEffect (saveSetting "clutter.player" pid)
+    H.modify_ _ { dacHolder = Nothing }
+    handleAction (DacAsk false)
     -- which files ▶ can play depends on the player: the page's details again
     api <- H.gets _.apiUrl
     case st.album of
@@ -457,6 +462,21 @@ handleAction = case _ of
             Right x -> H.modify_ \s -> if s.version == st.version then s { verX = Just x } else s
             Left _ -> pure unit
       Nothing -> pure unit
+  -- the chosen player's DAC (CLUTTER_DAC on the server): who has it; take = give it to this
+  -- player (the source that had it is paused, the USB source's power switched)
+  DacAsk take -> do
+    st <- H.get
+    case A.find (\p -> p.plId == st.player) st.players of
+      Just p | Just dac <- p.plDac -> do
+        when take $ H.modify_ _ { nodeMsg = Just (dac <> " → " <> p.plName <> "…") }
+        r <- H.liftAff $ getUrl (st.apiUrl <> "dac?player=" <> st.player <> (if take then "&take=1" else ""))
+        case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String, reqResult :: Int } of
+          Right { reqInfo: i, reqResult: 1 } ->
+            H.modify_ \s -> if s.player /= st.player then s
+                            else s { dacHolder = Just i, nodeMsg = if take then Just (dac <> ": " <> i) else s.nodeMsg }
+          Right { reqInfo: i } -> H.modify_ _ { dacHolder = Nothing, nodeMsg = Just (dac <> ": " <> i) }
+          Left _ -> H.modify_ _ { dacHolder = Nothing }
+      _ -> H.modify_ _ { dacHolder = Nothing }
   NodeCtl cmd -> do
     api <- H.gets _.apiUrl
     pl <- H.gets _.player
@@ -466,6 +486,7 @@ handleAction = case _ of
                 Left _ -> r
     H.liftAff $ Console.log msg
     H.modify_ _ { nodeMsg = Just msg }
+    dacAgain
   UpdateDiscogs -> do
     H.modify_ _ { menuOpen = Nothing, sideOpen = false, search = "", review = Nothing }
     H.modify_ _ { album = Nothing, albumX = Nothing, albumT = Nothing, aboutOpen = false, aboutLong = false, version = "", verX = Nothing, verA = Nothing, loading = true, listName = AlbumList Nothing }
@@ -1005,3 +1026,9 @@ handleAction = case _ of
       | otherwise = case stripPrefix (Pattern "Listened ") ln of
           Just y | length y == 4 -> Just y
           _ -> Nothing
+
+-- after ▶ or ⏯ on a player that feeds a DAC: the server may have given it the DAC
+dacAgain :: forall o m. MonadAff m => H.HalogenM State Action () o m Unit
+dacAgain = do
+  st <- H.get
+  when (isJust (A.find (\p -> p.plId == st.player) st.players >>= _.plDac)) (handleAction (DacAsk false))

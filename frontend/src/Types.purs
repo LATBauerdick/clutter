@@ -105,7 +105,8 @@ type ArtistRef =  { arName :: String -- without the Discogs "(n)" suffix
                   }
 -- /api/players: a player ▶ can use -- the Node, or one of the Lyrion server's
 -- plWeb: the player's page in the server's web UI (Lyrion's Now Playing); an older backend has none
-type Player = { plId :: String, plName :: String, plKind :: String, plWeb :: Maybe String }
+-- plDac: the DAC it is a source of ("Mojo"); /api/dac says which source has it
+type Player = { plId :: String, plName :: String, plKind :: String, plWeb :: Maybe String, plDac :: Maybe String }
 
 -- /api/albumxq: the album page's details (backend Details.hs, Related.hs)
 type AlbumFacts = { afLength :: Maybe Int -- seconds
@@ -302,6 +303,7 @@ type State =      { apiUrl :: String
                   , nodeName :: String -- the chosen player's name, "Node" until known
                   , players :: Array Player -- every player ▶ can use (/api/players)
                   , player :: String -- the chosen one's id ("node", "lms:<mac>"; kept in this browser); "" = the Node
+                  , dacHolder :: Maybe String -- which player has the chosen player's DAC (a name); Nothing = no DAC or not known
                   , menu :: MenuState
                   , sortKept :: Maybe (Tuple String SortOrder) -- the other lists' sort, while a list with its own order (Listened, a shelf) is on show
                   }
@@ -345,6 +347,7 @@ data Action = ToggleSortOrder
             | NodeCtl String -- toggle | skip | stop
             | LoadNodeName -- on start: ask the backend for the players
             | SetPlayer String -- choose the player ▶ and the transport buttons use
+            | DacAsk Boolean -- the chosen player's DAC: true = give it to this player, false = ask who has it
             | UpdateDiscogs
             | SetStreamRef String
             | LinkStream String -- release id: link the stream named in the box
