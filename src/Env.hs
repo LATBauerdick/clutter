@@ -258,7 +258,7 @@ envDiscogsReload = do
       let allLists = lm <> readFolderAids fns allAlbums
       writeIORef (listsR env) allLists
       writeIORef (listNamesR env) $ M.fromList [(ln, lid) | (ln, (lid, _)) <- M.toList allLists]
-      writeIORef (locsR env) $ M.fromList . concatMap discogsLocList . filter (pLocList . fst) . M.toList $ lm
+      writeIORef (locsR env) $ M.fromList . concatMap (discogsLocList allAlbums) . filter (pLocList . fst) . M.toList $ lm
       pure (Right counts)
 
 -- the Wikidata links and the album facts read again (after update-json --links)
@@ -270,9 +270,13 @@ envLinksReload = do
   rebuild
 
 -- create list of [ <albumID>, (locList name, locList position) ]
-discogsLocList :: (Text, (Int, Vector AlbumKey)) -> [(AlbumKey, (Text, Int))]
-discogsLocList (ln, (1627102, aids)) = zipWith (\idx aid -> (aid, (ln, idx))) [1 ..] (V.toList aids)
-discogsLocList (ln, (_, aids)) = zipWith (\idx aid -> (aid, (ln, idx))) [1 ..] (V.toList aids)
+-- A shelf's position is the record's place in the list. The CD box (list 1627102) is
+-- numbered by its slots: a record's position is its C<n> in the Discogs Location field
+-- (albumLocIdx, "C551"), not its rank in the list, which skips the slots of multi-disc sets
+-- and of records not in the list; a box record without a C<n> gets no position.
+discogsLocList :: Map AlbumKey Album -> (Text, (Int, Vector AlbumKey)) -> [(AlbumKey, (Text, Int))]
+discogsLocList am (ln, (1627102, aids)) = [(aid, (ln, n)) | aid <- V.toList aids, Just n <- [M.lookup aid am >>= albumLocIdx]]
+discogsLocList _ (ln, (_, aids)) = zipWith (\idx aid -> (aid, (ln, idx))) [1 ..] (V.toList aids)
 
 -- the tags index for all albums in one pass; inserting album by album with L.union costs
 -- n^2 per tag, deferred to the tag's first use, which made a focus on a big tag
@@ -407,7 +411,7 @@ envInit = do
   let lists' = lm <> fm
   let listNames' :: Map Text Int
       listNames' = M.fromList . map (\(ln, (lid, _)) -> (ln, lid)) $ M.toList lists'
-  let lcs' = M.fromList . concatMap discogsLocList . filter (pLocList . fst) . M.toList $ lm
+  let lcs' = M.fromList . concatMap (discogsLocList albums') . filter (pLocList . fst) . M.toList $ lm
 
   dr <- newIORef dc
   ar <- newIORef albums'
@@ -522,7 +526,8 @@ getDiscogsList ln = do
       -- _ <- writeIORef (albumsR env) am'
       when (pLocList ln) $ do
         lcs <- readIORef (locsR env)
-        let lcs' = M.union (M.fromList (discogsLocList (ln, (lid, aids)))) lcs
+        am <- readIORef (albumsR env)
+        let lcs' = M.union (M.fromList (discogsLocList am (ln, (lid, aids)))) lcs
         _ <- writeIORef (locsR env) lcs'
         pure ()
       -- write back modified lists
