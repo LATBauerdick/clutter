@@ -303,7 +303,7 @@ type State =      { apiUrl :: String
                   , players :: Array Player -- every player ▶ can use (/api/players)
                   , player :: String -- the chosen one's id ("node", "lms:<mac>"; kept in this browser); "" = the Node
                   , menu :: MenuState
-                  , sortKept :: Maybe (Tuple String SortOrder) -- the other lists' sort, while a Listened list (which opens in play order) is on show
+                  , sortKept :: Maybe (Tuple String SortOrder) -- the other lists' sort, while a list with its own order (Listened, a shelf) is on show
                   }
 type MenuState =  { params :: MenuParams
                   , ln :: String

@@ -26,7 +26,7 @@ import Data.Argonaut.Decode (JsonDecodeError, decodeJson, parseJson)
 import Types  (Album, Player, VersionRef, AlbumJ, AlbumXJ, AlbumTJ, RefJ, CandV, AlbumsJ, ListenedJ, ReviewJ, State, ParamsJ, AlbumList(..), Action(..), SortOrder(..), View(..), pageSize)
 import Data.Array (filter, find, head, last, length, mapMaybe, mapWithIndex, null) as A
 import Data.String.CodeUnits (takeWhile) as CU
-import Data.Foldable (all)
+import Data.Foldable (all, elem)
 import Data.String.CodeUnits (toCharArray)
 import Data.Set as Set
 import RenderTopMenu (shownAlbums)
@@ -321,10 +321,11 @@ handleAction = case _ of
           -- the version that was on show, not the best one again (opened from a list)
           VAlbum aid ver -> showAlbumAt ver aid
           VList alist ln ffs sn so -> do
-            -- the entry brings its own sort; going back into the play log, keep the lists' sort
-            H.modify_ _ { sortKept = if isListened ln && not (isListened st.menu.ln)
+            -- the entry brings its own sort; going back into a list with its own order (play
+            -- log, shelf), keep the lists' sort
+            H.modify_ _ { sortKept = if inOrder st ln && not (inOrder st st.menu.ln)
                                        then Just (Tuple st.menu.sortName st.menu.sso)
-                                       else if isListened ln then st.sortKept else Nothing }
+                                       else if inOrder st ln then st.sortKept else Nothing }
             H.modify_ _ { listName = alist, loading = true, menu { ln = ln, ffs = ffs, sortName = sn, sso = so } }
             updateAlbumList
 
@@ -755,14 +756,21 @@ handleAction = case _ of
     isListened :: String -> Boolean
     isListened n = S.take 8 n == "Listened"
 
-    -- the play log opens in play order, whatever the other lists are sorted by; their sort
-    -- is kept meanwhile and comes back with the next list that is not the play log.
+    -- a list with an order of its own: the play log (play order), a location list (a
+    -- shelf, cube or the CD box: the order on the shelf, for the box its slots) and the CDR
+    -- folder (in the box's order, the server sorts it)
+    inOrder :: State -> String -> Boolean
+    inOrder st n = isListened n || n == "CDR" || elem n st.menu.params.mlocNames
+
+    -- such a list opens in its own order (Default), whatever the other lists are sorted by;
+    -- their sort is kept meanwhile and comes back with the next list that has none.
     -- Call before menu.ln changes to the new list's name
     adjustSort :: forall output' m'. MonadAff m' => String -> H.HalogenM State Action () output' m' Unit
     adjustSort new = do
       st <- H.get
-      case isListened st.menu.ln, isListened new of
+      case inOrder st st.menu.ln, inOrder st new of
         false, true -> H.modify_ _ { sortKept = Just (Tuple st.menu.sortName st.menu.sso), menu { sortName = "Default", sso = Asc } }
+        true, true | new /= st.menu.ln -> H.modify_ _ { menu { sortName = "Default", sso = Asc } }
         true, false -> case st.sortKept of
           Just (Tuple sn so) -> H.modify_ _ { sortKept = Nothing, menu { sortName = sn, sso = so } }
           Nothing -> pure unit

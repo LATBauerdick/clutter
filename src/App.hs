@@ -685,9 +685,20 @@ clutterServer sd =
 
     -- get ids from either list or tags (#tag)
     ly <- readIORef (layerR env)
-    keys <- case T.stripPrefix "#" ln of
+    keys0 <- case T.stripPrefix "#" ln of
       Just tag -> envGetTag tag
       Nothing -> V.toList <$> getList env ln
+    -- the CDR folder in the order of the CD box, where every CDR sits: by its slot (C<n>
+    -- in the Discogs Location field, albumLocIdx), records without one last; the folder's
+    -- own order is Discogs'. (The box holds CDs and DVDs too, so the box list stays the
+    -- place list and CDR the medium.)
+    keys <-
+      if ln == "CDR"
+        then do
+          am0 <- readIORef (albumsR env)
+          let slot k = M.lookup k am0 >>= albumLocIdx
+          pure (sortOn (\k -> (isNothing (slot k), slot k)) keys0)
+        else pure keys0
     -- A shelf list's rows are records, each with its own tags (Collection.shelfIndexTags).
     -- Every other list shows an album once, as its row (its lead version), which matches
     -- on the tags of all its versions; a list of plays (Listened) has a row per play.
