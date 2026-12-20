@@ -1,5 +1,5 @@
 module AlbumComponent (
-  aComponent
+  aComponent, streamLinkId, looksLikeId
   ) where
 
 import Prelude
@@ -24,7 +24,8 @@ import Web.Event.Event as Event
 import Data.Argonaut.Decode (JsonDecodeError, decodeJson, parseJson)
 
 import Types  (Album, Player, VersionRef, AlbumJ, AlbumXJ, AlbumTJ, RefJ, CandV, AlbumsJ, ListenedJ, ReviewJ, State, ParamsJ, AlbumList(..), Action(..), SortOrder(..), View(..), pageSize)
-import Data.Array (filter, find, head, length, mapMaybe, mapWithIndex, null) as A
+import Data.Array (filter, find, head, last, length, mapMaybe, mapWithIndex, null) as A
+import Data.String.CodeUnits (takeWhile) as CU
 import Data.Foldable (all)
 import Data.String.CodeUnits (toCharArray)
 import Data.Set as Set
@@ -43,11 +44,37 @@ aComponent is =
 
 -- shaped like an album key: D/T/A and digits (a record, a Tidal or an Apple Music album),
 -- C and six lower-case letters or digits (an album), J and 32 hex digits (a file album)
+-- a pasted stream link → its id, anything else unchanged (the links Collection.parseStreamRef
+-- takes on the server): https://tidal.com/album/378695864/u, https://listen.tidal.com/album/…,
+-- https://tidal.com/browse/album/…?u, tidal://album/… → T…;
+-- https://music.apple.com/us/album/before-the-flood/399275146?i=…, music://…, itunes.apple.com/…/id… → A…;
+-- https://www.qobuz.com/us-en/album/<title>/<id>, https://open.qobuz.com/album/<id> → Q…
+streamLinkId :: String -> String
+streamLinkId q =
+  let low = toLower q
+      path = CU.takeWhile (\c -> c /= '?' && c /= '#') q
+      pieces = A.filter (_ /= "") (S.split (Pattern "/") path)
+      isDigit c = c >= '0' && c <= '9'
+      digitsOf = CU.takeWhile isDigit
+      unId p = fromMaybe p (stripPrefix (Pattern "id") p)
+      isAppleId p = unId p /= "" && all isDigit (toCharArray (unId p))
+      tidalParts = S.split (Pattern "album/") path
+  in if contains (Pattern "qobuz.com") low then maybe q ("Q" <> _) (A.last pieces)
+     else if contains (Pattern "tidal") low then
+       case A.last tidalParts of
+         Just rest | A.length tidalParts > 1 && digitsOf rest /= "" -> "T" <> digitsOf rest
+         _ -> q
+     else if contains (Pattern "music.apple.com") low || contains (Pattern "itunes.apple.com") low
+             || S.take 8 low == "music://" then
+       maybe q (\p -> "A" <> unId p) (A.last (A.filter isAppleId pieces))
+     else q
+
 looksLikeId :: String -> Boolean
 looksLikeId q = case S.take 1 q of
   "D" -> digits
   "T" -> digits
   "A" -> digits
+  "Q" -> length q > 1 && all (\c -> (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') rest
   "C" -> length q == 7 && all (\c -> (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) rest
   "J" -> length q == 33 && all (\c -> (c >= 'a' && c <= 'f') || (c >= '0' && c <= '9')) rest
   _ -> false
@@ -257,12 +284,12 @@ handleAction = case _ of
   -- looks like a C id, "Cabaret", stays a search); on a list anything else just filters it
   SearchSubmit ev -> do
     H.liftEffect $ Event.preventDefault ev
-    q <- trim <$> H.gets _.search
+    q <- streamLinkId <<< trim <$> H.gets _.search
     onList <- H.gets \st -> case st.listName of
       AlbumList Nothing -> false
       _ -> true
     if not (looksLikeId q)
-      then unless onList $ H.modify_ _ { notice = Just "On an album page the box takes an id: D…, T…, C…, J…, A…" }
+      then unless onList $ H.modify_ _ { notice = Just "On an album page the box takes an id (D…, T…, C…, J…, A…, Q…) or a Tidal, Apple Music or Qobuz link" }
       else do
         api <- H.gets _.apiUrl
         r <- H.liftAff $ getUrl (api <> "albumq/" <> q)

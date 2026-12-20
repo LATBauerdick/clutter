@@ -17,7 +17,7 @@ import Halogen.HTML.Properties as HP
 import Halogen.HTML.Events as HE
 import Web.UIEvent.KeyboardEvent as KE
 
-import Data.Array (length, filter, null, elem, nub, mapMaybe, head, last, reverse, sort, any)
+import Data.Array (length, filter, find, null, elem, nub, mapMaybe, head, last, reverse, sort, any)
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Map as M
 import Data.Set as Set
@@ -167,8 +167,8 @@ renderTop state =
     , if state.searchOpen || state.search /= ""
         then HH.form [ cls "search-form", HE.onSubmit SearchSubmit ]
                [ HH.input [ cls "search top-search", HP.value state.search, HP.autofocus true
-                          , HP.placeholder (if inList state then "Search this list, or an id: D… T… C… J… A…"
-                                                            else "Go to an id: D… T… C… J… A…")
+                          , HP.placeholder (if inList state then "Search this list, an id (D… T… C… J… A… Q…) or a stream link"
+                                                            else "Go to an id (D… T… C… J… A… Q…) or a Tidal, Apple or Qobuz link")
                           , HE.onValueInput SetSearch, HE.onKeyDown \ev -> SearchKey (KE.key ev) ] ]
         else HH.text ""
     , HH.button [ cls (if state.searchOpen then "ic ic-loupe ic-on" else "ic ic-loupe"), HE.onClick \_ -> ToggleSearch
@@ -182,11 +182,20 @@ renderTop state =
                     [ HH.text "⏭" ]
         , HH.button [ cls "ic", HE.onClick \_ -> NodeCtl "stop", HP.title (state.nodeName <> ": stop" <> nodeTip) ]
                     [ HH.text "⏹" ]
-        -- the player ▶ and these buttons use: a chooser where there is more than one
+        -- the player ▶ and these buttons use: its name opens its Now Playing in Lyrion's web
+        -- UI (the Node has none: plain text); where there is more than one, the ▾ beside it
+        -- is a chooser (a native select, invisible, laid over the arrow)
+        , case find (\p -> p.plId == state.player) state.players >>= _.plWeb of
+            Just url | url /= "" ->
+              HH.a [ cls "player-name", HP.href url, HP.target "_blank", HP.title ("Now playing on " <> state.nodeName) ]
+                   [ HH.text state.nodeName ]
+            _ -> HH.small [ cls "player-name" ] [ HH.text state.nodeName ]
         , if length state.players > 1
-            then HH.select [ cls "player-pick", HP.title "The player ▶ and these buttons use", HE.onValueChange SetPlayer ]
-                   (map (\p -> HH.option [ HP.value p.plId, HP.selected (p.plId == state.player) ] [ HH.text p.plName ]) state.players)
-            else HH.small_ [ HH.text state.nodeName ]
+            then HH.span [ cls "player-pick", HP.title "Choose the player ▶ and these buttons use" ]
+                   [ HH.text "▾"
+                   , HH.select [ HE.onValueChange SetPlayer ]
+                       (map (\p -> HH.option [ HP.value p.plId, HP.selected (p.plId == state.player) ] [ HH.text p.plName ]) state.players) ]
+            else HH.text ""
         ]
     , HH.span [ cls "pop-anchor" ]
         [ HH.button [ cls "ic", HE.onClick \_ -> TogglePop "more", HP.title "More" ] [ HH.text "⋯" ]

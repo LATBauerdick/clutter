@@ -419,7 +419,7 @@ render state =
                             [ HH.text (if useFiles then "Files" <> maybe "" (\f -> if f.fvStorage == "" then "" else " · " <> f.fvStorage) playFile else "Tidal") ] ] )
         <> [ HH.button [ cls "av-btn", HE.onClick \_ -> AlbumPlayed a.albumID ] [ HH.text "✓ Album Played" ] ]
         <> case state.nodeMsg of
-             -- "<player>: playing" opens the player's Now Playing, as the link in Open in does;
+             -- "<player>: playing" opens the player's Now Playing, as its name in the top bar does;
              -- on the Node ("Node: playing, 9 tracks in queue") the album in the BluOS app, which
              -- has no link to its Now Playing; an error ("Lyrion: ...", "Node refused: ...")
              -- stays plain text
@@ -962,9 +962,6 @@ render state =
         <> (case a.albumJellyfin of
               Just j | j /= "" && jellyfin /= "" -> ext "jellyfin-icon-c.png" (jellyfin <> "/web/#/details?id=" <> j) "Jellyfin"
               _ -> [])
-        <> (case nowPlayingUrl of
-              Just url -> ext "lyrion-icon.png" url ("Now playing on " <> state.nodeName)
-              Nothing -> [])
 
     -- tracks, credits and review from /api/albumtq, once they are there and belong to this album
     tj = case state.albumT of
