@@ -214,7 +214,16 @@ Known defects: Tidal-only albums have a Tidal id in `albumID`, so their plays go
 
 **Plan:** `docs/listened-plan.md` replaces this with a per-year JSON Lines play log owned by clutter. It covers storage, typed album keys, the write and read paths, backfill from the Discogs lists + Want notes + `AlbumsPlayed` + Day One, the retirement of the Discogs writes, and the open questions for LATB. Read it before touching any play-tracking code.
 
-## Running it on lmini (operations)
+## Running it (operations)
+
+**Live on `uvm` since 2026-12-22** (NixOS VM on ftop), at `http://uvm:8080/app`, tailnet only. ⚠️ Never start clutter on lmini while uvm's runs: both would write plays, marks and stores. Fallback: `sudo systemctl stop clutter` on uvm, then start lmini's.
+- systemd service `clutter`, defined in `~/dotfiles/machines/clutter.nix` (`live = true`); it runs `~/clutter/result/bin/clutter` with the settings in `clutter.env`. New version: `nix build`, then `sudo systemctl restart clutter`. Log: `journalctl -u clutter`.
+- Test server on uvm: `HOME=/home/latb/clutter-test` in front **and** its own working directory (with `cache/`, `static/`, `tok.json`), port 8085. With the normal HOME it writes the live data; started in `~/clutter` it reads the live `clutter.env`: ▶ plays in the living room, Album Played writes to Day One.
+- Before restarting ftop: `limactl stop uvm` there (macOS otherwise cuts the VM off); uvm starts again at boot.
+- The Tidal login is uvm's own; never copy `tidal-session.json` between machines. Day One entries are written by lmini over ssh (`lmini-dayone`).
+
+The rest of this section describes lmini, where clutter ran until 2026-12-22; the refresh and build notes still hold.
+
 
 - **Start:** since 2026-11-19 LATB runs it as `cd ~/clutter && nix run` in a **Rex block** on lmini (herdr's launchd server is gone). `nix run` rebuilds first if the sources changed. Stop it with `Ctrl-C` in that block. After a reboot, start it again the same way. The Day One cover write needs the "access data from other apps" permission: the Rex server runs under launchd and `Rex Server.app` holds Full Disk Access, so its blocks have it (covers verified 2026-11-19). Started over SSH, curl exits 56 and entries get no art. The older way, `abduco -n clutter ./result/bin/clutter` from a local Ghostty window, still works.
 - **Tidal token:** no separate step any more. `./update-json` runs `./tidalauth` first, and the server always serves from the snapshots (the old session mode and `/provider/*` were removed 2026-11-28), reading Tidal favourites from `cache/traw.json`. `tidalauth` is plain Python since 2026-10-31: it refreshes silently from `tidal-session.json` (git-ignored, mode 600), and `--login` forces a new device link. Run it by hand only before live Tidal calls from the server (`/provider/tidal`). Tidal access tokens live **4 h** (`expires_in: 14400`), and the server reads `tok.json` only at startup, so those calls die 4 h after launch. Making it re-read or refresh the token is an open thread (`Env.hs`).
