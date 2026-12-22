@@ -1,5 +1,7 @@
 module Types  ( Album
               , Player
+              , NowJ
+              , QItem
               , VersionRef
               , ArtistRef
               , AlbumFacts
@@ -33,6 +35,7 @@ module Types  ( Album
               ) where
 
 import Prelude (class Eq, class Show, (<<<), ($))
+import Halogen (ForkId)
 import Data.Newtype
 import Data.Maybe (Maybe(..), maybe)
 import Data.Tuple (Tuple)
@@ -103,6 +106,26 @@ type ArtistRef =  { arName :: String -- without the Discogs "(n)" suffix
                   , arWiki :: Maybe String
                   , arAllMusic :: Maybe String
                   }
+-- /api/nowplaying: what a player plays, and the first 500 entries of its queue
+type NowJ = { npSeq :: String -- a new one with every change
+            , npState :: String -- play | pause | stop | off (does not answer: npInfo says why)
+            , npInfo :: String
+            , npSource :: String
+            , npTitle :: String
+            , npArtist :: String
+            , npAlbum :: String
+            , npSecs :: Number -- position when the server answered
+            , npLen :: Number -- 0: not known
+            , npSeek :: Boolean
+            , npQuality :: String
+            , npKey :: Maybe String -- the version that plays, where clutter knows it
+            , npCover :: String
+            , npIndex :: Int
+            , npTotal :: Int
+            , npQueue :: Array QItem
+            }
+type QItem = { qiTitle :: String, qiArtist :: String, qiAlbum :: String, qiSecs :: Int }
+
 -- /api/players: a player ▶ can use -- the Node, or one of the Lyrion server's
 -- plWeb: the player's page in the server's web UI (Lyrion's Now Playing); an older backend has none
 -- plDac: the DAC it is a source of ("Mojo"); /api/dac says which source has it
@@ -303,6 +326,9 @@ type State =      { apiUrl :: String
                   , nodeName :: String -- the chosen player's name, "Node" until known
                   , players :: Array Player -- every player ▶ can use (/api/players)
                   , player :: String -- the chosen one's id ("node", "lms:<mac>"; kept in this browser); "" = the Node
+                  , np :: Maybe NowJ -- what the chosen player plays; Nothing = not asked yet, or an older backend
+                  , npOpen :: Boolean -- the Now Playing view fills the window
+                  , npFork :: Maybe ForkId -- the loop that asks for np
                   , dacHolder :: Maybe String -- which player has the chosen player's DAC (a name); Nothing = no DAC or not known
                   , menu :: MenuState
                   , sortKept :: Maybe (Tuple String SortOrder) -- the other lists' sort, while a list with its own order (Listened, a shelf) is on show
@@ -344,7 +370,13 @@ data Action = ToggleSortOrder
             | NodePlayFiles String String -- album id, mode: play its files on the Node from the player's own library
             | SetPlayFiles Boolean -- the album page's chooser: ▶ plays the files (true) or the Tidal version
             | ShowFocus String -- a tag: show all albums that carry it
-            | NodeCtl String -- toggle | skip | stop
+            | NodeCtl String -- toggle | play | pause | skip | back | stop
+            | NodeCtlTo String Int -- jump (entry of the queue) | seek (seconds)
+            | NowWatch -- keep asking what the chosen player plays (again, for another player)
+            | NowOpen Boolean -- the Now Playing view
+            | NowKey -- a key in it that means nothing
+            | NowAlbum String -- from Now Playing to the album's page
+            | NowSeek String -- the position slider let go: seconds
             | LoadNodeName -- on start: ask the backend for the players
             | SetPlayer String -- choose the player ▶ and the transport buttons use
             | DacAsk Boolean -- the chosen player's DAC: true = give it to this player, false = ask who has it

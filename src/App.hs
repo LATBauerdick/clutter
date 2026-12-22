@@ -21,6 +21,8 @@ import qualified Data.ByteString.Lazy as BL
 import Numeric (showHex)
 import Jellyfin (jellyfinPaths)
 import Data.Time (UTCTime, diffUTCTime, getCurrentTime)
+import Data.Time.Clock.POSIX (getPOSIXTime)
+import Network.HTTP.Client.TLS (newTlsManagerWith, tlsManagerSettings)
 import System.IO.Unsafe (unsafePerformIO)
 import Data.Time (ZonedTime, defaultTimeLocale, formatTime, getZonedTime)
 
@@ -59,6 +61,7 @@ import Collection (appendLead, appendMark, appendMerge, appendNotSame, appendRat
 import qualified Data.Text as TX
 import Listened (appendPlay, listenedDir, listenedName, listenedRows, playAlbum, playEvent)
 import Related (Related (..), noRelated, related)
+import NowPlaying (Now (..), QItem (..), albumOfNow, bluosEtag, bluosNow, bluosQueue, lmsNow, lmsQueue, lmsTags)
 import Refresh (Source (..), missingSnapshots, refreshAfter, refreshGuarded, refreshLoop, sourceName, withStoreLock)
 import Tracks (AlbumTracks, DiscogsRef (..), Want (..), albumTracks, cachedFileQuality, discogsRef, fetchFileQuality, readFileQualities, writeFileQualities)
 import Control.Concurrent (forkIO, threadDelay)
@@ -115,6 +118,12 @@ instance Accept HTML where
   contentType _ = "text" // "html" /: ("charset", "utf-8")
 
 instance MimeRender HTML RawHtml where
+  mimeRender _ = unRaw
+
+data Picture -- browsers look at the bytes, whatever image type this says
+instance Accept Picture where
+  contentType _ = "image" // "jpeg"
+instance MimeRender Picture RawHtml where
   mimeRender _ = unRaw
 
 ------------- Clutter API defined in Servant
@@ -194,12 +203,14 @@ type API11 =
     :> QueryParam "player" Text
     :> Get '[JSON] ReqJ
 
--- Node transport: toggle (pause/resume) | pause | play | stop
+-- a player's transport: toggle (pause/resume) | pause | play | stop | skip | back |
+-- jump (to = the queue's entry, from 0) | seek (to = seconds)
 type API12 =
   "api"
     :> "nodectl"
     :> Capture "cmd" Text
     :> QueryParam "player" Text
+    :> QueryParam "to" Int
     :> Get '[JSON] ReqJ
 
 -- the Node's player name from /SyncStatus (e.g. "lblue") in reqInfo
@@ -222,6 +233,42 @@ type API13 =
             :> QueryParam "take" Text
             :> Get '[JSON] ReqJ
          )
+    -- what a player plays, with its queue (NowJ). since = the npSeq the page has: the answer
+    -- then waits until there is something newer, at most 25 s
+    :<|> ( "api"
+            :> "nowplaying"
+            :> QueryParam "player" Text
+            :> QueryParam "since" Text
+            :> Get '[JSON] NowJ
+         )
+    -- the picture the player itself has for what it plays (for what clutter has no cover of);
+    -- fetched by the server: a browser elsewhere on the tailnet does not reach the player
+    :<|> ( "api"
+            :> "nowart"
+            :> QueryParam "player" Text
+            :> Get '[Picture] RawHtml
+         )
+
+data NowJ = NowJ
+  { npSeq :: Text -- a new one with every change
+  , npState :: Text -- play | pause | stop | off (not reachable: npInfo says why)
+  , npInfo :: Text
+  , npSource :: Text
+  , npTitle :: Text
+  , npArtist :: Text
+  , npAlbum :: Text
+  , npSecs :: Double -- position now
+  , npLen :: Double
+  , npSeek :: Bool
+  , npQuality :: Text
+  , npKey :: Maybe AlbumKey -- the version that plays, where clutter knows it
+  , npCover :: Text
+  , npIndex :: Int
+  , npTotal :: Int
+  , npQueue :: [QItem] -- the first 500 entries
+  }
+  deriving (Eq, Show, Generic)
+instance ToJSON NowJ
 
 data PlayerJ = PlayerJ
   { plId :: Text -- "node" or "lms:<mac>"
@@ -670,7 +717,7 @@ clutterServer sd =
     :<|> serveListenedq
     :<|> serveNodeplay
     :<|> serveNodectl
-    :<|> (serveNodeinfo :<|> servePlayers :<|> serveDac)
+    :<|> (serveNodeinfo :<|> servePlayers :<|> serveDac :<|> serveNowplaying :<|> serveNowart)
     :<|> serveAlbumxq
     :<|> serveAlbumtq
     :<|> serveAlbumdrop
@@ -1775,16 +1822,16 @@ clutterServer sd =
         liftIO $ hPutStrLn stderr ("nodeplayfiles " <> show (albumID f) <> maybe " (by tags)" (\p -> " (" <> toString p <> ")") mfolder <> ": " <> toString info)
         pure $ answer ok info
 
-  serveNodectl :: Text -> Maybe Text -> AppM ReqJ
-  serveNodectl cmd mplayer = do
+  serveNodectl :: Text -> Maybe Text -> Maybe Int -> AppM ReqJ
+  serveNodectl cmd mplayer mto = do
     now <- liftIO getZonedTime
     let dtl = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
     base <- liftIO bluosBase
     -- resuming a player that does not have its DAC: give it the DAC first, else it plays to nothing
-    liftIO $ when (cmd `elem` ["toggle", "play"]) (dacEnsure mplayer)
+    liftIO $ when (cmd `elem` ["toggle", "play", "jump"]) (dacEnsure mplayer)
     (ok, info) <- liftIO $ case mplayer >>= lmsPlayer of
-      Just mac -> lmsCtl mac cmd
-      Nothing -> bluosCtl base cmd
+      Just mac -> lmsCtl mac cmd mto
+      Nothing -> bluosCtl base cmd mto
     liftIO $ hPutStrLn stderr ("nodectl " <> toString cmd <> ": " <> toString info)
     pure ReqJ{reqTime = dtl, reqInfo = info, reqResult = if ok then 1 else 0}
 
@@ -1819,6 +1866,13 @@ clutterServer sd =
     let (ok, info) = either (\e -> (False, e)) (True,) r
     liftIO $ hPutStrLn stderr ("dac " <> maybe "" toString mplayer <> (if isJust mtake then " take" else "") <> ": " <> toString info)
     pure ReqJ{reqTime = dtl, reqInfo = info, reqResult = if ok then 1 else 0}
+
+  serveNowplaying :: Maybe Text -> Maybe Text -> AppM NowJ
+  serveNowplaying mplayer msince = ask >>= \env -> liftIO (nowPlaying env mplayer msince)
+
+  serveNowart :: Maybe Text -> AppM RawHtml
+  serveNowart mplayer =
+    liftIO (nowArt mplayer) >>= maybe (lift (throwError err404)) (pure . RawHtml)
 
   serveNodeinfo :: AppM ReqJ
   serveNodeinfo = do
@@ -1895,12 +1949,17 @@ lmsPlayer p = T.stripPrefix "lms:" p >>= \mac -> if T.null mac then Nothing else
 
 -- one command to the server ("" as player: the server itself); the reply's "result"
 lmsRequest :: Text -> [Text] -> IO (Either Text Value)
-lmsRequest mac cmd =
+lmsRequest mac cmd = do
+  mgr <- HC.newManager HC.defaultManagerSettings{HC.managerResponseTimeout = HC.responseTimeoutMicro 8000000}
+  lmsRequestOn mgr mac cmd
+
+-- the same over connections that stay open (the watcher asks every second)
+lmsRequestOn :: HC.Manager -> Text -> [Text] -> IO (Either Text Value)
+lmsRequestOn mgr mac cmd =
   lmsBase >>= \case
     Nothing -> pure (Left "no Lyrion server configured (CLUTTER_LMS in clutter.env)")
     Just base -> do
       r <- try $ do
-        mgr <- HC.newManager HC.defaultManagerSettings{HC.managerResponseTimeout = HC.responseTimeoutMicro 8000000}
         req0 <- HC.parseRequest (base <> "/jsonrpc.js")
         let body = encode (object ["id" .= (1 :: Int), "method" .= ("slim.request" :: Text), "params" .= (toJSON mac, cmd)])
             req = req0{HC.method = "POST", HC.requestBody = HC.RequestBodyLBS body, HC.requestHeaders = [("Content-Type", "application/json")]}
@@ -1956,8 +2015,8 @@ lmsPlay mac item mode = do
       pure (True, (if name == "" then "Lyrion" else name) <> ": " <> (if mode `elem` ["next", "last"] then "queued" else "playing"))
 
 -- transport: toggle (pause/resume), pause, play, stop, skip (the next track)
-lmsCtl :: Text -> Text -> IO (Bool, Text)
-lmsCtl mac cmd = case words' of
+lmsCtl :: Text -> Text -> Maybe Int -> IO (Bool, Text)
+lmsCtl mac cmd mto = case words' of
   Nothing -> pure (False, "Lyrion: unknown command " <> cmd)
   Just ws -> do
     r <- lmsRequest mac ws
@@ -1974,7 +2033,12 @@ lmsCtl mac cmd = case words' of
     "play" -> Just ["play"]
     "stop" -> Just ["stop"]
     "skip" -> Just ["playlist", "index", "+1"]
+    -- as a remote's ⏮: to the start of the song, or in its first seconds the one before
+    "back" -> Just ["button", "jump_rew"]
+    "jump" -> (\n -> ["playlist", "index", show n]) <$> to
+    "seek" -> (\n -> ["time", show n]) <$> to
     _ -> Nothing
+  to = mfilter (>= 0) mto
 
 -- A DAC fed by several players (2026-12-20): one on USB, whose host can switch its USB
 -- power, and others on inputs the DAC falls back to. The Chord Mojo 2 takes USB before coax
@@ -2044,7 +2108,7 @@ pausePlayer name = do
     mac : _ -> void (lmsRequest mac ["pause", "1"])
     [] -> do
       (ok, nodeN) <- bluosName
-      when (ok && nodeN == name) $ bluosBase >>= \b -> void (bluosCtl b "pause")
+      when (ok && nodeN == name) $ bluosBase >>= \b -> void (bluosCtl b "pause" Nothing)
 
 -- The ports' disable files in sysfs (kernel ≥ 5.x): writing 1 turns a port off, its 5 V
 -- too where the hub can switch power. On a Pi 4 the VL805's USB 2 ports (hub 1-1) and USB 3
@@ -2072,6 +2136,162 @@ usbPower host mset = do
       let vs = T.words (toText out)
        in if null vs then Left ("ssh " <> toText host <> ": no ports") else Right ("0" `elem` vs)
     Right (Just (_, _, err)) -> Left ("ssh " <> toText host <> ": " <> T.strip (toText err))
+
+-- Now Playing (docs/node-player-plan.md): a watcher per player keeps its newest state, and
+-- /api/nowplaying answers from it. A watcher starts with the first page that asks and ends
+-- when no page has asked for 90 s, so a player nobody looks at is left alone. The Node
+-- answers a long poll (its etag) when something changes; a Lyrion player is asked every
+-- second. The queue is fetched again only when the player says it is another one.
+data Watch = Watch
+  { waSlot :: TVar (Maybe Slot) -- Nothing: not answered yet
+  , waAsked :: TVar UTCTime -- when a page last asked
+  }
+
+data Slot = Slot
+  { slSeq :: Text
+  , slAt :: UTCTime -- when the player gave slNow (its position is of then)
+  , slNow :: Either Text Now -- Left: why the player does not answer
+  , slQueue :: [QItem]
+  , slKey :: Maybe AlbumKey
+  , slCover :: Text
+  }
+
+{-# NOINLINE watches #-}
+watches :: TVar (Map Text Watch)
+watches = unsafePerformIO (newTVarIO mempty)
+
+-- open connections to the players; the Node's long poll waits up to 60 s
+{-# NOINLINE watchManager #-}
+watchManager :: HC.Manager
+watchManager = unsafePerformIO $ newTlsManagerWith tlsManagerSettings{HC.managerResponseTimeout = HC.responseTimeoutMicro 75000000}
+
+playerId :: Maybe Text -> Text
+playerId mplayer = maybe "node" ("lms:" <>) (mplayer >>= lmsPlayer)
+
+nowPlaying :: Env -> Maybe Text -> Maybe Text -> IO NowJ
+nowPlaying env mplayer msince = do
+  let pid = playerId mplayer
+  t <- getCurrentTime
+  fresh <- Watch <$> newTVarIO Nothing <*> newTVarIO t
+  (w, new) <- atomically $ do
+    ws <- readTVar watches
+    case M.lookup pid ws of
+      Just w -> writeTVar (waAsked w) t $> (w, False)
+      Nothing -> modifyTVar' watches (M.insert pid fresh) $> (fresh, True)
+  when new . void . forkIO $ watchPlayer env pid w `finally` atomically (modifyTVar' watches (M.delete pid))
+  -- newer than what the page has, or after 25 s what there is
+  _ <- timeout 25000000 . atomically $ readTVar (waSlot w) >>= maybe empty (\s -> guard (Just (slSeq s) /= msince))
+  ms <- readTVarIO (waSlot w)
+  now <- getCurrentTime
+  let off info = NowJ (maybe "" slSeq ms) "off" info "" "" "" "" 0 0 False "" Nothing "" 0 0 []
+  pure $ case ms of
+    Nothing -> off "no answer from the player yet"
+    Just s -> case slNow s of
+      Left e -> off e
+      Right n ->
+        NowJ
+          { npSeq = slSeq s
+          , npState = nwState n
+          , npInfo = ""
+          , npSource = nwSource n
+          , npTitle = nwTitle n
+          , npArtist = nwArtist n
+          , npAlbum = nwAlbum n
+          , npSecs = positionAt now s n
+          , npLen = nwLen n
+          , npSeek = nwCanSeek n
+          , npQuality = nwQuality n
+          , npKey = slKey s
+          , npCover = slCover s
+          , npIndex = nwIndex n
+          , npTotal = max (nwTotal n) (length (slQueue s))
+          , npQueue = slQueue s
+          }
+
+positionAt :: UTCTime -> Slot -> Now -> Double
+positionAt t s n
+  | nwState n == "play" = (if nwLen n > 0 then min (nwLen n) else id) (nwSecs n + realToFrac (diffUTCTime t (slAt s)))
+  | otherwise = nwSecs n
+
+watchPlayer :: Env -> Text -> Watch -> IO ()
+watchPlayer env pid w = go ""
+ where
+  go etag = do
+    asked <- readTVarIO (waAsked w)
+    t <- getCurrentTime
+    when (diffUTCTime t asked < 90) $ do
+      (r, etag') <- ask1 etag
+      publish r
+      -- a player that is off is asked every 5 s
+      threadDelay (either (const 5000000) (const (if isJust mmac then 1000000 else 300000)) r)
+      go etag'
+  mmac = lmsPlayer pid
+
+  ask1 :: Text -> IO (Either Text Now, Text)
+  ask1 etag = case mmac of
+    Just mac -> (\r -> (r >>= lmsNow, "")) <$> lmsRequestOn watchManager mac ["status", "-", "1", lmsTags]
+    Nothing -> do
+      base <- bluosBase
+      r <- bluosGetOn watchManager base ("/Status" <> (if T.null etag then "" else "?timeout=60&etag=" <> toString (urlEnc etag)))
+      pure (r >>= bluosNow, either (const "") bluosEtag r)
+
+  askQueue :: IO [QItem]
+  askQueue = case mmac of
+    Just mac -> either (const []) lmsQueue <$> lmsRequestOn watchManager mac ["status", "0", "500", lmsTags]
+    Nothing -> bluosBase >>= \base -> either (const []) bluosQueue <$> bluosGetOn watchManager base "/Playlist?start=0&end=499"
+
+  publish r = do
+    t <- getCurrentTime
+    old <- readTVarIO (waSlot w)
+    let still n = n{nwSecs = 0}
+        same = case (old, r) of
+          (Just s, Right n) | Right n0 <- slNow s -> still n0 == still n && abs (positionAt t s n0 - nwSecs n) < 2
+          (Just s, Left e) | Left e0 <- slNow s -> e0 == e
+          _ -> False
+    unless same $ do
+      -- the queue again with another queue, and with each new entry: Lyrion learns a
+      -- stream's titles only as it gets to them
+      let about n = (nwQueueId n, nwIndex n, nwTitle n)
+          kept = [slQueue s | Just s <- [old], Right n0 <- [slNow s], Right n <- [r], about n0 == about n]
+      q <- case (r, kept) of
+        (Left _, _) -> pure []
+        (_, q0 : _) -> pure q0
+        _ -> askQueue
+      am <- readIORef (albumsR env)
+      ly <- readIORef (layerR env)
+      paths <- jellyfinPaths
+      seqNo <- show . (round :: Double -> Integer) . (* 1000) . realToFrac <$> getPOSIXTime
+      let key = either (const Nothing) (\n -> if T.null (nwTitle n) then Nothing else albumOfNow am paths n) r
+          coverOf k = mfilter (not . T.null) (albumCover <$> M.lookup k am)
+          own = key >>= \k -> coverOf k <|> coverOf (rowOf ly k)
+          art = case r of
+            Right n | not (T.null (nwArt n)) -> "/api/nowart?player=" <> pid <> "&n=" <> seqNo
+            _ -> ""
+          slot = Slot{slSeq = seqNo, slAt = t, slNow = r, slQueue = q, slKey = key, slCover = fromMaybe art own}
+      -- worked out here, not by the first page that asks
+      _ <- evaluateWHNF key
+      atomically $ writeTVar (waSlot w) (Just slot)
+
+-- the player's own picture of what it plays: only an address the player itself named
+nowArt :: Maybe Text -> IO (Maybe BL.ByteString)
+nowArt mplayer = do
+  ws <- readTVarIO watches
+  ms <- maybe (pure Nothing) (readTVarIO . waSlot) (M.lookup (playerId mplayer) ws)
+  base <- if isJust (mplayer >>= lmsPlayer) then fromMaybe "" <$> lmsBase else bluosBase
+  case ms >>= rightToMaybe . slNow of
+    Just n | not (T.null (nwArt n)) -> do
+      let art = nwArt n
+          url
+            | "http" `TX.isPrefixOf` art = toString art
+            | "/" `TX.isPrefixOf` art = base <> toString art
+            | otherwise = base <> "/" <> toString art
+      r <- try . timeout 15000000 $ do
+        req <- HC.parseUrlThrow url
+        HC.responseBody <$> HC.httpLbs req watchManager
+      pure $ case r of
+        Left (_ :: SomeException) -> Nothing
+        Right b -> b
+    _ -> pure Nothing
 
 -- The folder of a file album as the Lyrion server sees it. The server runs on the host that
 -- holds the files (umini), as Jellyfin does, so Jellyfin's path is its path too; it plays a
@@ -2291,8 +2511,8 @@ bluosAddWhat base what mode = do
 
 -- BluOS transport: toggle (pause/resume), pause, play, stop.
 -- The player answers <state>pause</state> (or play/stop/stream).
-bluosCtl :: String -> Text -> IO (Bool, Text)
-bluosCtl base cmd = case cmdPath of
+bluosCtl :: String -> Text -> Maybe Int -> IO (Bool, Text)
+bluosCtl base cmd mto = case cmdPath of
   Nothing -> pure (False, "Node: unknown command " <> cmd)
   Just p -> do
     r <- bluosGet base p
@@ -2303,7 +2523,7 @@ bluosCtl base cmd = case cmdPath of
          in if "<error" `T.isInfixOf` b
               then (False, "Node refused: " <> b)
               -- /Skip answers with the new track's id, not a state
-              else (True, "Node: " <> (if st == "" then (if cmd == "skip" then "next track" else b) else fromMaybe st (T.stripPrefix ">" st)))
+              else (True, "Node: " <> (if st == "" then (case cmd of "skip" -> "next track"; "back" -> "back"; _ -> b) else fromMaybe st (T.stripPrefix ">" st)))
  where
   cmdPath :: Maybe String
   cmdPath = case cmd of
@@ -2312,14 +2532,22 @@ bluosCtl base cmd = case cmdPath of
     "play" -> Just "/Play"
     "stop" -> Just "/Stop"
     "skip" -> Just "/Skip" -- the next track in the queue
+    "back" -> Just "/Back" -- to the start of the song, or in its first seconds the one before
+    "jump" -> (\n -> "/Play?id=" <> show n) <$> to
+    "seek" -> (\n -> "/Play?seek=" <> show n) <$> to
     _ -> Nothing
+  to = mfilter (>= 0) mto
 
 -- one GET to the player; Left is a short, human-readable failure
 bluosGet :: String -> String -> IO (Either Text Text)
-bluosGet "" _ = pure (Left "no Node configured (CLUTTER_BLUOS in clutter.env)")
 bluosGet base path = do
+  mgr <- HC.newManager HC.defaultManagerSettings{HC.managerResponseTimeout = HC.responseTimeoutMicro 15000000}
+  bluosGetOn mgr base path
+
+bluosGetOn :: HC.Manager -> String -> String -> IO (Either Text Text)
+bluosGetOn _ "" _ = pure (Left "no Node configured (CLUTTER_BLUOS in clutter.env)")
+bluosGetOn mgr base path = do
   r <- try $ do
-    mgr <- HC.newManager HC.defaultManagerSettings{HC.managerResponseTimeout = HC.responseTimeoutMicro 15000000}
     req <- HC.parseRequest (base <> path)
     HC.responseBody <$> HC.httpLbs req mgr
   pure $ case r of

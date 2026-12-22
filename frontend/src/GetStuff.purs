@@ -16,6 +16,8 @@ module GetStuff ( confirmBox
                 , saveSetting
                 , loadSetting
                 , loadView
+                , setProgress
+                , isHidden
                 ) where
 
 import Prelude
@@ -75,6 +77,12 @@ foreign import isClamped :: String -> Effect Boolean
 -- the last view shown, in this browser's storage ("" if none or storage is off)
 foreign import saveView :: String -> Effect Unit
 foreign import loadView :: Effect String
+
+-- the player's position: seconds, length (0: not known), is it playing. Drawn into every
+-- .np-range, .np-line and .np-time, and moved on every half second while it plays
+foreign import setProgress :: Number -> Number -> Boolean -> Effect Unit
+-- is the page in a tab nobody sees?
+foreign import isHidden :: Effect Boolean
 
 -- the browser's "are you sure?" dialog: true for OK
 foreign import confirmBox :: String -> Effect Boolean

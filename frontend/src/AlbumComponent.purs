@@ -5,7 +5,8 @@ module AlbumComponent (
 import Prelude
 import Data.Newtype (unwrap)
 import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
-import Data.Int (fromString)
+import Data.Int (fromString, round)
+import Data.Number (fromString) as N
 import Data.Tuple (Tuple(..), fst, snd)
 import Data.Either (Either(..))
 import Data.Map as M
@@ -18,19 +19,20 @@ import Data.Array (foldMap, zipWith, snoc, take, index, updateAt)
 import Halogen as H
 import Halogen.Subscription as HS
 
+import Effect.Aff (Milliseconds(..), delay)
 import Effect.Aff.Class (class MonadAff)
 import Web.Event.Event as Event
 
 import Data.Argonaut.Decode (JsonDecodeError, decodeJson, parseJson)
 
-import Types  (Album, Player, VersionRef, AlbumJ, AlbumXJ, AlbumTJ, RefJ, CandV, AlbumsJ, ListenedJ, ReviewJ, State, ParamsJ, AlbumList(..), Action(..), SortOrder(..), View(..), pageSize)
+import Types  (Album, NowJ, Player, VersionRef, AlbumJ, AlbumXJ, AlbumTJ, RefJ, CandV, AlbumsJ, ListenedJ, ReviewJ, State, ParamsJ, AlbumList(..), Action(..), SortOrder(..), View(..), pageSize)
 import Data.Array (filter, find, head, last, length, mapMaybe, mapWithIndex, null) as A
 import Data.String.CodeUnits (takeWhile) as CU
-import Data.Foldable (all, elem, for_)
+import Data.Foldable (all, elem, traverse_)
 import Data.String.CodeUnits (toCharArray)
 import Data.Set as Set
 import RenderTopMenu (shownAlbums)
-import GetStuff (confirmBox, getUrl, postStrings, getNow, _encodeURIComponent, initHistory, takeOpenParam, pushHistory, historyBack, historyForward, onPopState, onNearBottom, focusSel, isClamped, saveView, loadView, saveSetting, loadSetting)
+import GetStuff (confirmBox, getUrl, postStrings, getNow, _encodeURIComponent, initHistory, takeOpenParam, pushHistory, historyBack, historyForward, onPopState, onNearBottom, setProgress, isHidden, focusSel, isClamped, saveView, loadView, saveSetting, loadSetting)
 import Render (render)
 import Quality (bestVersion)
 
@@ -432,6 +434,7 @@ handleAction = case _ of
                 Just p -> Just p
                 Nothing -> A.head ps
           H.modify_ _ { players = ps, player = maybe "" _.plId chosen, nodeName = maybe "Node" _.plName chosen }
+          handleAction NowWatch
           handleAction (DacAsk false)
           -- an album opened meanwhile was asked about for the Node: again, for this player
           st <- H.get
@@ -441,12 +444,14 @@ handleAction = case _ of
           case (decodeJson =<< parseJson rn) :: Either JsonDecodeError { reqInfo :: String, reqResult :: Int } of
             Right { reqInfo: n, reqResult: 1 } -> H.modify_ _ { nodeName = n }
             _ -> H.liftAff $ Console.log ("nodeinfo: " <> rn) -- keep "Node"
+          handleAction NowWatch
     handleAction LoadCurated
   SetPlayer pid -> do
     st <- H.modify \s -> s { player = pid, nodeMsg = Nothing
                            , nodeName = maybe s.nodeName _.plName (A.find (\p -> p.plId == pid) s.players) }
     H.liftEffect (saveSetting "clutter.player" pid)
-    H.modify_ _ { dacHolder = Nothing }
+    H.modify_ _ { dacHolder = Nothing, np = Nothing }
+    handleAction NowWatch
     handleAction (DacAsk false)
     -- which files ▶ can play depends on the player: the page's details again
     api <- H.gets _.apiUrl
@@ -477,16 +482,23 @@ handleAction = case _ of
           Right { reqInfo: i } -> H.modify_ _ { dacHolder = Nothing, nodeMsg = Just (dac <> ": " <> i) }
           Left _ -> H.modify_ _ { dacHolder = Nothing }
       _ -> H.modify_ _ { dacHolder = Nothing }
-  NodeCtl cmd -> do
-    api <- H.gets _.apiUrl
-    pl <- H.gets _.player
-    r <- H.liftAff $ getUrl (api <> "nodectl/" <> cmd <> "?player=" <> pl)
-    let msg = case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String } of
-                Right { reqInfo: i } -> i
-                Left _ -> r
-    H.liftAff $ Console.log msg
-    H.modify_ _ { nodeMsg = Just msg }
-    dacAgain
+  NodeCtl cmd -> nodeCtl cmd ""
+  NodeCtlTo cmd to -> nodeCtl cmd ("&to=" <> show to)
+  NowSeek v -> case N.fromString v of
+    Just s -> handleAction (NodeCtlTo "seek" (round s))
+    Nothing -> pure unit
+  NowKey -> pure unit
+  NowAlbum k -> H.modify_ _ { npOpen = false } *> handleAction (ShowAlbum k)
+  NowOpen b -> do
+    H.modify_ _ { npOpen = b, menuOpen = Nothing }
+    when b $ H.liftEffect (focusSel ".np-close")
+  -- what the chosen player plays: each answer waits on the server until something changes
+  -- (at most 25 s), so the loop asks again at once. Not from a tab nobody sees: a browser
+  -- opens only a few connections to a server, and each waiting page holds one.
+  NowWatch -> do
+    H.gets _.npFork >>= traverse_ H.kill
+    fid <- H.fork (nowLoop "")
+    H.modify_ _ { npFork = Just fid }
   UpdateDiscogs -> do
     H.modify_ _ { menuOpen = Nothing, sideOpen = false, search = "", review = Nothing }
     H.modify_ _ { album = Nothing, albumX = Nothing, albumT = Nothing, aboutOpen = false, aboutLong = false, version = "", verX = Nothing, verA = Nothing, loading = true, listName = AlbumList Nothing }
@@ -1026,6 +1038,37 @@ handleAction = case _ of
       | otherwise = case stripPrefix (Pattern "Listened ") ln of
           Just y | length y == 4 -> Just y
           _ -> Nothing
+
+nowLoop :: forall o m. MonadAff m => String -> H.HalogenM State Action () o m Unit
+nowLoop since = do
+  hidden <- H.liftEffect isHidden
+  if hidden then H.liftAff (delay (Milliseconds 1000.0)) *> nowLoop since else do
+    st <- H.get
+    r <- H.liftAff $ getUrl (st.apiUrl <> "nowplaying?player=" <> st.player <> "&since=" <> since)
+    case (decodeJson =<< parseJson r) :: Either JsonDecodeError NowJ of
+      Right n -> do
+        when (n.npSeq /= since || n.npState == "off") $ H.modify_ _ { np = Just n }
+        H.liftEffect (setProgress n.npSecs n.npLen (n.npState == "play"))
+        -- the player's first answer is still to come
+        when (n.npSeq == "") $ H.liftAff (delay (Milliseconds 5000.0))
+        nowLoop n.npSeq
+      -- the server restarts, or has no such route: the bar goes, asked again later
+      Left _ -> do
+        H.modify_ _ { np = Nothing }
+        H.liftAff (delay (Milliseconds 10000.0))
+        nowLoop ""
+
+nodeCtl :: forall o m. MonadAff m => String -> String -> H.HalogenM State Action () o m Unit
+nodeCtl cmd more = do
+    api <- H.gets _.apiUrl
+    pl <- H.gets _.player
+    r <- H.liftAff $ getUrl (api <> "nodectl/" <> cmd <> "?player=" <> pl <> more)
+    let msg = case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String } of
+                Right { reqInfo: i } -> i
+                Left _ -> r
+    H.liftAff $ Console.log msg
+    H.modify_ _ { nodeMsg = Just msg }
+    dacAgain
 
 -- after ▶ or ⏯ on a player that feeds a DAC: the server may have given it the DAC
 dacAgain :: forall o m. MonadAff m => H.HalogenM State Action () o m Unit

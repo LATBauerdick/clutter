@@ -37,6 +37,7 @@ library
       FromTidal
       Jellyfin
       Listened
+      NowPlaying
       Parse
       Provider
       Refresh

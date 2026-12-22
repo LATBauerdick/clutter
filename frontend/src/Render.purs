@@ -29,14 +29,14 @@ import Data.String.Common (replaceAll)
 import Data.String.Pattern (Pattern(..), Replacement(..))
 
 import Types (Album, VersionRef, AlbumRef, ReviewJ, Track, State, AlbumList(..), Action(..), SortOrder(..), pLocList)
-import GetStuff (_encodeURIComponent)
+import RenderPlayer (hasNow, nowLink, renderBar, renderNow)
 import RenderTopMenu (renderSide, renderTop, renderTools, shownAlbums)
 import Quality (bestVersion)
 
 render :: forall m0. State -> H.ComponentHTML Action () m0
 render state =
   -- the frame (RenderTopMenu): sidebar, top bar, and on a list its toolbar
-  HH.div [ HP.class_ (HH.ClassName "shell") ]
+  HH.div [ HP.class_ (HH.ClassName (if hasNow state then "shell np-has" else "shell")) ]
     [ renderSide state
     , HH.div [ HP.class_ (HH.ClassName "main") ] $
         case state.review, state.listName of
@@ -49,6 +49,8 @@ render state =
     , if state.menuOpen /= Nothing || state.sideOpen
         then HH.div [ HP.class_ (HH.ClassName "backdrop"), HE.onClick \_ -> ClosePops ] []
         else HH.text ""
+    , renderBar state
+    , renderNow state
     ]
 
   where
@@ -419,30 +421,14 @@ render state =
                             [ HH.text (if useFiles then "Files" <> maybe "" (\f -> if f.fvStorage == "" then "" else " · " <> f.fvStorage) playFile else "Tidal") ] ] )
         <> [ HH.button [ cls "av-btn", HE.onClick \_ -> AlbumPlayed a.albumID ] [ HH.text "✓ Album Played" ] ]
         <> case state.nodeMsg of
-             -- "<player>: playing" opens the player's Now Playing, as its name in the top bar does;
-             -- on the Node ("Node: playing, 9 tracks in queue") the album in the BluOS app, which
-             -- has no link to its Now Playing; an error ("Lyrion: ...", "Node refused: ...")
-             -- stays plain text
+             -- "<player>: playing" opens Now Playing, as the player's name in the top bar does;
+             -- an error ("Lyrion: ...", "Node refused: ...") stays plain text
              Just m -> [ HH.span [ cls "av-msg" ]
-                           [ case nowPlayingUrl of
-                               Just url | starts (state.nodeName <> ": ") m ->
-                                 HH.a [ HP.href url, HP.target "_blank", HP.title ("Now playing on " <> state.nodeName) ] [ HH.text m ]
-                               Nothing | starts "Node: playing" m || starts "Node: queued" m ->
-                                 HH.a [ HP.href bluosUrl, HP.title "Open the album in the BluOS app" ] [ HH.text m ]
-                               _ -> HH.text m ] ]
+                           [ if starts (state.nodeName <> ": ") m || starts "Node: playing" m || starts "Node: queued" m
+                               then nowLink state "av-msg-link" ("Now playing on " <> state.nodeName) [ HH.text m ]
+                               else HH.text m ] ]
              Nothing -> []
     starts pre s = S.take (S.length pre) s == pre
-    -- the album ▶ plays, in the BluOS app: a Tidal album by its id, files by the album and
-    -- artist tags the player knows them by (one slash after sovi: -- the player refuses two)
-    bluosUrl =
-      if useFiles
-        then "sovi:/album?service=LocalMusic&album=" <> _encodeURIComponent (maybe a.albumTitle _.fvTitle playFile)
-               <> "&artist=" <> _encodeURIComponent (maybe a.albumArtist _.fvArtist playFile)
-        else "sovi:/album?service=Tidal&albumid=" <> tidalId
-    -- the chosen player's Now Playing in Lyrion's web UI, until clutter has its own
-    nowPlayingUrl = case find (\p -> p.plId == state.player) state.players >>= _.plWeb of
-      Just url | url /= "" -> Just url
-      _ -> Nothing
     tidalId = fromMaybe "" a.albumTidal
     hasTidal = tidalId /= ""
     tidalPlays = hasTidal && not isGone

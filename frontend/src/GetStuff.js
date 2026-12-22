@@ -90,3 +90,25 @@ export const saveSetting = (k) => (v) => () => {
 export const loadSetting = (k) => () => {
   try { return localStorage.getItem(k) || ""; } catch (e) { return ""; }
 };
+
+// Now Playing's position: moved on here between two answers of the server, without a redraw
+// of the page. A slider being dragged is left alone.
+const prog = { secs: 0, len: 0, playing: false, at: 0, timer: 0 };
+const mmss = (s) => Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
+const paintProgress = () => {
+  let p = prog.secs + (prog.playing ? (performance.now() - prog.at) / 1000 : 0);
+  if (prog.len > 0) p = Math.min(p, prog.len);
+  const part = prog.len > 0 ? (100 * p / prog.len) + "%" : "0%";
+  document.querySelectorAll(".np-line").forEach((e) => e.style.setProperty("--np", part));
+  document.querySelectorAll(".np-range").forEach((e) => {
+    if (e.matches(":active")) { e.style.setProperty("--np", (100 * e.value / (prog.len || 1)) + "%"); return; }
+    e.max = prog.len; e.value = p; e.style.setProperty("--np", part);
+  });
+  document.querySelectorAll(".np-time").forEach((e) => { e.textContent = mmss(p) + (prog.len > 0 ? " / " + mmss(prog.len) : ""); });
+};
+export const setProgress = (secs) => (len) => (playing) => () => {
+  Object.assign(prog, { secs, len, playing, at: performance.now() });
+  if (!prog.timer) prog.timer = setInterval(paintProgress, 500);
+  requestAnimationFrame(paintProgress);
+};
+export const isHidden = () => document.hidden;

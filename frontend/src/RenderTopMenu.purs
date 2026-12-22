@@ -25,6 +25,7 @@ import Data.Tuple (Tuple(..), fst)
 import Data.String (take, drop, toLower, contains, split, indexOf, trim) as S
 import Data.String.Pattern (Pattern(..))
 
+import RenderPlayer (hasNow, nowLink)
 import Types (Album, SortOrder (..), State, AlbumList(..),  Action(..))
 
 cls :: forall r i. String -> HP.IProp ( class :: String | r ) i
@@ -174,22 +175,20 @@ renderTop state =
     , HH.button [ cls (if state.searchOpen then "ic ic-loupe ic-on" else "ic ic-loupe"), HE.onClick \_ -> ToggleSearch
                 , HP.title (if state.searchOpen then "Close the search" else "Search this list, or go to an album by its id") ]
         [ loupe ]
-    -- Bluesound Node transport; the last answer shows as the tooltip
-    , HH.span [ cls "player" ]
-        [ HH.button [ cls "ic", HE.onClick \_ -> NodeCtl "toggle", HP.title (state.nodeName <> ": pause / resume" <> nodeTip) ]
-                    [ HH.text "⏯" ]
-        , HH.button [ cls "ic", HE.onClick \_ -> NodeCtl "skip", HP.title (state.nodeName <> ": next track" <> nodeTip) ]
-                    [ HH.text "⏭" ]
-        , HH.button [ cls "ic", HE.onClick \_ -> NodeCtl "stop", HP.title (state.nodeName <> ": stop" <> nodeTip) ]
-                    [ HH.text "⏹" ]
-        -- the player ▶ and these buttons use: its name opens its Now Playing in Lyrion's web
-        -- UI (the Node has none: plain text); where there is more than one, the ▾ beside it
-        -- is a chooser (a native select, invisible, laid over the arrow)
-        , case find (\p -> p.plId == state.player) state.players >>= _.plWeb of
-            Just url | url /= "" ->
-              HH.a [ cls "player-name", HP.href url, HP.target "_blank", HP.title ("Now playing on " <> state.nodeName) ]
-                   [ HH.text state.nodeName ]
-            _ -> HH.small [ cls "player-name" ] [ HH.text state.nodeName ]
+    -- the player ▶ uses: its name opens Now Playing; where there is more than one, the ▾
+    -- beside it is a chooser (a native select, invisible, laid over the arrow). Its transport
+    -- is in the bar at the bottom; here only while that is not there (nothing in the queue,
+    -- an older backend)
+    , HH.span [ cls "player" ] $
+        (if hasNow state then [] else
+          [ HH.button [ cls "ic", HE.onClick \_ -> NodeCtl "toggle", HP.title (state.nodeName <> ": pause / resume" <> nodeTip) ]
+                      [ HH.text "⏯" ]
+          , HH.button [ cls "ic", HE.onClick \_ -> NodeCtl "skip", HP.title (state.nodeName <> ": next track" <> nodeTip) ]
+                      [ HH.text "⏭" ]
+          , HH.button [ cls "ic", HE.onClick \_ -> NodeCtl "stop", HP.title (state.nodeName <> ": stop" <> nodeTip) ]
+                      [ HH.text "⏹" ] ])
+        <>
+        [ nowLink state "player-name" ("Now playing on " <> state.nodeName <> nodeTip) [ HH.text state.nodeName ]
         , if length state.players > 1
             then HH.span [ cls "player-pick", HP.title "Choose the player ▶ and these buttons use" ]
                    [ HH.text "▾"

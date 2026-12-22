@@ -1,6 +1,8 @@
 # Player in clutter — concept
 
-2026-12-04 · status: **concept, parked** (LATB 12-04: stay at the conceptual level, nothing built) · mockup: `docs/node-player-mockup.html`
+2026-12-04 · status: **first part built 2026-12-22** (was: concept, parked 12-04) · mockup: `docs/node-player-mockup.html`
+
+**Built 2026-12-22** (slices 1–3, seek and jump of slice 4), for the Node and the Lyrion players alike: `/api/nowplaying`, a bottom bar on every page, a full Now Playing view with the queue. How it works: `CLAUDE.md` › Now Playing. Different from the text below: the watcher runs only while a page asks (noticed plays will need it to run always); the bottom bar was taken, not the chip. Left: repeat, shuffle, clear, queue edits, a `/now` page for a display, noticed plays.
 
 ## Players of more than one kind
 
@@ -9,7 +11,7 @@ LATB has other TIDAL Connect players besides the Node, so the player is designed
 | kind | devices | how clutter talks to it | status |
 |---|---|---|---|
 | BluOS | the Node (lblue) | HTTP GET on port 11000, documented subset, no TIDAL token | works today: `/api/nodeplay`, `/api/nodeplayfiles`, `/api/nodectl` |
-| Lyrion (LMS) | Squeezelite players (lmojo = Pi 4 + Mojo 2), a Transporter | JSON-RPC to the Lyrion server on umini (`slim.request`), documented | **built 2026-12-13**: play (Tidal album, files by folder, four modes) and transport via `?player=lms:<mac>`; status/queue not yet |
+| Lyrion (LMS) | Squeezelite players (lmojo = Pi 4 + Mojo 2), a Transporter | JSON-RPC to the Lyrion server on umini (`slim.request`), documented | **built 2026-12-13**: play (Tidal album, files by folder, four modes) and transport via `?player=lms:<mac>`; status and queue since 2026-12-22 |
 | TIDAL Connect | the other Connect players | mDNS `_tidalconnect._tcp`, WebSocket over TLS (TIDAL CA), JSON commands, a TIDAL token handed to the player | protocol read from the TIDAL app, **not tried**; open items below |
 
 | Music.app → AirPlay | the Node and every AirPlay device lmini sees (checked 12-04: lblue, Home Theater, HomePod, TVs …) | AppleScript to Music.app on lmini: `set current AirPlay devices`, then play. Catalogue album by id: open `music://…/album/<id>`; scripted play only for albums in the Apple Music library | the Node has **no Apple Music service** in BluOS (`/Services`: TIDAL, Library, radio, inputs), so AirPlay is the only Apple route; AirPlay sends CD quality, not hi-res |

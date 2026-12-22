@@ -106,6 +106,9 @@ initialState = do -- should eventually be saved in preferences
         , result: Nothing
         , nodeMsg: Nothing
         , dacHolder: Nothing
+        , np: Nothing
+        , npOpen: false
+        , npFork: Nothing
         , nodeName: "Node"
         , players: []
         , player: ""

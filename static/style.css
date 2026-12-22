@@ -991,8 +991,9 @@ body { margin: 0; }
 .player { display: inline-flex; align-items: center; gap: 2px; border: 1px solid #cfccc5; border-radius: 18px; padding: 1px 12px 1px 4px; white-space: nowrap; }
 .player small { font-size: 12px; color: #55555a; }
 .player-name { font-size: 12px; color: #55555a; padding: 0 2px; max-width: 9em; overflow: hidden; text-overflow: ellipsis; }
+button.player-name { border: 0; background: none; font-family: inherit; line-height: 1.9; white-space: nowrap; cursor: pointer; }
 a.player-name { text-decoration: none; }
-a.player-name:hover { text-decoration: underline; color: #1a1a1d; }
+.player-name:hover { text-decoration: underline; color: #1a1a1d; }
 .player-pick { position: relative; display: inline-block; font-size: 12px; color: #55555a; padding: 0 3px; cursor: pointer; }
 .player-pick:hover { color: #1a1a1d; }
 .player-pick select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font-size: 14px; }
@@ -1205,3 +1206,67 @@ a.player-name:hover { text-decoration: underline; color: #1a1a1d; }
 .av-ver-pick { display: inline-flex; align-items: center; }
 .av-ver .ver-icon { vertical-align: middle; }
 .av-ver-open, .av-ver-note { line-height: 1; }
+
+/* Now Playing (RenderPlayer.purs): the bar at the bottom of every page, and the view that
+   fills the window. --np is the position, set by GetStuff.setProgress. */
+.np-has { padding-bottom: calc(66px + env(safe-area-inset-bottom)); }
+.np-bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 25; display: flex; align-items: center; gap: 12px; height: calc(64px + env(safe-area-inset-bottom)); padding: 2px 16px env(safe-area-inset-bottom) 10px; background: white; border-top: 1px solid #dcd8d0; }
+.np-line { position: absolute; left: 0; right: 0; top: -1px; height: 2px; background: linear-gradient(#5b5bd6, #5b5bd6) no-repeat; background-size: var(--np, 0%) 100%; }
+.np-open { flex: none; border: 0; padding: 0; background: none; cursor: pointer; }
+.np-thumb, .np-thumb:hover { display: block; width: 48px; height: 48px; object-fit: cover; padding: 0; border-radius: 4px; box-shadow: none; }
+.np-text { flex: 1; min-width: 0; line-height: 1.35; }
+.np-title { display: block; max-width: 100%; border: 0; background: none; padding: 0; font-family: inherit; font-size: 14px; font-weight: 600; color: #1d1d1f; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+a.np-title:hover { color: #5b5bd6; }
+.av-msg-link { border: 0; background: none; padding: 0; font: inherit; color: #5b5bd6; text-decoration: none; cursor: pointer; }
+.av-msg-link:hover { text-decoration: underline; }
+.np-sub { font-size: 12.5px; color: #55555a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.np-sub a { color: inherit; }
+.np-sub a:hover { color: #5b5bd6; }
+.np-time { font-size: 12px; color: #6b6b70; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.np-transport { display: inline-flex; align-items: center; gap: 4px; }
+.np-btn { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; border: 0; border-radius: 50%; background: none; color: #1d1d1f; padding: 0; cursor: pointer; }
+.np-btn svg { width: 18px; height: 18px; }
+.np-btn:hover { background: rgba(127, 127, 127, .16); }
+.np-full { position: fixed; inset: 0; z-index: 40; overflow-y: auto; background: #17171b; color: #f2f2f4; padding: 0 28px calc(28px + env(safe-area-inset-bottom)); }
+.np-top { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 16px; padding: 14px 0; background: #17171b; font-size: 14px; color: #b4b4bc; }
+.np-top a { color: inherit; font-size: 13px; }
+.np-close { margin-left: auto; width: 40px; height: 40px; border: 0; border-radius: 50%; background: none; color: #f2f2f4; font-size: 28px; line-height: 1; cursor: pointer; }
+.np-close:hover { background: rgba(255, 255, 255, .12); }
+.np-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 380px); gap: 48px; max-width: 1240px; margin: 0 auto; align-items: start; }
+.np-main { position: sticky; top: 72px; text-align: center; }
+.np-cover, .np-cover:hover { display: block; width: min(100%, calc(100vh - 330px)); min-width: 200px; aspect-ratio: 1; object-fit: contain; margin: 0 auto 22px; padding: 0; border-radius: 6px; box-shadow: none; }
+.np-main h2 { font-size: 24px; font-weight: 600; line-height: 1.25; margin: 0 0 6px; }
+.np-by { font-size: 16px; line-height: 1.4; color: #d0d0d6; }
+.np-by a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.np-facts { font-size: 13px; line-height: 1.4; color: #9a9aa4; margin: 6px 0 14px; }
+.np-full .np-time { color: #b4b4bc; font-size: 13px; }
+.np-line-in { position: static; height: 4px; border-radius: 2px; margin: 8px 0 12px; background-color: #3a3a42; background-image: linear-gradient(#f2f2f4, #f2f2f4); }
+.np-range { -webkit-appearance: none; appearance: none; display: block; width: 100%; height: 22px; margin: 0 0 4px; background: none; cursor: pointer; }
+.np-range::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(#f2f2f4, #f2f2f4) no-repeat #3a3a42; background-size: var(--np, 0%) 100%; }
+.np-range::-moz-range-track { height: 4px; border-radius: 2px; background: #3a3a42; }
+.np-range::-moz-range-progress { height: 4px; border-radius: 2px; background: #f2f2f4; }
+.np-range::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: -5px; border-radius: 50%; background: #f2f2f4; }
+.np-range::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: #f2f2f4; }
+.np-ctl { display: flex; justify-content: center; align-items: center; gap: 4px; margin-top: 8px; }
+.np-full .np-btn { width: 52px; height: 52px; color: #f2f2f4; }
+.np-full .np-btn svg { width: 24px; height: 24px; }
+.np-full .np-btn:hover { background: rgba(255, 255, 255, .12); }
+.np-queue h3 { font-size: 14px; font-weight: 600; margin: 0 0 4px; }
+.np-queue h4 { font-size: 13px; font-weight: 600; line-height: 1.35; color: #b4b4bc; margin: 18px 0 4px; }
+.np-row { display: flex; width: 100%; gap: 12px; justify-content: space-between; align-items: baseline; border: 0; border-radius: 6px; background: none; color: #d0d0d6; font-family: inherit; font-size: 14px; line-height: 1.35; padding: 7px 8px; margin: 0 -8px; text-align: left; cursor: pointer; }
+.np-row small { font-size: 12px; color: #9a9aa4; font-variant-numeric: tabular-nums; }
+.np-row:hover { background: rgba(255, 255, 255, .08); }
+.np-row-on { background: rgba(255, 255, 255, .14); color: white; font-weight: 600; }
+.np-more, .np-none { font-size: 14px; line-height: 1.4; color: #b4b4bc; }
+.np-none { text-align: center; margin-top: 30vh; }
+.np-bar button:focus-visible, .np-full button:focus-visible, .np-range:focus-visible { outline: 2px solid #8a8af0; outline-offset: 2px; }
+@media (max-width: 900px) {
+  .np-body { grid-template-columns: minmax(0, 1fr); gap: 32px; }
+  .np-main { position: static; }
+  .np-cover, .np-cover:hover { width: min(100%, 55vh); }
+}
+@media (max-width: 560px) {
+  .np-full { padding-left: 16px; padding-right: 16px; }
+  .np-bar { gap: 8px; padding-right: 6px; }
+  .np-bar .np-time, .np-bar .np-back { display: none; }
+}
