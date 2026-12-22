@@ -2379,13 +2379,14 @@ updateAlbumsPlayed a = do
   -- this, and i.discogs.com then answers 429 (seen 2026-11-19); curl treats
   -- 429 as transient, backs off (honouring Retry-After) and tries again.
   haveCover <- case journal of
-    Nothing -> pure False
-    Just _ -> do
+    Just (_, Nothing) -> do
       exitCode <- liftIO $ rawSystem "curl" ["-fsSL", "--retry", "5", "--retry-max-time", "60", iurl, "-o", itmp]
       unless (exitCode == ExitSuccess) $
         putTextLn $
           "ERROR getting cover img: curl failed with exit code: " <> show exitCode
       pure (exitCode == ExitSuccess)
+    -- no entry, or one written on another host, which fetches the cover itself
+    _ -> pure False
   --
   -- only a Discogs release has a Discogs id: a Tidal or Apple id sent to
   -- /wants/ or /releases/ would 404, or hit an unrelated release
@@ -2396,7 +2397,9 @@ updateAlbumsPlayed a = do
     _ -> pass
   --
   -- a journal entry in Day One; the cover only if the download succeeded
-  forM_ journal $ \jn -> do
+  forM_ journal $ \(jn, mhost) -> case mhost of
+   Just host -> liftIO . void . forkIO $ dayoneOverSsh host jn js
+   Nothing -> do
     let attachArgs = if haveCover then ["-a", itmp] else []
     let args = ["-j", jn] <> attachArgs <> ["--", "new"] <> drop 1 js
     ran <- liftIO . try $ rawSystem "dayone" args
@@ -2405,24 +2408,47 @@ updateAlbumsPlayed a = do
       Right ec -> "ERROR played: dayone failed with exit code: " <> show ec
       Left (err :: SomeException) -> "ERROR played: dayone did not run: " <> show err
 
+-- The Day One entry written on the Mac that has Day One (CLUTTER_DAYONE_SSH): over ssh, by
+-- scripts/dayone-entry.sh there, which fetches the cover too. js = renderAlbumJournal's
+-- lines, the cover first. Runs beside the request, so a sleeping Mac does not hold up the
+-- page. Not retried: the play is in clutter's log, the entry is then missing (stderr says so).
+dayoneOverSsh :: String -> String -> [String] -> IO ()
+dayoneOverSsh host jn js = do
+  let (cover, txt) = (fromMaybe "" (viaNonEmpty head js), drop 1 js)
+      input = intercalate "\n" [jn, cover, intercalate " " txt]
+  -- the command's name is only for a key without a forced command
+  r <- try . timeout 120000000 $ readProcessWithExitCode "ssh" ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "dayone-entry.sh"] input
+  hPutStrLn stderr $ case r of
+    Right (Just (ExitSuccess, _, err)) -> "played: Day One entry in " <> jn <> " on " <> host <> note err
+    Right (Just (ec, _, err)) -> "ERROR played: no Day One entry on " <> host <> ": " <> show ec <> note err
+    Right Nothing -> "ERROR played: no Day One entry on " <> host <> ": no answer in 2 min"
+    Left (err :: SomeException) -> "ERROR played: ssh did not run: " <> show err
+ where
+  note err = let e = T.strip (toText err) in if e == "" then "" else " (" <> toString e <> ")"
+
 -- What "Album Played" does on this host beyond clutter's own play log. Declared per host,
 -- since neither exists everywhere (Day One is a Mac app; the notes folder is LATB's):
 --   CLUTTER_PLAYED_NOTES  the folder for the note; unset: ./AlbumsPlayed if it is there
 --   CLUTTER_DAYONE        the Day One journal; unset: "Albums Played" if `dayone` is on PATH
--- "off" (or empty) turns one off. The answer is (notes folder, journal).
-playedEffects :: IO (Maybe FilePath, Maybe String)
+--                         or CLUTTER_DAYONE_SSH is set
+--   CLUTTER_DAYONE_SSH    the ssh host that writes the entry; unset: this one
+-- "off" (or empty) turns one off. The answer is (notes folder, (journal, ssh host)).
+playedEffects :: IO (Maybe FilePath, Maybe (String, Maybe String))
 playedEffects = do
   notes <-
     lookupEnv "CLUTTER_PLAYED_NOTES" >>= \case
       Just v | off v -> pure Nothing
       Just v -> pure (Just v)
       Nothing -> bool Nothing (Just "AlbumsPlayed") <$> doesDirectoryExist "AlbumsPlayed"
+  host <- (>>= \h -> if off h then Nothing else Just h) <$> lookupEnv "CLUTTER_DAYONE_SSH"
   journal <-
     lookupEnv "CLUTTER_DAYONE" >>= \case
       Just v | off v -> pure Nothing
       Just v -> pure (Just v)
-      Nothing -> ("Albums Played" <$) <$> findExecutable "dayone"
-  pure (notes, journal)
+      Nothing
+        | isJust host -> pure (Just "Albums Played")
+        | otherwise -> ("Albums Played" <$) <$> findExecutable "dayone"
+  pure (notes, (,host) <$> journal)
  where
   off v = null v || v == "off"
 
@@ -2532,7 +2558,7 @@ startApp p offline = do
   hPutStrLn stderr $ "plays log: " <> ldir
   (notesDir, journal) <- playedEffects
   hPutStrLn stderr $
-    "played: note " <> fromMaybe "off" notesDir <> ", Day One " <> fromMaybe "off" journal
+    "played: note " <> fromMaybe "off" notesDir <> ", Day One " <> maybe "off" (\(j, h) -> j <> maybe "" (" over ssh on " <>) h) journal
   -- the players as configured (clutter.env): an unset address is that kind switched off
   node <- bluosBase
   lms <- lmsBase

@@ -173,7 +173,7 @@ Filtering uses focus items (tags prefixed with `#`), with negation support using
 
 ### Settings: `clutter.env` (2026-12-20)
 
-Every setting is a `CLUTTER_*` environment variable, read with `lookupEnv` where it is used. At start (`app/Main.hs` → `src/Config.hs`) the server reads `clutter.env` from the working directory (git-ignored, next to `tok.json`) and sets each `NAME=value` that the environment does not already have — the shell wins. Only `CLUTTER_*` names; values taken as written (one pair of quotes stripped; no `~`, `$VAR` or trailing comments). It logs what it took, what the shell overrode and lines it refused, then `players: Node …, Lyrion …, USB switch …`. **`clutter.env.example` lists all 18 settings with their defaults — keep it current when adding one.** Host names live only in `clutter.env` (portability rule): without it the Node and Lyrion are off. A new `src/*.hs` module must also go into `clutter.cabal`'s `exposed-modules` and be `git add`ed (at least `-N`) before `nix build` sees it.
+Every setting is a `CLUTTER_*` environment variable, read with `lookupEnv` where it is used. At start (`app/Main.hs` → `src/Config.hs`) the server reads `clutter.env` from the working directory (git-ignored, next to `tok.json`) and sets each `NAME=value` that the environment does not already have — the shell wins. Only `CLUTTER_*` names; values taken as written (one pair of quotes stripped; no `~`, `$VAR` or trailing comments). It logs what it took, what the shell overrode and lines it refused, then `players: Node …, Lyrion …, USB switch …`. **`clutter.env.example` lists all 19 settings with their defaults — keep it current when adding one.** Host names live only in `clutter.env` (portability rule): without it the Node and Lyrion are off. A new `src/*.hs` module must also go into `clutter.cabal`'s `exposed-modules` and be `git add`ed (at least `-N`) before `nix build` sees it.
 
 ### Integration with External Tools
 
@@ -183,7 +183,7 @@ The app integrates with external tools when albums are played:
 
 These integrations are triggered via the `/api/albump/:id` endpoint.
 
-**Optional and declared per host (2026-11-28, `App.playedEffects`):** `CLUTTER_PLAYED_NOTES` = the notes folder (unset: `./AlbumsPlayed` if it exists), `CLUTTER_DAYONE` = the Day One journal (unset: `Albums Played` if `dayone` is on `PATH`); `off` or empty turns one off. The play log is always written. The server says at start which are on (`Album Played also writes: …` on stderr); a failed note or entry is logged, the play stays.
+**Optional and declared per host (2026-11-28, `App.playedEffects`):** `CLUTTER_PLAYED_NOTES` = the notes folder (unset: `./AlbumsPlayed` if it exists), `CLUTTER_DAYONE` = the Day One journal (unset: `Albums Played` if `dayone` is on `PATH`); `off` or empty turns one off. `CLUTTER_DAYONE_SSH` = the ssh host of the Mac that writes the entry, for a server elsewhere (2026-12-21, `App.dayoneOverSsh`): the journal, cover URL and text go to `scripts/dayone-entry.sh` there on standard input (forced command of a key of its own), which fetches the cover into Day One's container (needs Full Disk Access for remote logins). It runs beside the request and is not retried; a failure is on stderr. The play log is always written. The server says at start which are on (`Album Played also writes: …` on stderr); a failed note or entry is logged, the play stays.
 
 ## Project Conventions
 
