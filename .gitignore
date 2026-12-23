@@ -34,3 +34,5 @@ generated-docs
 .direnv
 frontend/index.js
 clutter.env
+.claude/
+frontend/index.js.before-*
