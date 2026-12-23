@@ -63,7 +63,8 @@ import Listened (appendPlay, listenedDir, listenedName, listenedRows, playAlbum,
 import Related (AlbumRef (..), Related (..), noRelated, related)
 import qualified FromTidal as FT
 import NowPlaying (Now (..), QItem (..), albumOfNow, bluosEtag, bluosNow, bluosQueue, lmsNow, lmsQueue, lmsTags)
-import Refresh (Source (..), missingSnapshots, refreshAfter, refreshGuarded, refreshLoop, sourceName, withStoreLock)
+import Refresh (Source (..), missingSnapshots, refreshAfter, refreshGuarded, refreshLoop, laterLoop, sourceName, withStoreLock)
+import Signal (Said (..), listen, listsChanged, showOn)
 import Tracks (AlbumTracks, DiscogsRef (..), Want (..), albumTracks, cachedFileQuality, discogsRef, fetchFileQuality, readFileQualities, writeFileQualities)
 import Control.Concurrent (forkIO, threadDelay)
 import System.Timeout (timeout)
@@ -249,6 +250,33 @@ type API13 =
             :> QueryParam "player" Text
             :> Get '[Picture] RawHtml
          )
+    -- the request an open page keeps waiting (src/Signal.hs): an album to show, or the lists
+    -- changed. page = its id, idle = seconds since it was used, had = the last show's number,
+    -- lists = the lists as it knows them
+    :<|> ( "api"
+            :> "signal"
+            :> RemoteHost
+            :> QueryParam "page" Text
+            :> QueryParam "idle" Double
+            :> QueryParam "had" Int
+            :> QueryParam "lists" Text
+            :> Get '[JSON] SignalJ
+         )
+    -- show an album on the page that is open on the machine that asks; reqResult 0: none is
+    :<|> ( "api"
+            :> "show"
+            :> RemoteHost
+            :> Capture "aid" AlbumKey
+            :> Get '[JSON] ReqJ
+         )
+
+data SignalJ = SignalJ
+  { sgNum :: Int
+  , sgShow :: Text
+  , sgLists :: Text
+  }
+  deriving (Show, Generic)
+instance ToJSON SignalJ
 
 data NowJ = NowJ
   { npSeq :: Text -- a new one with every change
@@ -756,7 +784,7 @@ clutterServer sd =
     :<|> serveListenedq
     :<|> serveNodeplay
     :<|> serveNodectl
-    :<|> (serveNodeinfo :<|> servePlayers :<|> serveDac :<|> serveNowplaying :<|> serveNowart)
+    :<|> (serveNodeinfo :<|> servePlayers :<|> serveDac :<|> serveNowplaying :<|> serveNowart :<|> serveSignal :<|> serveShow)
     :<|> serveAlbumxq
     :<|> serveAlbumtq
     :<|> serveAlbumdrop
@@ -1972,6 +2000,24 @@ clutterServer sd =
   serveNowart mplayer =
     liftIO (nowArt mplayer) >>= maybe (lift (throwError err404)) (pure . RawHtml)
 
+  -- the machine: its address without the port
+  hostOf addr = TX.dropEnd 1 (TX.dropWhileEnd (/= ':') (show addr))
+
+  serveSignal addr mpage midle mhad mlists = liftIO $ do
+    s <- listen (fromMaybe "" mpage) (hostOf addr) (fromMaybe 0 midle) (fromMaybe 0 mhad) (fromMaybe "" mlists)
+    pure SignalJ{sgNum = saNum s, sgShow = saShow s, sgLists = saLists s}
+
+  serveShow addr k = do
+    now <- liftIO getZonedTime
+    ok <- liftIO $ showOn (hostOf addr) (show k)
+    liftIO $ hPutStrLn stderr ("show " <> show k <> ": " <> (if ok then "on the open page" else "no page open there"))
+    pure
+      ReqJ
+        { reqTime = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
+        , reqInfo = if ok then "Shown on the open page" else "No clutter page is open on this machine"
+        , reqResult = if ok then 1 else 0
+        }
+
   serveNodeinfo :: AppM ReqJ
   serveNodeinfo = do
     now <- liftIO getZonedTime
@@ -2907,7 +2953,9 @@ startApp p offline = do
   _ <- forkIO $ threadDelay 20000000 >> fillFileQuality env
   if offline
     then hPutStrLn stderr "offline (-o): no refresh at start, no timer; the ⋯ menu still updates"
-    else void . forkIO $ refreshLoop (runSource env)
+    else do
+      _ <- forkIO $ refreshLoop (runSource env)
+      void . forkIO $ laterLoop laterChanged (runSource env)
   run p (appWith sd env)
 
 -- The refresh of each source, for the timer and the ⋯ menu alike (src/Refresh.hs holds the
@@ -2917,6 +2965,12 @@ runSource env = \case
   Discogs -> runApp env refreshDiscogs
   Tidal -> runApp env refreshTidal
   Jellyfin -> runApp env (refreshJellyfin [])
+
+-- is Tidal's "Save for later" list another than the store has?
+laterChanged :: IO (Either Text Bool)
+laterChanged =
+  fmap ((== Just "changed") . viaNonEmpty last . TX.words)
+    <$> runScript "python3" ["scripts/update-tidal-albums.py", "--later-changed"]
 
 -- an AppM action outside a request
 runApp :: Env -> AppM (Either Text a) -> IO (Either Text a)
@@ -2975,6 +3029,7 @@ refreshTidal :: AppM (Either Text Text)
 refreshTidal = do
   ran <- liftIO $ runScript "./update-json" ["--tidal"]
   new <- envTidalReload
+  liftIO listsChanged -- an open Inbox reads itself anew
   pure $ case ran of
     Left e -> Left ("Update from Tidal failed: " <> e)
     Right _ -> Right (show new <> (if new == 1 then " new album" else " new albums") <> " from Tidal")

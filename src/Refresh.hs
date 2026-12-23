@@ -19,6 +19,7 @@ module Refresh (
   refreshGuarded,
   refreshAfter,
   refreshLoop,
+  laterLoop,
   missingSnapshots,
 ) where
 
@@ -171,6 +172,28 @@ refreshLoop run = do
     threadDelay (15 * 60 * usec)
  where
   usec = 1000000 -- a second
+
+-- Tidal's "Save for later" is the Inbox's way in from the Tidal app (2026-12-23), so it is
+-- looked at every two minutes: one small question to Tidal, and the Tidal refresh only when
+-- the list is not the store's. The check says True (changed), False, or Left (not readable:
+-- mostly the token, which lives 4 hours; the refresh renews it). Not readable again right
+-- after a refresh, or a failed refresh: an hour's rest. Never returns.
+laterLoop :: IO (Either Text Bool) -> (Source -> IO (Either Text Text)) -> IO ()
+laterLoop check run = threadDelay (90 * usec) >> go False
+ where
+  usec = 1000000 -- a second
+  pause = threadDelay (120 * usec)
+  rest = threadDelay (3600 * usec)
+  go refreshed =
+    (check `catch` \(e :: SomeException) -> pure (Left (show e))) >>= \case
+      Right False -> pause >> go False
+      Right True -> refresh >> go False
+      Left e
+        | refreshed -> logLine ("Save for later not readable, again in an hour: " <> e) >> rest >> go False
+        | otherwise -> refresh >> go True
+  refresh = do
+    r <- refreshAfter run Tidal
+    if isLeft r then rest else pause
 
 -- the sources without a snapshot at all: the one case that fetches before serving
 missingSnapshots :: IO [Source]

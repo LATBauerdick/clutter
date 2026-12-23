@@ -112,3 +112,45 @@ export const setProgress = (secs) => (len) => (playing) => () => {
   requestAnimationFrame(paintProgress);
 };
 export const isHidden = () => document.hidden;
+
+// the server's word to this page (src/Signal.hs), one request kept open: onShow(album key),
+// "Open in clutter" on this machine; onLists(), the lists changed. The page says how long it
+// has not been used, since the one used last gets the album. The next request is what tells
+// the server that an album arrived, so it goes out before the album is drawn.
+export const listenSignal = (api) => (onShow) => (onLists) => () => {
+  const page = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  const inUse = () => document.visibilityState === "visible" && document.hasFocus();
+  let used = Date.now(), had = 0, lists = "", asking = null, poked = false;
+  const mark = () => { used = Date.now(); };
+  for (const e of ["focus", "blur", "pointerdown", "keydown"]) window.addEventListener(e, mark, true);
+  // somebody turns to this page: the server hears it at once, not with the next request
+  window.addEventListener("focus", () => { if (asking) { poked = true; asking.abort(); } });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const loop = async () => {
+    for (;;) {
+      // a request that a sleeping Mac left hanging is given up after 40 s
+      const ac = new AbortController();
+      asking = ac;
+      const limit = setTimeout(() => ac.abort(), 40000);
+      try {
+        const idle = inUse() ? 0 : (Date.now() - used) / 1000;
+        const r = await fetch(`${api}signal?page=${page}&idle=${idle}&had=${had}&lists=${lists}`, { signal: ac.signal });
+        // an older server has no such route
+        asking = null;
+        if (!r.ok) { await wait(r.status === 404 ? 300000 : 10000); continue; }
+        const s = await r.json();
+        const changed = lists !== "" && s.sgLists !== lists;
+        lists = s.sgLists;
+        if (s.sgNum) { had = s.sgNum; setTimeout(() => onShow(s.sgShow)(), 0); }
+        if (changed) setTimeout(() => onLists(), 0);
+      } catch (e) {
+        asking = null;
+        if (!poked) await wait(5000);
+        poked = false;
+      } finally {
+        clearTimeout(limit);
+      }
+    }
+  };
+  loop();
+};

@@ -47,6 +47,7 @@ library
       RenderAlbumView
       RenderTopMenu
       RenderUtil
+      Signal
       Tracks
       Types
       Wikidata

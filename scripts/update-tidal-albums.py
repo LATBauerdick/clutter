@@ -246,6 +246,20 @@ def read_later():
     return out
 
 
+def later_changed():
+    """"changed" or "same": Tidal's "Save for later" against the store; None if not readable"""
+    later = read_later()
+    if later is None:
+        return None
+    try:
+        with open(STORE, encoding="utf-8") as f:
+            albums = json.load(f)["albums"]
+    except (OSError, ValueError, KeyError):
+        return None
+    have = {int(t) for t, e in albums.items() if e.get("later") and not e["later"].get("until")}
+    return "same" if have == set(later) else "changed"
+
+
 def fetch_album(tid):
     req = urllib.request.Request(f"https://api.tidal.com/v1/albums/{tid}?countryCode=US",
                                  headers={"x-tidal-token": WEB_TOKEN, "User-Agent": "clutter"})
@@ -396,7 +410,16 @@ def main():
     ap.add_argument("--found-only", action="store_true",
                     help="with --take: leave out an album Tidal does not have (an id typed in by hand), "
                          "instead of keeping it as missing; exit 1 if none was taken")
+    ap.add_argument("--later-changed", action="store_true",
+                    help="only say whether Tidal's Save for later list is another than the store has: "
+                         "changed or same, the last word on stderr (the server asks every two minutes)")
     a = ap.parse_args()
+    if a.later_changed:
+        said = later_changed()
+        if said is None:
+            sys.exit("Save for later could not be read (stale Tidal token?)")
+        print(said, file=sys.stderr)
+        return
     today = dt.date.today().isoformat()
     log = []
 
@@ -494,6 +517,8 @@ def main():
         for tid, added in later.items():
             e = albums.setdefault(str(tid), {"favorite": None})
             lt = e.get("later") or {"since": added, "until": None}
+            if lt.get("until"):
+                lt = {"since": added, "until": None}  # saved again: new in the Inbox, at its top
             lt["since"] = min(lt.get("since") or added, added) or added
             lt["until"] = None
             if "later" not in e:

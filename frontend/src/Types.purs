@@ -409,6 +409,8 @@ data Action = ToggleSortOrder
             | ToggleCardSize -- a list: small or large covers
             | SelectAlbum String -- in select mode: this album in or out of the selection
             | SelectShown -- everything the list shows (what the search box lets through)
+            | ShowSent String -- an album sent to this page from outside ("Open in clutter" on the Mac)
+            | ListsChanged -- the server took in new albums: an Inbox on show is read anew
             | ShowMore -- a long list: draw the next cards (scrolled near the end, or the button)
             | SelectNone
             | KeepSelected String -- yes | no | unset: the keep mark for the selection

@@ -18,6 +18,7 @@ module GetStuff ( confirmBox
                 , loadView
                 , setProgress
                 , isHidden
+                , listenSignal
                 ) where
 
 import Prelude
@@ -83,6 +84,8 @@ foreign import loadView :: Effect String
 foreign import setProgress :: Number -> Number -> Boolean -> Effect Unit
 -- is the page in a tab nobody sees?
 foreign import isHidden :: Effect Boolean
+-- the server's word to this page: an album to show, the lists changed
+foreign import listenSignal :: String -> (String -> Effect Unit) -> Effect Unit -> Effect Unit
 
 -- the browser's "are you sure?" dialog: true for OK
 foreign import confirmBox :: String -> Effect Boolean

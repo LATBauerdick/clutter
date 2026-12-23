@@ -32,7 +32,7 @@ import Data.Foldable (all, elem, traverse_)
 import Data.String.CodeUnits (toCharArray)
 import Data.Set as Set
 import RenderTopMenu (shownAlbums)
-import GetStuff (confirmBox, getUrl, postStrings, getNow, _encodeURIComponent, initHistory, takeOpenParam, pushHistory, historyBack, historyForward, onPopState, onNearBottom, setProgress, isHidden, focusSel, isClamped, saveView, loadView, saveSetting, loadSetting)
+import GetStuff (confirmBox, getUrl, postStrings, getNow, _encodeURIComponent, initHistory, takeOpenParam, pushHistory, historyBack, historyForward, onPopState, onNearBottom, setProgress, isHidden, focusSel, isClamped, saveView, loadView, saveSetting, loadSetting, listenSignal)
 import Render (render)
 import Quality (bestVersion)
 
@@ -359,6 +359,29 @@ handleAction = case _ of
     H.modify_ _ { sortKept = Nothing }
     H.modify_ _ { listName = alist, loading = true, menu { ln = fromMaybe "Nothing" <<< unwrap $ alist, sso = so, sortName = sn } }
     updateAlbumList
+  ShowSent aid -> do
+    -- asked first, as in the loupe's box: what is on show stays if there is no such album.
+    -- An album new to clutter is fetched from Tidal meanwhile
+    H.modify_ _ { notice = Just "Opening the album from Tidal…" }
+    api <- H.gets _.apiUrl
+    r <- H.liftAff $ getUrl (api <> "albumq/" <> aid)
+    case (decodeJson =<< parseJson r) :: Either JsonDecodeError AlbumJ of
+      Right _ -> do
+        pushView
+        H.modify_ _ { searchOpen = false, tab = "tracks" }
+        showAlbum aid
+      _ -> H.modify_ _ { notice = Just ("No album with the id " <> aid) }
+  -- the same list in the same place: nothing moves unless it is another list now, and a
+  -- selection stays
+  ListsChanged -> do
+    st <- H.get
+    let onInbox s = unwrap s.listName == Just "Inbox" && s.review == Nothing && not s.loading
+        same s = s.menu.sortName == st.menu.sortName && s.menu.sso == st.menu.sso && s.menu.ffs == st.menu.ffs
+    when (onInbox st) do
+      ls <- fetchAlbumList
+      now <- H.get
+      when (onInbox now && same now && not (A.null ls) && map _.albumID ls /= map _.albumID now.albumList) $
+        H.modify_ _ { albumList = ls }
   ShowList alist -> do
     pushView
     adjustSort (fromMaybe "Nothing" <<< unwrap $ alist)
@@ -423,6 +446,9 @@ handleAction = case _ of
     H.liftEffect $ onPopState (\j -> HS.notify listener (GoTo j))
     -- a long list draws its cards in steps, the next ones as the page nears its end
     H.liftEffect $ onNearBottom (HS.notify listener ShowMore)
+    -- an album sent from the Mac, and new albums for the Inbox
+    sigApi <- H.gets _.apiUrl
+    H.liftEffect $ listenSignal sigApi (\k -> HS.notify listener (ShowSent k)) (HS.notify listener ListsChanged)
     -- the last view shown in this browser (an album, or a list with its focus and sort);
     -- none: the start list (Collection) stays
     -- ?open=<id or link> in the address (the share-sheet shortcut) wins over the saved view;
@@ -1063,6 +1089,20 @@ handleAction = case _ of
     updateAlbumList :: forall output' m'. MonadAff m' => H.HalogenM State Action () output' m' Unit
     updateAlbumList = do
       H.modify_ _ { loading = true }
+      AlbumList mln <- H.gets _.listName
+      sn <- H.gets _.menu.sortName
+      so <- H.gets _.menu.sso
+      ffs <- H.gets _.menu.ffs
+      let ln = fromMaybe "" mln
+      ls <- fetchAlbumList
+      H.modify_ _ { loading = false, albumList = ls, selected = (Set.empty :: Set.Set String), shownMax = pageSize }
+      -- remembered for a refresh or restart (not the review, not the album page's list)
+      when (ln /= "") $ H.liftEffect $ saveView $ joinWith "\t"
+        [ "list", ln, sn, show so, joinWith "\n" (map (\(Tuple t b) -> (if b then "1" else "0") <> t) ffs) ]
+
+    -- the albums of the list on show, as the server has them now
+    fetchAlbumList :: forall output' m'. MonadAff m' => H.HalogenM State Action () output' m' (Array Album)
+    fetchAlbumList = do
       aln <- H.gets _.listName
       let AlbumList mln = aln
           ln = fromMaybe "" mln
@@ -1074,7 +1114,7 @@ handleAction = case _ of
           query = "sortOrder=" <> show so
               <> "&sortBy=" <> sn
               <> foldMap (\f -> "&focus=%23" <> _encodeURIComponent f) affs
-      ls <- case listenedYear ln of
+      case listenedYear ln of
         -- the play log: one row per play, with its time
         Just y -> do
           let url = api <> "listenedq/" <> y <> "?" <> query
@@ -1096,10 +1136,6 @@ handleAction = case _ of
           pure case lje of
             Right { lalbums: ls', lversions: vs } -> withVersions vs (map (\a -> (fst a) { albumShelf = (snd a) } ) ls')
             Left _ -> []
-      H.modify_ _ { loading = false, albumList = ls, selected = (Set.empty :: Set.Set String), shownMax = pageSize }
-      -- remembered for a refresh or restart (not the review, not the album page's list)
-      when (ln /= "") $ H.liftEffect $ saveView $ joinWith "\t"
-        [ "list", ln, sn, show so, joinWith "\n" (map (\(Tuple t b) -> (if b then "1" else "0") <> t) ffs) ]
 
     -- "Listened" -> all years, "Listened 2026" -> 2026
     listenedYear :: String -> Maybe String
