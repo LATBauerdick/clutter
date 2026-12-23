@@ -941,7 +941,9 @@ clutterServer sd =
     ma <- envGetAlbum i
     ma' <- case (ma, i) of
       (Nothing, T n) -> do
-        ok <- takeTidal n
+        -- an arrival, unless an album has it as a version already (only never fetched)
+        let known = any (i `elem`) (M.elems (lyVersions ly))
+        ok <- takeTidal (not known) n
         if ok then envGetAlbum i else pure Nothing
       -- a key clutter does not hold itself but the log has as a version (an Apple Music
       -- album, mostly): the album it is a version of
@@ -953,14 +955,15 @@ clutterServer sd =
 
   -- a Tidal album clutter does not hold: into the album store (the script asks Tidal for
   -- it), then the store is read again; False if Tidal does not have it or the script failed
-  takeTidal :: Int -> AppM Bool
-  takeTidal n = do
+  -- arrived: it is new to clutter and gets today as its date added (New Arrivals)
+  takeTidal :: Bool -> Int -> AppM Bool
+  takeTidal arrived n = do
     tmp <- liftIO getTemporaryDirectory
     let fn = tmp <> "/clutter-take-" <> show n <> ".txt"
     liftIO $ TIO.writeFile fn (show n <> "\n")
-    ran <- liftIO . try . withStoreLock $ readProcessWithExitCode "python3" ["scripts/update-tidal-albums.py", "--take", fn, "--found-only"] ""
+    ran <- liftIO . try . withStoreLock $ readProcessWithExitCode "python3" (["scripts/update-tidal-albums.py", "--take", fn, "--found-only"] <> ["--arrived" | arrived]) ""
     case ran :: Either SomeException (ExitCode, String, String) of
-      Right (ExitSuccess, _, _) -> envTidalReload >> pure True
+      Right (ExitSuccess, _, _) -> envTidalReload >> liftIO listsChanged >> pure True
       _ -> pure False
 
   serveAlbumrefresh :: AlbumKey -> AppM AlbumJ
@@ -1250,24 +1253,24 @@ clutterServer sd =
     -- the album's streams (held or not)
     -- Any version can take a stream (since 12-05): until the album layer, streams were kept
     -- per release or file album, so only those could hold one; now a link is a version line,
-    -- and a Tidal-only album takes its Apple Music album like any other. A stream page never
-    -- replaces its own stream: another edition of the same service joins through "Same album as…".
+    -- and a Tidal-only album takes its Apple Music album like any other.
     let mine = filter isStreamKey (versionsOfKey ly i)
         selfKind s = isStreamKey i && sameKind s i
         -- a Tidal album that is linked is taken into clutter at once (12-22): its row in
         -- Versions has its cover, quality and tracks, and it can be shown and played
         takeIn s = case s of
-          T n | M.notMember s am -> void (takeTidal n)
+          T n | M.notMember s am -> void (takeTidal False n)
           _ -> pass
     case (M.lookup i am, mref >>= parseStreamRef, mop) of
       _ | not (lyFormat ly) -> pure $ answer False notAlbumFormat
       (Nothing, _, _) -> pure $ answer False "Not in clutter"
       (Just a, Just s, Just "link")
         | s `elem` mine || s == i -> pure $ answer False ("Already linked: " <> name s)
-        -- a stream album's page takes another edition of the same service as one more
-        -- version (12-22: the Max edition beside the High one); nothing is replaced, ×
-        -- in Versions takes one off
-        | selfKind s ->
+        -- another edition of a service the album has a stream of already is one more version
+        -- (12-22 on a stream album's page: the Max edition beside the High one; 12-23 on every
+        -- page: Books I and II beside a record of both); nothing is replaced, × in Versions
+        -- takes one off
+        | selfKind s || any (sameKind s) mine ->
             -- the edition added may be a version of another album already (a record with
             -- its files, linked long ago): then the two are one album, and the page says so
             let ns = nameAny ly s
@@ -1280,18 +1283,16 @@ clutterServer sd =
                   takeIn s
                   pure $ answer True ("Added " <> name s <> " to “" <> albumTitle a <> "” as another edition" <> along <> " (⋯ on a row takes one off)")
         | otherwise ->
-            -- one stream of a service per album, as before: the one it had leaves the album
-            -- (several editions as versions come with slice 3). A stream that is a version
-            -- of another album brings that album along: the same stream, the same album.
-            let replaced = filter (sameKind s) mine
-                ns = nameAny ly s
+            -- the album's first stream of this service. One that is a version of another
+            -- album brings that album along: the same stream, the same album.
+            let ns = nameAny ly s
                 along = case ns of
                   C _ | ns /= nameAny ly i -> ", together with the album it was a version of (" <> show (length (filter (/= s) (M.findWithDefault [] ns (lyVersions ly)))) <> " more versions; × in Versions takes one off)"
                   _ -> ""
-             in logged (\fn -> forM_ replaced (\o -> appendSplit fn now o a) >> joinLines now ly False i s a fn) $ do
+             in logged (joinLines now ly False i s a) $ do
                   envReloadLog
                   takeIn s
-                  pure $ answer True ("Linked " <> name s <> " to “" <> albumTitle a <> "”" <> (if null replaced then "" else ", in place of the one it had") <> along)
+                  pure $ answer True ("Linked " <> name s <> " to “" <> albumTitle a <> "”" <> along)
       (Just a, Just s, Just "unlink")
         | s `elem` mine ->
             logged (\fn -> appendSplit fn now s a) $ do

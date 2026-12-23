@@ -53,6 +53,9 @@ renderBar state = case state.np of
           [ nowLink state "np-title" n.npTitle [ HH.text n.npTitle ]
           , HH.div [ cls "np-sub" ] (byline n)
           ]
+      -- what the player says it gets: format, bits and rate, and the bitrate if it has one
+      , if n.npQuality == "" then HH.text ""
+        else HH.span [ cls "np-qual", HP.title (joinWith " · " (filter (_ /= "") [ n.npSource, n.npQuality ]) <> ", as " <> state.nodeName <> " reports it") ] [ HH.text n.npQuality ]
       , HH.span [ cls "np-time" ] []
       , transport n
       , case playerWeb state of

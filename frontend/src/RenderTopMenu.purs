@@ -70,7 +70,7 @@ renderSide state =
   tags = state.menu.params.msts
   isFolder n = elem ("folder." <> S.toLower n) tags
   isMedium n = elem ("format." <> S.toLower n) tags
-  builtIn n = elem n [ "Collection", "Inbox", "All", "Discogs", "Tidal", "Apple Music" ]
+  builtIn n = elem n [ "Collection", "New Arrivals", "Inbox", "All", "Discogs", "Tidal", "Apple Music" ]
   -- the file albums on the server (Jellyfin): "Server" is all of them, "Server <name>" a
   -- storage location
   isServer n = n == "Server" || S.take 7 n == "Server "

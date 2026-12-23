@@ -410,6 +410,9 @@ def main():
     ap.add_argument("--found-only", action="store_true",
                     help="with --take: leave out an album Tidal does not have (an id typed in by hand), "
                          "instead of keeping it as missing; exit 1 if none was taken")
+    ap.add_argument("--arrived", action="store_true",
+                    help="with --take: the albums are new to clutter, now is their date added (not for "
+                         "a version an album has in the log already, or one linked by hand)")
     ap.add_argument("--later-changed", action="store_true",
                     help="only say whether Tidal's Save for later list is another than the store has: "
                          "changed or same, the last word on stderr (the server asks every two minutes)")
@@ -463,6 +466,10 @@ def main():
                 continue
             e = albums.setdefault(tid, {"favorite": None})
             e["taken"] = today
+            if a.arrived:
+                # new to clutter, opened by its id or link: the date added, to the second (the Inbox
+                # and New Arrivals show the newest first)
+                e["arrived"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             e["fetched"] = today
             if "_error" in r:
                 e["missing"] = r["_error"]

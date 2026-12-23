@@ -130,7 +130,7 @@ bluosQuality fmt q = case words fmt of
     "hd" -> "Hi-res"
     "" -> ""
     _ | "mqa" `T.isPrefixOf` q -> "MQA"
-      | Just bps <- numT q -> show (round (bps / 1000) :: Int) <> " kbps"
+      | Just bps <- numT q -> if bps < 1000 then "" else show (round (bps / 1000) :: Int) <> " kbps"
       | otherwise -> q
 
 -- 44100 -> "44.1", 96000 -> "96"
@@ -145,9 +145,10 @@ bluosQueue b =
 
 ---- Lyrion --------------------------------------------------------------------------------
 
--- artist, album, duration, url, artwork_url, coverid, samplerate, samplesize, type, remote_title
+-- artist, album, duration, url, artwork_url, coverid, samplerate, samplesize, type, remote_title,
+-- bitrate
 lmsTags :: Text
-lmsTags = "tags:alduKcTIoN"
+lmsTags = "tags:alduKcTIoNr"
 
 str :: Text -> KM.KeyMap Value -> Text
 str k o = case KM.lookup (fromString (toString k)) o of
@@ -182,7 +183,7 @@ lmsNow v = case v of
             , nwSecs = field "time"
             , nwLen = fromMaybe 0 (numT (str "duration" t))
             , nwCanSeek = str "can_seek" o == "1"
-            , nwQuality = lmsQuality (str "type" t) (numT (str "samplerate" t)) (str "samplesize" t)
+            , nwQuality = lmsQuality (str "type" t) (numT (str "samplerate" t)) (str "samplesize" t) (str "bitrate" t)
             , nwIndex = intT (str "playlist_cur_index" o)
             , nwTotal = intT (str "playlist_tracks" o)
             , nwQueueId = str "playlist_timestamp" o <> "/" <> str "playlist_tracks" o
@@ -201,13 +202,19 @@ lmsSource url
   | "http" `T.isPrefixOf` url = "Stream"
   | otherwise = T.toTitle (fst (T.breakOn "://" url))
 
-lmsQuality :: Text -> Maybe Double -> Text -> Text
-lmsQuality ty mhz bits = case mhz of
-  Just hz
-    | hz >= 2822400 -> "DSD" <> show (round (hz / 44100) :: Int)
-    | hz > 0 -> codec <> " " <> (if T.null bits || bits == "0" then kHz hz <> " kHz" else bits <> "/" <> kHz hz)
-  _ -> codec
+-- "FLAC 24/96 · 2304 kbps": the bitrate where Lyrion has one ("2304kb/s VBR"; for Tidal it says
+-- "0" or repeats the format)
+lmsQuality :: Text -> Maybe Double -> Text -> Text -> Text
+lmsQuality ty mhz bits rate = T.intercalate " · " (filter (not . T.null) [format, kbps])
  where
+  kbps = case T.breakOn "kb" (T.toLower rate) of
+    (n, rest) | not (T.null rest), Just k <- numT (T.strip n), k > 0 -> show (round k :: Int) <> " kbps"
+    _ -> ""
+  format = case mhz of
+    Just hz
+      | hz >= 2822400 -> "DSD" <> show (round (hz / 44100) :: Int)
+      | hz > 0 -> codec <> " " <> (if T.null bits || bits == "0" then kHz hz <> " kHz" else bits <> "/" <> kHz hz)
+    _ -> codec
   codec = case T.toLower ty of
     "flc" -> "FLAC"
     "alc" -> "ALAC"

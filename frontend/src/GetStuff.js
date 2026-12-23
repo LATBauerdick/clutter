@@ -80,8 +80,50 @@ export const isClamped = (sel) => () => {
   return !!e && e.scrollHeight > e.clientHeight + 1;
 };
 
-// the browser's own "are you sure?" dialog (native on iPad and iPhone too): true for OK
-export const confirmBox = (msg) => () => window.confirm(msg);
+// "are you sure?" in a box of clutter's own: the browser's adds "Don't allow … to prompt you
+// again", and once that is ticked every question is answered no without being asked. The
+// message's first paragraph is the question, the rest explains. OK has the focus (Return);
+// Escape, Cancel or a click beside the box is no.
+export const confirmImpl = (msg) => (answer) => () => {
+  const box = document.createElement("dialog");
+  box.className = "ask";
+  const [question, ...more] = msg.split("\n\n");
+  const add = (parent, tag, text, cls) => {
+    const e = document.createElement(tag);
+    e.textContent = text;
+    if (cls) e.className = cls;
+    parent.appendChild(e);
+    return e;
+  };
+  const q = add(box, "p", question, "ask-q");
+  q.id = "ask-q";
+  box.setAttribute("aria-labelledby", "ask-q");
+  for (const m of more) add(box, "p", m);
+  const row = add(box, "div", "", "ask-row");
+  const no = add(row, "button", "Cancel", "ask-btn");
+  const ok = add(row, "button", "OK", "ask-btn ask-ok");
+  let done = false;
+  const end = (yes) => {
+    if (done) return;
+    done = true;
+    box.close();
+    box.remove();
+    answer(yes)();
+  };
+  no.addEventListener("click", () => end(false));
+  ok.addEventListener("click", () => end(true));
+  box.addEventListener("cancel", (e) => { e.preventDefault(); end(false); });
+  box.addEventListener("close", () => end(false));
+  // the page's own keys (Escape closes Now Playing) are not for the box's
+  box.addEventListener("keydown", (e) => e.stopPropagation());
+  box.addEventListener("click", (e) => {
+    const r = box.getBoundingClientRect();
+    if (e.target === box && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) end(false);
+  });
+  document.body.appendChild(box);
+  box.showModal();
+  ok.focus();
+};
 
 // a small setting kept in this browser (the cover size); storage may be off, then ""
 export const saveSetting = (k) => (v) => () => {

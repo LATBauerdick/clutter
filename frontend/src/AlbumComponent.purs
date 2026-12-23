@@ -185,7 +185,7 @@ handleAction = case _ of
   SplitVersion aid v -> do
     H.modify_ _ { menuOpen = Nothing }
     t <- titleOf aid
-    ok <- H.liftEffect (confirmBox ("Not this album: take " <> versionName v <> " off " <> t <> "?\n\nIt becomes an album of its own again, and its plays go with it. (To drop an edition but keep its plays with the album, use “Remove this edition” on a Tidal row.) To put it back, add it again under “Add a version”."))
+    ok <- H.liftAff (confirmBox ("Not this album: take " <> versionName v <> " off " <> t <> "?\n\nIt becomes an album of its own again, and its plays go with it. (To drop an edition but keep its plays with the album, use “Remove this edition” on a Tidal row.) To put it back, add it again under “Add a version”."))
     when ok do
       api <- H.gets _.apiUrl
       r <- H.liftAff $ getUrl (api <> "albumsplit/" <> aid <> "?version=" <> v)
@@ -375,7 +375,7 @@ handleAction = case _ of
   -- selection stays
   ListsChanged -> do
     st <- H.get
-    let onInbox s = unwrap s.listName == Just "Inbox" && s.review == Nothing && not s.loading
+    let onInbox s = elem (unwrap s.listName) [ Just "Inbox", Just "New Arrivals" ] && s.review == Nothing && not s.loading
         same s = s.menu.sortName == st.menu.sortName && s.menu.sso == st.menu.sso && s.menu.ffs == st.menu.ffs
     when (onInbox st) do
       ls <- fetchAlbumList
@@ -401,7 +401,7 @@ handleAction = case _ of
     updateAlbumList
   AlbumPlayed aid -> do
     t <- titleOf aid
-    ok <- H.liftEffect (confirmBox ("Log a play of " <> t <> " now?\n\nIt goes into the play log, an Obsidian note and a Day One entry."))
+    ok <- H.liftAff (confirmBox ("Log a play of " <> t <> " now?\n\nIt goes into the play log, an Obsidian note and a Day One entry."))
     when ok do
       H.modify_ _ { album = Nothing, albumX = Nothing, albumT = Nothing, aboutOpen = false, aboutLong = false, tab = "tracks", version = "", verX = Nothing, verA = Nothing, loading = true, listName = AlbumList Nothing }
       now <- H.liftAff getNow
@@ -585,7 +585,7 @@ handleAction = case _ of
       Left _ -> H.modify_ _ { notice = Just "Discogs: no answer" }
   DropRef aid ref -> do
     t <- titleOf aid
-    ok <- H.liftEffect (confirmBox ("Take Discogs " <> ref <> " off " <> t <> "?\n\nIt no longer describes this album in clutter; Discogs itself is not changed."))
+    ok <- H.liftAff (confirmBox ("Take Discogs " <> ref <> " off " <> t <> "?\n\nIt no longer describes this album in clutter; Discogs itself is not changed."))
     when ok do
       api <- H.gets _.apiUrl
       r <- H.liftAff $ getUrl (api <> "albumref/" <> aid <> "?ref=" <> ref <> "&value=false")
@@ -638,7 +638,7 @@ handleAction = case _ of
       Left _ -> H.modify_ _ { notice = Just "Link: no answer" }
   UnlinkStream aid s -> do
     t <- titleOf aid
-    ok <- H.liftEffect (confirmBox ("Take " <> streamName s <> " off " <> t <> "?\n\nThe link is taken out of clutter's collection log."))
+    ok <- H.liftAff (confirmBox ("Take " <> streamName s <> " off " <> t <> "?\n\nThe link is taken out of clutter's collection log."))
     when ok do
       api <- H.gets _.apiUrl
       r <- H.liftAff $ getUrl (api <> "albumstream/" <> aid <> "?ref=" <> s <> "&op=unlink")
@@ -663,7 +663,7 @@ handleAction = case _ of
   -- a wrong match: take the file album off this album (appended to the collection log)
   UnlinkFile aid version -> do
     t <- titleOf aid
-    ok <- H.liftEffect (confirmBox ("Take these files off " <> t <> "?\n\nThey are no longer a version of this album; to put them back, link them again from the file album's page."))
+    ok <- H.liftAff (confirmBox ("Take these files off " <> t <> "?\n\nThey are no longer a version of this album; to put them back, link them again from the file album's page."))
     when ok do
       api <- H.gets _.apiUrl
       r <- H.liftAff $ getUrl (api <> "albumlink/" <> aid <> "?version=" <> version <> "&op=unlink")
@@ -678,7 +678,7 @@ handleAction = case _ of
   KeepAlbum aid value -> do
     H.modify_ _ { menuOpen = Nothing }
     t <- titleOf aid
-    ok <- H.liftEffect (confirmBox (case value of
+    ok <- H.liftAff (confirmBox (case value of
                   "yes" -> "Keep " <> t <> "?\n\nIt goes into the collection."
                   "no" -> "Mark " <> t <> " as not for me?\n\nIt leaves the collection."
                   _ -> "Take the mark off " <> t <> "?\n\nThe collection rule decides again (record on a shelf, or played)."))
@@ -711,7 +711,7 @@ handleAction = case _ of
   TidalUnfav aid tid -> do
     H.modify_ _ { menuOpen = Nothing }
     t <- titleOf aid
-    ok <- H.liftEffect (confirmBox ("Take Tidal album " <> tid <> " (" <> t <> ") off your Tidal favourites?\n\nThis changes your Tidal account. clutter keeps the album and its plays."))
+    ok <- H.liftAff (confirmBox ("Take Tidal album " <> tid <> " (" <> t <> ") off your Tidal favourites?\n\nThis changes your Tidal account. clutter keeps the album and its plays."))
     when ok do
       H.modify_ _ { notice = Just "Taking it off the Tidal favourites…" }
       api <- H.gets _.apiUrl
@@ -728,7 +728,7 @@ handleAction = case _ of
   RemoveEdition aid k -> do
     H.modify_ _ { menuOpen = Nothing }
     t <- titleOf aid
-    ok <- H.liftEffect (confirmBox ("Remove this Tidal edition (" <> k <> ") of " <> t <> " from clutter?\n\nIts plays stay with the album. Favouriting it again on Tidal brings it back."))
+    ok <- H.liftAff (confirmBox ("Remove this Tidal edition (" <> k <> ") of " <> t <> " from clutter?\n\nIts plays stay with the album. Favouriting it again on Tidal brings it back."))
     when ok do
       api <- H.gets _.apiUrl
       name <- H.gets (\st -> st.albumX >>= _.xname)
@@ -754,7 +754,7 @@ handleAction = case _ of
     _ -> if st.shownMax < A.length st.albumList then st { shownMax = st.shownMax + pageSize } else st
   KeepSelected value -> do
     sel <- H.gets _.selected
-    ok <- if Set.isEmpty sel then pure false else H.liftEffect (confirmBox (let n = show (Set.size sel) <> (if Set.size sel == 1 then " album" else " albums")
+    ok <- if Set.isEmpty sel then pure false else H.liftAff (confirmBox (let n = show (Set.size sel) <> (if Set.size sel == 1 then " album" else " albums")
                  in case value of
                       "yes" -> "Keep these " <> n <> "?\n\nThey go into the collection."
                       "no" -> "Mark these " <> n <> " as not for me?\n\nThey leave the collection."
@@ -781,7 +781,7 @@ handleAction = case _ of
       Left _ -> H.modify_ _ { notice = Just "Link: no answer" }
   -- none of the albums offered: logged as a skip, not offered again
   ReviewSkip version -> do
-    ok <- H.liftEffect (confirmBox ("None of these albums is this file album?\n\nIt will not be offered for review again (linking it by hand still works)."))
+    ok <- H.liftAff (confirmBox ("None of these albums is this file album?\n\nIt will not be offered for review again (linking it by hand still works)."))
     when ok do
       api <- H.gets _.apiUrl
       r <- H.liftAff $ getUrl (api <> "albumskip/" <> version)
@@ -875,7 +875,7 @@ handleAction = case _ of
     -- shelf, cube or the CD box: the order on the shelf, for the box its slots) and the CDR
     -- folder (in the box's order, the server sorts it)
     inOrder :: State -> String -> Boolean
-    inOrder st n = isListened n || n == "CDR" || elem n st.menu.params.mlocNames
+    inOrder st n = isListened n || n == "CDR" || n == "New Arrivals" || elem n st.menu.params.mlocNames
 
     -- such a list opens in its own order (Default), whatever the other lists are sorted by;
     -- their sort is kept meanwhile and comes back with the next list that has none.

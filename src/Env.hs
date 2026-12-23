@@ -49,6 +49,8 @@ import Provider (
   readTidalAlbums,
   readTidalDropped,
   memberList,
+  arrivalsList,
+  readTidalLater,
   serverList,
   allList,
   updateAMusicFolderAids,
@@ -64,6 +66,7 @@ import qualified AlbumLayer as AL
 import Collection (attachAlbumPlays, attachAlbums, attachCollection, attachCurated, buildLayer, collectionFile, followMove, readAlbumLog, readMoves, shelfIndexTags, spreadAlbumTags)
 import Jellyfin (JellyfinStore (..), jellyfinAlbums, readJellyfinStore)
 import Listened (listenedDir, listenedName, listenedRows, listenedYears, readPlays)
+import Data.Time (addUTCTime, defaultTimeLocale, formatTime, getCurrentTime)
 import Relude
 import System.IO (hPutStrLn)
 import Types (
@@ -140,7 +143,7 @@ envUpdateMenuParams = do
         -- of the menu: "Listened YYYY" from the play log covers them.
         ("Listened" : map ("Listened " <>) (listenedYears (plays envr)))
           -- read off the collection.* tags (Provider.memberList), not stored lists
-          <> ["Collection", "Inbox"]
+          <> ["Collection", "New Arrivals", "Inbox"]
           -- the file server: everything, and one list per storage location
           <> (if null storages then [] else "Server" : map ("Server " <>) storages)
           <> filter (\n -> not (pLocList n || discogsListenedList n)) (M.keys (listNames envr))
@@ -503,6 +506,10 @@ getList' ln = case listenedName ln of
   Nothing
     | ln == "Collection" -> withLayer (\ly -> memberList ly "collection.in")
     | ln == "Inbox" -> withLayer (\ly -> memberList ly "collection.inbox")
+    | ln == "New Arrivals" -> do
+        now <- liftIO getCurrentTime
+        later <- liftIO readTidalLater
+        withLayer (arrivalsList later (toText (formatTime defaultTimeLocale "%Y-%m-%d" (addUTCTime (negate (60 * 86400)) now))))
     | ln == "All" -> withLayer allList
     | ln == "Server" -> withLayer (`serverList` Nothing)
     | Just s <- T.stripPrefix "Server " ln -> withLayer (`serverList` Just s)

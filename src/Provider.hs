@@ -22,6 +22,8 @@ module Provider (
   updateTidalFolderAids,
   updateAMusicFolderAids,
   memberList,
+  arrivalsList,
+  readTidalLater,
   serverList,
   allList,
 )
@@ -43,7 +45,7 @@ import qualified FromDiscogs as FD (
   readDiscogsReleases,
   readDiscogsReleasesCache,
  )
-import qualified FromTidal as FT (readTidalDropped, readTidalReleases, readTidalReleasesCache, readTidalStore, tidalStorePath)
+import qualified FromTidal as FT (readTidalDropped, readTidalLater, readTidalReleases, readTidalReleasesCache, readTidalStore, tidalStorePath)
 import System.Directory (doesFileExist)
 import qualified Wikidata as W (displayName)
 import Relude
@@ -189,6 +191,22 @@ rowsByAdded ly am = V.fromList . map albumID . sortOn (Down . albumAdded) . mapM
 memberList :: Layer -> Text -> Map AlbumKey Album -> Vector AlbumKey
 memberList ly tag am = rowsByAdded ly am [k | (k, a) <- M.toList am, tag `elem` albumTags a]
 
+-- "New Arrivals" (LATB, 2026-12-23): what came in from Tidal and the new records, newest
+-- first by the version's own date (its row may be a record bought long ago). An album stays
+-- from the day since on, played or not, in the collection or not; one on Tidal's "Save for
+-- later" list stays as long as it is there. Only "not for me" takes it off before.
+-- Not the server's files: a re-index gives thousands of them a new date.
+arrivalsList :: Map AlbumKey Text -> Text -> Layer -> Map AlbumKey Album -> Vector AlbumKey
+arrivalsList later since ly am =
+  V.fromList . ordNub . map albumID . mapMaybe ((`M.lookup` am) . rowOf ly . albumID) . sortOn (Down . date) . filter new $ M.elems am
+ where
+  new a = arrives (albumID a) && "collection.out" `notElem` albumTags a && (M.member (albumID a) later || date a >= since)
+  arrives = \case
+    T _ -> True
+    D _ -> True
+    _ -> False
+  date a = M.findWithDefault (albumAdded a) (albumID a) later
+
 -- "All": every album
 allList :: Layer -> Map AlbumKey Album -> Vector AlbumKey
 allList ly am = rowsByAdded ly am (M.keys am)
@@ -201,6 +219,14 @@ serverList ly mstorage am = rowsByAdded ly am [k | (k, a) <- M.toList am, wanted
   wanted a = case mstorage of
     Just s -> ("storage." <> s) `elem` albumTags a
     Nothing -> any ("storage." `T.isPrefixOf`) (albumTags a)
+
+-- Tidal's "Save for later" list as the album store has it: album, date saved (the album
+-- itself may carry the date it became a favourite)
+readTidalLater :: IO (Map AlbumKey Text)
+readTidalLater = do
+  store <- FT.tidalStorePath
+  haveStore <- doesFileExist store
+  if haveStore then M.fromList . map (first T) <$> FT.readTidalLater store else pure mempty
 
 -- the Tidal albums that were removed from clutter by hand (the album store's "dropped")
 readTidalDropped :: IO [AlbumKey]

@@ -12,6 +12,7 @@ module FromTidal (
   tidalStorePath,
   readTidalStore,
   readTidalDropped,
+  readTidalLater,
 ) where
 
 import Relude
@@ -257,6 +258,7 @@ data TStoreEntry = TStoreEntry
   { seAlbum :: Maybe WTIItem
   , seFavorite :: Maybe TFavorite
   , seLater :: Maybe TFavorite -- on Tidal's "Save for later" list: since, until
+  , seArrived :: Maybe Text -- opened in clutter by its id or link before clutter had it: when
   , seGone :: Maybe Text -- since when the album is known to be off Tidal
   , seDropped :: Maybe Text -- removed from clutter by hand: when
   , seGenre :: Maybe Text
@@ -266,7 +268,7 @@ instance FromJSON TStoreEntry where
   parseJSON = withObject "tidal store entry" $ \o -> do
     apple <- o .:? "apple"
     appleId <- maybe (pure Nothing) (withObject "apple" (.:? "id")) apple
-    TStoreEntry <$> o .:? "album" <*> o .:? "favorite" <*> o .:? "later" <*> o .:? "gone" <*> o .:? "dropped"
+    TStoreEntry <$> o .:? "album" <*> o .:? "favorite" <*> o .:? "later" <*> o .:? "arrived" <*> o .:? "gone" <*> o .:? "dropped"
       <*> o .:? "genre" <*> pure appleId
 
 data TFavorite = TFavorite {favSince :: Text, favUntil :: Maybe Text}
@@ -288,6 +290,13 @@ readTidalDropped fn =
   eitherDecode <$> readFileLBS fn <&> \case
     Left _ -> []
     Right st -> [i | (k, e) <- M.toList (storeAlbums st), isJust (seDropped e), Just i <- [readMaybe (toString k)]]
+
+-- the albums on Tidal's "Save for later" list now, with the date they were saved
+readTidalLater :: FilePath -> IO [(Int, Text)]
+readTidalLater fn =
+  eitherDecode <$> readFileLBS fn <&> \case
+    Left _ -> []
+    Right st -> [(i, favSince l) | (k, e) <- M.toList (storeAlbums st), Just l <- [seLater e], isNothing (favUntil l), Just i <- [readMaybe (toString k)]]
 
 readTidalStore :: FilePath -> IO [Release]
 readTidalStore fn = do
@@ -313,7 +322,8 @@ readTidalStore fn = do
         , dartistids = (\WTArtist{id = i} -> "ta:" <> show i) <$> tartists
         , dmaster = Nothing
         , dreleased = treleased
-        , dadded = maybe (maybe "" favSince later) favSince fav
+        , -- saved for later and not (any more) a favourite: the date saved, so it is new in the Inbox
+          dadded = fromMaybe "" ((if isLater && not isFav then favSince <$> later else Nothing) <|> (favSince <$> fav) <|> (favSince <$> later) <|> seArrived e)
         , dcover = tcover
         , dfolder = fromEnum TTidal
         , dformat = "Streaming"
@@ -325,6 +335,7 @@ readTidalStore fn = do
         , dlocation = Nothing
         , dtags = ["provider.tidal"] <> ["provider.applemusic" | isJust (seApple e)] <> ["tidal.collection" | isFav]
             <> ["tidal.later" | isLater]
+            <> ["tidal.arrived" | isJust (seArrived e)]
             <> ["tidal.gone" | isJust (seGone e)]
             <> ["tidal.removed" | isJust (favUntil =<< fav)] <> maybe [] (\g -> ["genre." <> g]) (seGenre e)
         , drating = 0

@@ -26,7 +26,7 @@ import Affjax.Node as AN
 import Affjax.ResponseFormat as ResponseFormat
 import Data.Either (Either(..))
 import Effect (Effect)
-import Effect.Aff (Aff)
+import Effect.Aff (Aff, makeAff, nonCanceler)
 import Data.Maybe (Maybe(..), fromMaybe)
 import Affjax.RequestBody as RequestBody
 import Data.Argonaut.Encode (encodeJson)
@@ -87,8 +87,11 @@ foreign import isHidden :: Effect Boolean
 -- the server's word to this page: an album to show, the lists changed
 foreign import listenSignal :: String -> (String -> Effect Unit) -> Effect Unit -> Effect Unit
 
--- the browser's "are you sure?" dialog: true for OK
-foreign import confirmBox :: String -> Effect Boolean
+-- "are you sure?" in a box of clutter's own: true for OK
+confirmBox :: String -> Aff Boolean
+confirmBox msg = makeAff \answer -> confirmImpl msg (answer <<< Right) $> nonCanceler
+
+foreign import confirmImpl :: String -> (Boolean -> Effect Unit) -> Effect Unit
 
 foreign import saveSetting :: String -> String -> Effect Unit
 foreign import loadSetting :: String -> Effect String
