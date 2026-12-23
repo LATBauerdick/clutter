@@ -1,5 +1,5 @@
 -- Telling an open page something (2026-12-23): show this album ("Open in clutter" on the Mac,
--- ~/aiws/clutter/mac), or the lists changed (new albums from Tidal: an open Inbox reads itself
+-- mac/), or the lists changed (new albums from Tidal: an open Inbox reads itself
 -- anew). Every page keeps one request open (/api/signal, at most 25 s); the answer comes as
 -- soon as there is something.
 --
