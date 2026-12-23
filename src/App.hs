@@ -60,7 +60,8 @@ import qualified AlbumLayer as AL
 import Collection (appendLead, appendMark, appendMerge, appendNotSame, appendRate, appendRef, parseDiscogsRef, appendSkip, appendSplit, appendTag, appendVersion, collectionFile, readCurated, followMove, newAlbumId, notSame, parseStreamRef, readMoves, reviewedFiles, sameKind)
 import qualified Data.Text as TX
 import Listened (appendPlay, listenedDir, listenedName, listenedRows, playAlbum, playEvent)
-import Related (Related (..), noRelated, related)
+import Related (AlbumRef (..), Related (..), noRelated, related)
+import qualified FromTidal as FT
 import NowPlaying (Now (..), QItem (..), albumOfNow, bluosEtag, bluosNow, bluosQueue, lmsNow, lmsQueue, lmsTags)
 import Refresh (Source (..), missingSnapshots, refreshAfter, refreshGuarded, refreshLoop, sourceName, withStoreLock)
 import Tracks (AlbumTracks, DiscogsRef (..), Want (..), albumTracks, cachedFileQuality, discogsRef, fetchFileQuality, readFileQualities, writeFileQualities)
@@ -74,7 +75,7 @@ import Network.Wai.Handler.Warp
 import Relude
 import Render (renderAlbumJournal, renderAlbumText, renderAlbumView, renderAlbumsView, renderApp)
 import Servant
-import System.Directory (doesDirectoryExist, doesFileExist, findExecutable, getTemporaryDirectory, makeAbsolute)
+import System.Directory (doesDirectoryExist, doesFileExist, findExecutable, getModificationTime, getTemporaryDirectory, makeAbsolute)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.IO (hPutStrLn)
@@ -308,9 +309,46 @@ data AlbumXJ = AlbumXJ
   , xrefs :: [Text] -- the Discogs entries that describe the album ("master/…", "release/…"), not owned
   , xquality :: Maybe Text -- a file album: its files' quality, once its tracks are in the cache ("FLAC 24/96")
   , xname :: AlbumKey -- the album's name: its C id, or the key itself for an album of one version
+  , xvinfo :: [VInfo] -- what clutter holds of each other version: for its row in the Versions tab
+  , xfavs :: [AlbumKey] -- the Tidal albums among the page's own and its versions that are Tidal favourites, each by its own state
   }
   deriving (Show, Generic)
 instance ToJSON AlbumXJ
+
+-- a version of the album as its row in the Versions tab shows it (12-22)
+data VInfo = VInfo
+  { viKey :: AlbumKey
+  , viCover :: Text
+  , viTracks :: Maybe Int
+  , viSecs :: Maybe Int
+  , viQuality :: Maybe Text -- a Tidal album's ("Hi-Res lossless") or the files' ("FLAC 24/96")
+  , viAdded :: Text
+  , viFav :: Bool -- a Tidal album among the Tidal favourites
+  , viGone :: Bool -- a Tidal album that is off Tidal
+  }
+  deriving (Show, Generic)
+instance ToJSON VInfo
+
+-- the Tidal albums removed from clutter by hand (the album store's "dropped"), read again
+-- only when the store file has changed
+{-# NOINLINE droppedCache #-}
+droppedCache :: IORef (Maybe (UTCTime, Set.Set Int))
+droppedCache = unsafePerformIO (newIORef Nothing)
+
+tidalDropped :: IO (Set.Set Int)
+tidalDropped = do
+  store <- FT.tidalStorePath
+  have <- doesFileExist store
+  if not have
+    then pure Set.empty
+    else do
+      mt <- getModificationTime store
+      readIORef droppedCache >>= \case
+        Just (t, s) | t == mt -> pure s
+        _ -> do
+          s <- Set.fromList <$> FT.readTidalDropped store
+          writeIORef droppedCache (Just (mt, s))
+          pure s
 
 -- an album a file album may be a version of (docs/jellyfin-plan.md, linking by hand)
 data CandV = CandV
@@ -534,6 +572,7 @@ type API28 =
   "api"
     :> "tidaladd"
     :> Capture "tid" Int
+    :> QueryParam "op" Text
     :> Get '[JSON] ReqJ
 
 -- one reference of an album, with what Discogs says about it (Nothing: rfError says why)
@@ -874,13 +913,8 @@ clutterServer sd =
     ma <- envGetAlbum i
     ma' <- case (ma, i) of
       (Nothing, T n) -> do
-        tmp <- liftIO getTemporaryDirectory
-        let fn = tmp <> "/clutter-take-" <> show n <> ".txt"
-        liftIO $ TIO.writeFile fn (show n <> "\n")
-        ran <- liftIO . try . withStoreLock $ readProcessWithExitCode "python3" ["scripts/update-tidal-albums.py", "--take", fn, "--found-only"] ""
-        case ran :: Either SomeException (ExitCode, String, String) of
-          Right (ExitSuccess, _, _) -> envTidalReload >> envGetAlbum i
-          _ -> pure Nothing
+        ok <- takeTidal n
+        if ok then envGetAlbum i else pure Nothing
       -- a key clutter does not hold itself but the log has as a version (an Apple Music
       -- album, mostly): the album it is a version of
       (Nothing, _) -> case [n | (n, vs) <- M.toList (lyVersions ly), i `elem` vs] of
@@ -888,6 +922,18 @@ clutterServer sd =
         [] -> pure Nothing
       _ -> pure ma
     pure AlbumJ{aid = maybe i albumID ma', album = ma'}
+
+  -- a Tidal album clutter does not hold: into the album store (the script asks Tidal for
+  -- it), then the store is read again; False if Tidal does not have it or the script failed
+  takeTidal :: Int -> AppM Bool
+  takeTidal n = do
+    tmp <- liftIO getTemporaryDirectory
+    let fn = tmp <> "/clutter-take-" <> show n <> ".txt"
+    liftIO $ TIO.writeFile fn (show n <> "\n")
+    ran <- liftIO . try . withStoreLock $ readProcessWithExitCode "python3" ["scripts/update-tidal-albums.py", "--take", fn, "--found-only"] ""
+    case ran :: Either SomeException (ExitCode, String, String) of
+      Right (ExitSuccess, _, _) -> envTidalReload >> pure True
+      _ -> pure False
 
   serveAlbumrefresh :: AlbumKey -> AppM AlbumJ
   serveAlbumrefresh i = AlbumJ i <$> envRefreshAlbum i
@@ -911,6 +957,9 @@ clutterServer sd =
           Nothing -> []
     qstore <- liftIO readFileQualities
     fq <- liftIO $ M.fromList <$> mapM (\j -> (\q -> (j, q)) <$> cachedFileQuality qstore j) fileIds
+    droppedT <- liftIO tidalDropped
+    -- the albums as read: a version's own tags (the album's rows lend theirs to its versions)
+    base <- asks baseR >>= readIORef
     let qualityOf j = join (M.lookup j fq)
     -- which of them the player can play (its shares, asked for at most every two minutes)
     fnode <- liftIO $ M.fromList <$> mapM (\j -> (\f -> (j, isJust f)) <$> playerFolder j) fileIds
@@ -921,7 +970,12 @@ clutterServer sd =
           | isFileKey (albumID b) = "Files" <> maybe "" (" · " <>) (viaNonEmpty head (mapMaybe (T.stripPrefix "storage.") (albumTags b)))
           | otherwise = albumFormat b
         candV b = CandV{cvKey = albumID b, cvTitle = albumTitle b, cvArtist = albumArtist b, cvFormat = fmtOf b, cvReleased = albumReleased b, cvHas = ""}
-        others = filter (/= i) (versionsOfKey ly i)
+        -- a Tidal edition removed from clutter (the store's "dropped") stays a version in
+        -- the log, so that its plays stay with the album, but the page does not list it
+        removed k = case k of
+          T n -> Set.member n droppedT && M.notMember k am
+          _ -> False
+        others = filter (\k -> k /= i && not (removed k)) (versionsOfKey ly i)
         -- a version clutter does not hold (a stream that is no favourite): its key alone
         versionV k = maybe CandV{cvKey = k, cvTitle = "", cvArtist = "", cvFormat = "", cvReleased = "", cvHas = ""} candV (M.lookup k am)
         -- a version that is not its album's lead: the album, with all its versions, is its lead's row
@@ -932,10 +986,30 @@ clutterServer sd =
           Just loc | "Box CDs" `T.isInfixOf` TX.take 7 loc -> Just ("Box CDs", fromMaybe 0 (albumLocIdx b))
           _ -> Nothing
         otherLocs = [(k, l) | k@(D _) <- others, Just l <- [M.lookup k lcs <|> boxOf k]]
+        vinfo k b =
+          -- a record's or a file album's own length, not that of the album's Tidal album
+          let f = facts (case k of T _ -> b; _ -> b{albumTidal = Nothing})
+              ownTags = maybe [] albumTags (M.lookup k base)
+           in VInfo
+                { viKey = k
+                , viCover = albumCover b
+                , viTracks = afTracks f
+                , viSecs = afLength f
+                , viQuality = case k of
+                    J j -> qualityOf j
+                    T _ -> afQuality f
+                    _ -> Nothing
+                , viAdded = albumAdded b
+                , viFav = "tidal.collection" `elem` ownTags
+                , viGone = "tidal.gone" `elem` ownTags
+                }
+        -- the album strips show an album once: the first of its versions in each strip
+        once rs = ordNubOn (nameOf ly . rId) rs
+        onceRel r = r{relByArtist = once (relByArtist r), relSimilar = once (relSimilar r)}
     pure $ case M.lookup i am of
-      Just a -> AlbumXJ{xnode = onNode, xid = i, xfacts = facts a, xrelated = related am a, xloc = M.lookup i lcs, xlocs = otherLocs, xfiles = map (\f -> case fvKey f of J j -> f{fvQuality = qualityOf j, fvNode = onNodeOf j}; _ -> f) (filesOf ly am a), xcandidates = filter ((`notElem` excl) . cvKey) (candidatesFor ly am a), xstreams = filter isStreamKey others, xof = versionOf, xnotsame = mapMaybe (fmap candV . (`M.lookup` am)) excl, xversions = map versionV others, xlead = rowOf ly i, xleadSet = Set.member (nameOf ly i) (lyLeadSet ly), xmembers = let ms = membersOf ly i in if length ms > 1 then ms else [], xrefs = lyRefs ly i, xquality = case i of J j -> qualityOf j; _ -> Nothing, xname = nameOf ly i}
+      Just a -> AlbumXJ{xnode = onNode, xid = i, xfacts = facts a, xrelated = onceRel (related am a), xloc = M.lookup i lcs, xlocs = otherLocs, xfiles = map (\f -> case fvKey f of J j -> f{fvQuality = qualityOf j, fvNode = onNodeOf j}; _ -> f) (filesOf ly am a), xcandidates = filter ((`notElem` excl) . cvKey) (candidatesFor ly am a), xstreams = filter isStreamKey others, xof = versionOf, xnotsame = mapMaybe (fmap candV . (`M.lookup` am)) excl, xversions = map versionV others, xlead = rowOf ly i, xleadSet = Set.member (nameOf ly i) (lyLeadSet ly), xmembers = let ms = filter (not . removed) (membersOf ly i) in if length ms > 1 then ms else [], xrefs = lyRefs ly i, xquality = case i of J j -> qualityOf j; _ -> Nothing, xname = nameOf ly i, xvinfo = [vinfo k b | k <- others, Just b <- [M.lookup k am]], xfavs = [k | k@(T _) <- ordNub (i : others <> maybe [] (\n -> [T n]) (albumTidal a >>= readMaybe . toString . TX.strip)), "tidal.collection" `elem` maybe [] albumTags (M.lookup k base)]}
       -- not in the collection (an album made up from a play): no details
-      Nothing -> AlbumXJ{xnode = False, xid = i, xfacts = AlbumFacts Nothing Nothing Nothing Nothing Nothing Nothing False [] Nothing, xrelated = noRelated, xloc = Nothing, xlocs = [], xfiles = [], xcandidates = [], xstreams = [], xof = Nothing, xnotsame = [], xversions = [], xlead = i, xleadSet = False, xmembers = [], xrefs = [], xquality = Nothing, xname = i}
+      Nothing -> AlbumXJ{xnode = False, xid = i, xfacts = AlbumFacts Nothing Nothing Nothing Nothing Nothing Nothing False [] Nothing [], xrelated = noRelated, xloc = Nothing, xlocs = [], xfiles = [], xcandidates = [], xstreams = [], xof = Nothing, xnotsame = [], xversions = [], xlead = i, xleadSet = False, xmembers = [], xrefs = [], xquality = Nothing, xname = i, xvinfo = [], xfavs = []}
 
   serveAlbumtq :: AlbumKey -> Maybe Text -> Maybe Text -> AppM AlbumTJ
   serveAlbumtq i mrefresh msource = do
@@ -1152,12 +1226,31 @@ clutterServer sd =
     -- replaces its own stream: another edition of the same service joins through "Same album as…".
     let mine = filter isStreamKey (versionsOfKey ly i)
         selfKind s = isStreamKey i && sameKind s i
+        -- a Tidal album that is linked is taken into clutter at once (12-22): its row in
+        -- Versions has its cover, quality and tracks, and it can be shown and played
+        takeIn s = case s of
+          T n | M.notMember s am -> void (takeTidal n)
+          _ -> pass
     case (M.lookup i am, mref >>= parseStreamRef, mop) of
       _ | not (lyFormat ly) -> pure $ answer False notAlbumFormat
       (Nothing, _, _) -> pure $ answer False "Not in clutter"
       (Just a, Just s, Just "link")
         | s `elem` mine || s == i -> pure $ answer False ("Already linked: " <> name s)
-        | selfKind s -> pure $ answer False ("This page is a " <> name i <> " itself: another edition joins through “Same album as…”")
+        -- a stream album's page takes another edition of the same service as one more
+        -- version (12-22: the Max edition beside the High one); nothing is replaced, ×
+        -- in Versions takes one off
+        | selfKind s ->
+            -- the edition added may be a version of another album already (a record with
+            -- its files, linked long ago): then the two are one album, and the page says so
+            let ns = nameAny ly s
+                rest = filter (/= s) (M.findWithDefault [] ns (lyVersions ly))
+                along = case ns of
+                  C _ | ns /= nameAny ly i && not (null rest) -> ". It already belonged to an album with " <> show (length rest) <> " more versions, so the two are one album now"
+                  _ -> ""
+             in logged (joinLines now ly False i s a) $ do
+                  envReloadLog
+                  takeIn s
+                  pure $ answer True ("Added " <> name s <> " to “" <> albumTitle a <> "” as another edition" <> along <> " (⋯ on a row takes one off)")
         | otherwise ->
             -- one stream of a service per album, as before: the one it had leaves the album
             -- (several editions as versions come with slice 3). A stream that is a version
@@ -1169,6 +1262,7 @@ clutterServer sd =
                   _ -> ""
              in logged (\fn -> forM_ replaced (\o -> appendSplit fn now o a) >> joinLines now ly False i s a fn) $ do
                   envReloadLog
+                  takeIn s
                   pure $ answer True ("Linked " <> name s <> " to “" <> albumTitle a <> "”" <> (if null replaced then "" else ", in place of the one it had") <> along)
       (Just a, Just s, Just "unlink")
         | s `elem` mine ->
@@ -1752,11 +1846,15 @@ clutterServer sd =
 
   -- "+ Tidal" on an album page: the album into the Tidal collection, then the update from
   -- Tidal, so the album comes back as a favourite with the date it was added
-  serveTidaladd :: Int -> AppM ReqJ
-  serveTidaladd tid = do
+  -- op=remove takes the album off the Tidal favourites again (12-22: also the way to get
+  -- rid of a favourite that is gone from Tidal, which Tidal's own pages make hard to find)
+  serveTidaladd :: Int -> Maybe Text -> AppM ReqJ
+  serveTidaladd tid mop = do
     now <- liftIO getZonedTime
     let sj = ReqJ{reqTime = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now, reqInfo = "", reqResult = 1}
-    ran <- liftIO . try $ readProcessWithExitCode "python3" ["scripts/tidal-favourite.py", show tid] ""
+        off = mop == Just "remove"
+        done = if off then "Taken off the Tidal favourites" else "Added to the Tidal collection"
+    ran <- liftIO . try $ readProcessWithExitCode "python3" (["scripts/tidal-favourite.py"] <> ["--remove" | off] <> [show tid]) ""
     case ran :: Either SomeException (ExitCode, String, String) of
       Left _ -> pure sj{reqInfo = "scripts/tidal-favourite.py could not be run", reqResult = 0}
       Right (ExitFailure _, _, err) -> do
@@ -1769,8 +1867,8 @@ clutterServer sd =
         -- before this one was added), not instead of it
         refreshed <- liftIO $ refreshAfter (runSource env) Tidal
         pure $ case refreshed of
-          Right _ -> sj{reqInfo = "Added to the Tidal collection"}
-          Left e -> sj{reqInfo = "Added to the Tidal collection, but " <> e, reqResult = 0}
+          Right _ -> sj{reqInfo = done}
+          Left e -> sj{reqInfo = done <> ", but " <> e, reqResult = 0}
 
   serveNodeplay :: Int -> Maybe Text -> Maybe Text -> AppM ReqJ
   serveNodeplay tid mm mplayer = do

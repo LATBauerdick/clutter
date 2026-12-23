@@ -67,6 +67,7 @@ instance FromJSON Track
 data Credit = Credit
   { crRole :: Text -- "Producer", "Composer", "Piano" …
   , crNames :: [Text]
+  , crIds :: Maybe [Maybe Int] -- Tidal's artist id of each name, where Tidal gave the credits; else Nothing
   }
   deriving (Show, Generic)
 instance ToJSON Credit
@@ -594,7 +595,11 @@ tidalCredit :: Value -> Parser Credit
 tidalCredit = withObject "tidal credit" $ \o -> do
   role <- o .: "type"
   cs <- o .:? "contributors" .!= []
-  pure (Credit role (mapMaybe (parseMaybe nameOf) (cs :: [Value])))
+  let ps = mapMaybe (parseMaybe person) (cs :: [Value])
+  pure (Credit role (map fst ps) (Just (map snd ps)))
+ where
+  person :: Value -> Parser (Text, Maybe Int)
+  person = withObject "contributor" $ \p -> (,) <$> p .: "name" <*> p .:? "id"
 
 -- (text, source)
 tidalReview :: Value -> Maybe (Text, Maybe Text)
@@ -656,11 +661,14 @@ workSplitOn sep title = case T.breakOn sep title of
 -- per-track credits as album credits: roles in first-seen order, names likewise, no repeats
 mergeCredits :: [Credit] -> [Credit]
 mergeCredits cs =
-  [ Credit r names
+  [ Credit r names (if null known then Nothing else Just (map (`M.lookup` known) names))
   | r <- ordNub (filter (not . T.null) (crRole <$> cs))
   , let names = ordNub (filter (not . T.null) (concat [crNames c | c <- cs, crRole c == r]))
   , not (null names)
   ]
+ where
+  -- a name's Tidal artist id, wherever one of the credits has it
+  known = M.fromList [(n, i) | c <- cs, Just is <- [crIds c], (n, Just i) <- zip (crNames c) is]
 
 -- Wikipedia -------------------------------------------------------------------------------
 
@@ -1020,7 +1028,7 @@ dCredits v = case parseMaybe (withObject "discogs credit" $ \o -> (,) <$> o .: "
   Just (name, roles)
     | n <- T.strip (displayName (T.strip name))
     , not (T.null n) ->
-        [Credit r [n] | r <- splitRoles roles]
+        [Credit r [n] Nothing | r <- splitRoles roles]
   _ -> []
 
 -- split on commas outside brackets; the bracketed detail stays with its role

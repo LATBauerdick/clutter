@@ -14,6 +14,7 @@ module Types (
   Album (..),
   ArtistRef (..),
   AlbumFacts (..),
+  TidalArtist (..),
   AlbumKey (..),
   keyText,
   parseKey,
@@ -317,9 +318,18 @@ data AlbumFacts = AlbumFacts
   , afExplicit :: Bool
   , afStyles :: [Text] -- Discogs styles
   , afGone :: Maybe Text -- since when the album is known to be off Tidal
+  , afArtists :: [TidalArtist] -- the artists of its Tidal album, for the links to their Tidal pages
   }
   deriving (Show, Generic)
 instance ToJSON AlbumFacts
+
+-- a name with its Tidal artist id
+data TidalArtist = TidalArtist
+  { taName :: Text
+  , taId :: Int
+  }
+  deriving (Show, Eq, Generic)
+instance ToJSON TidalArtist
 
 instance Eq Album where
   (==) a b = albumID a == albumID b

@@ -99,6 +99,7 @@ initialState = do -- should eventually be saved in preferences
         , tracksLoading: false
         , version: "", verX: Nothing, verA: Nothing
         , aboutOpen: false
+        , tab: "tracks"
         , aboutLong: false
         , loading: false
         , albumID: "0"

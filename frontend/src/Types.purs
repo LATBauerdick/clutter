@@ -5,6 +5,8 @@ module Types  ( Album
               , VersionRef
               , ArtistRef
               , AlbumFacts
+              , TidalArtist
+              , VInfo
               , AlbumRef
               , Related
               , AlbumXJ
@@ -141,7 +143,12 @@ type AlbumFacts = { afLength :: Maybe Int -- seconds
                   , afExplicit :: Boolean
                   , afStyles :: Array String
                   , afGone :: Maybe String -- since when the album is known to be off Tidal
+                  , afArtists :: Maybe (Array TidalArtist) -- the artists of its Tidal album; an older backend has none
                   }
+-- a version of the album, for its row in the Versions tab
+type VInfo = { viKey :: String, viCover :: String, viTracks :: Maybe Int, viSecs :: Maybe Int, viQuality :: Maybe String, viAdded :: String, viFav :: Maybe Boolean, viGone :: Maybe Boolean }
+-- a name with its Tidal artist id
+type TidalArtist = { taName :: String, taId :: Int }
 type AlbumRef =   { rId :: String
                   , rTitle :: String
                   , rArtist :: String
@@ -173,6 +180,8 @@ type AlbumXJ =    { xid :: String
                   , xrefs :: Maybe (Array String) -- Discogs entries that describe the album, not owned: "master/…", "release/…"
                   , xquality :: Maybe String -- a file album: its files' quality, once its tracks are in the cache ("FLAC 24/96")
                   , xname :: Maybe String -- the album's name: its C id, or the key itself for an album of one version
+                  , xfavs :: Maybe (Array String) -- the Tidal albums of the page (its own, its versions) that are Tidal favourites, each by its own state
+                  , xvinfo :: Maybe (Array VInfo) -- what clutter holds of each other version (the Versions tab); an older backend has none
                   }
 -- /api/albumrefq: one Discogs reference with what Discogs says (Nothing: rfError says why)
 type RefJ =       { rfRef :: String
@@ -247,6 +256,7 @@ type Track =      { tkDisc :: Int
                   }
 type Credit =     { crRole :: String
                   , crNames :: Array String
+                  , crIds :: Maybe (Array (Maybe Int)) -- Tidal's artist id of each name, where Tidal gave the credits
                   }
 type AlbumTracks = { atSource :: String -- tidal | discogs
                    , atFetched :: String
@@ -310,6 +320,7 @@ type State =      { apiUrl :: String
                   , verA :: Maybe Album -- a file-album version itself (/api/albumq/J…)
                   , aboutLong :: Boolean -- the review is longer than the lines shown, so "more" is offered
                   , aboutOpen :: Boolean -- the review is shown in full; folded again with each album
+                  , tab :: String -- the album page's tab: tracks | credits | versions | plays; back to tracks with each album
                   , listName :: AlbumList
                   , albumList :: Array Album
                   , review :: Maybe ReviewJ -- the review of the unsure matches is on show
@@ -392,6 +403,8 @@ data Action = ToggleSortOrder
             | UnlinkFile String String -- album id, file album id (J…): these files are not this album
             | KeepAlbum String String -- album id; yes | no | unset: the keep mark (docs/jellyfin-plan.md)
             | TidalAdd String String -- album id, Tidal id: add the album to the Tidal collection (favourites)
+            | TidalUnfav String String -- album id, Tidal id: take the album off the Tidal favourites
+            | RemoveEdition String String -- album id, Tidal edition (T…): out of clutter; it stays the album's in the log, with its plays
             | ToggleSelect -- a list: select mode on or off
             | ToggleCardSize -- a list: small or large covers
             | SelectAlbum String -- in select mode: this album in or out of the selection
@@ -420,6 +433,7 @@ data Action = ToggleSortOrder
             | LoadCurated -- fetch the curated tags and their counts again
             | SetFindQ String
             | FindAlbums String -- album: search any album for "Same album as…"
+            | ShowTab String -- the album page's tab: tracks | credits | versions | plays
             | ShowVersion String -- the album page shows this version: "" the album, "tidal", "J…" (see version)
             | RefreshTracks -- fetch the tracks, credits and review of the album again
             | TogglePop String -- open or close a menu: focus | sort | more

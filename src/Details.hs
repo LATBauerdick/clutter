@@ -27,7 +27,7 @@ import System.FilePath ((</>))
 import System.IO (hPutStrLn)
 import Jellyfin (jellyfinSecs, readJellyfinStore)
 import Tracks (cacheDir)
-import Types (Album (..), AlbumFacts (..), AlbumKey (..))
+import Types (Album (..), AlbumFacts (..), AlbumKey (..), TidalArtist (..))
 import Wikidata (displayName)
 
 -- Discogs release facts
@@ -46,6 +46,7 @@ data TFacts = TFacts
   , tfKind :: Maybe Text
   , tfExplicit :: Bool
   , tfGone :: Maybe Text
+  , tfArtists :: [TidalArtist] -- the album's artists with their Tidal ids
   }
 
 data DetailStore = DetailStore
@@ -134,6 +135,7 @@ parseTidal = withObject "tidal entry" $ \e -> do
         tags <- maybe [] (\(TMeta ts) -> ts) <$> o .:? "mediaMetadata"
         aq <- o .:? "audioQuality"
         typ <- o .:? "type"
+        arts <- o .:? "artists" .!= []
         TFacts
           <$> o .:? "duration"
           <*> o .:? "numberOfTracks"
@@ -143,8 +145,12 @@ parseTidal = withObject "tidal entry" $ \e -> do
           <*> pure (typ >>= kindText)
           <*> o .:? "explicit" .!= False
           <*> pure gone
+          <*> pure (mapMaybe (parseMaybe artist) (arts :: [Value]))
     )
     a
+
+artist :: Value -> Parser TidalArtist
+artist = withObject "tidal artist" $ \o -> TidalArtist <$> o .: "name" <*> o .: "id"
 
 qualityText :: [Text] -> Maybe Text
 qualityText tags = case (base, atmos) of
@@ -287,6 +293,7 @@ factsFor ds a =
     , afExplicit = maybe False tfExplicit tf
     , afStyles = maybe [] dfStyles df
     , afGone = tf >>= tfGone
+    , afArtists = maybe [] tfArtists tf
     }
  where
   tidalId = case albumID a of

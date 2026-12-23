@@ -75,7 +75,11 @@ bestVersion a x =
       better acc c = case acc of
         Just b | score b >= score c -> Just b
         _ -> Just c
-  in maybe "" _.key (foldl better Nothing (own <> twin <> files))
+      -- other Tidal editions of the album that clutter holds (the Max one beside the High one)
+      editions = mapMaybe (\i -> if take 1 i.viKey == "T" && i.viKey /= a.albumID && i.viKey /= "T" <> fromMaybe "" a.albumTidal
+                                    then Just { key: i.viKey, rank: rankOf i.viQuality, tidal: true, own: false } else Nothing)
+                          (fromMaybe [] x.xvinfo)
+  in maybe "" _.key (foldl better Nothing (own <> twin <> files <> editions))
   where
   maybe d f m = case m of
     Just v -> f v
