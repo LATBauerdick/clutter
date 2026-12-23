@@ -71,6 +71,25 @@ streamLinkId q =
        maybe q (\p -> "A" <> unId p) (A.last (A.filter isAppleId pieces))
      else q
 
+-- the id of a Tidal track link (…/track/<id>, no album in it); "" for anything else
+trackLinkId :: String -> String
+trackLinkId q =
+  let parts = S.split (Pattern "track/") q
+      digitsOf = CU.takeWhile (\c -> c >= '0' && c <= '9')
+  in if contains (Pattern "tidal") (toLower q) && not (looksLikeId (streamLinkId q)) && A.length parts > 1
+       then maybe "" digitsOf (A.last parts) else ""
+
+-- as streamLinkId; for a Tidal track link the server is asked which album it is on
+resolveLink :: forall o m. MonadAff m => String -> H.HalogenM State Action () o m String
+resolveLink q = case trackLinkId q of
+  "" -> pure (streamLinkId q)
+  t -> do
+    api <- H.gets _.apiUrl
+    r <- H.liftAff $ getUrl (api <> "trackalbum/" <> t)
+    pure case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String, reqResult :: Int } of
+      Right { reqInfo: k, reqResult: 1 } -> k
+      _ -> q
+
 looksLikeId :: String -> Boolean
 looksLikeId q = case S.take 1 q of
   "D" -> digits
@@ -309,7 +328,7 @@ handleAction = case _ of
   -- looks like a C id, "Cabaret", stays a search); on a list anything else just filters it
   SearchSubmit ev -> do
     H.liftEffect $ Event.preventDefault ev
-    q <- streamLinkId <<< trim <$> H.gets _.search
+    q <- resolveLink <<< trim =<< H.gets _.search
     onList <- H.gets \st -> case st.listName of
       AlbumList Nothing -> false
       _ -> true
@@ -454,11 +473,11 @@ handleAction = case _ of
     -- ?open=<id or link> in the address (the share-sheet shortcut) wins over the saved view;
     -- what is not an album link stays in the loupe's box with a word why
     opened <- trim <$> H.liftEffect takeOpenParam
-    let openId = streamLinkId opened
+    openId <- resolveLink opened
     saved <- if opened == "" then H.liftEffect loadView
              else if looksLikeId openId then pure ("album\t" <> openId)
              else do
-               H.modify_ _ { searchOpen = true, search = opened, notice = Just "Not an album link: it takes a Tidal, Apple Music or Qobuz album link, or an album id" }
+               H.modify_ _ { searchOpen = true, search = opened, notice = Just "Not an album link: it takes a Tidal, Apple Music or Qobuz album link, a Tidal track link, or an album id" }
                H.liftEffect loadView
     case S.split (Pattern "\t") saved of
       [ "album", aid ] | aid /= "" -> showAlbum aid

@@ -269,6 +269,12 @@ type API13 =
             :> Capture "aid" AlbumKey
             :> Get '[JSON] ReqJ
          )
+    -- the album a Tidal track is on: reqInfo = its key (T<id>), or why not (reqResult 0)
+    :<|> ( "api"
+            :> "trackalbum"
+            :> Capture "track" Int
+            :> Get '[JSON] ReqJ
+         )
 
 data SignalJ = SignalJ
   { sgNum :: Int
@@ -784,7 +790,7 @@ clutterServer sd =
     :<|> serveListenedq
     :<|> serveNodeplay
     :<|> serveNodectl
-    :<|> (serveNodeinfo :<|> servePlayers :<|> serveDac :<|> serveNowplaying :<|> serveNowart :<|> serveSignal :<|> serveShow)
+    :<|> (serveNodeinfo :<|> servePlayers :<|> serveDac :<|> serveNowplaying :<|> serveNowart :<|> serveSignal :<|> serveShow :<|> serveTrackalbum)
     :<|> serveAlbumxq
     :<|> serveAlbumtq
     :<|> serveAlbumdrop
@@ -2017,6 +2023,20 @@ clutterServer sd =
         { reqTime = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
         , reqInfo = if ok then "Shown on the open page" else "No clutter page is open on this machine"
         , reqResult = if ok then 1 else 0
+        }
+
+  serveTrackalbum :: Int -> AppM ReqJ
+  serveTrackalbum n = liftIO $ do
+    now <- getZonedTime
+    ran <- try $ readProcessWithExitCode "python3" ["scripts/update-tidal-albums.py", "--track-album", show n] ""
+    let found = case ran :: Either SomeException (ExitCode, String, String) of
+          Right (ExitSuccess, out, _) -> readMaybe out :: Maybe Int
+          _ -> Nothing
+    pure
+      ReqJ
+        { reqTime = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
+        , reqInfo = maybe ("Tidal gave no album for track " <> show n) (("T" <>) . show) found
+        , reqResult = if isJust found then 1 else 0
         }
 
   serveNodeinfo :: AppM ReqJ

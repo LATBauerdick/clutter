@@ -1,5 +1,5 @@
 // Show an album from the TIDAL app in clutter (macOS): in TIDAL, Share > Copy link on the
-// album, then click this app. It sends the album to the clutter page that is open on this
+// album or on one of its tracks, then click this app. It sends the album to the clutter page that is open on this
 // Mac (/api/show, src/Signal.hs) and brings the browser that shows it to the front; if no page
 // is open, the link goes to the default browser (LATB: Finicky, which has a rule for clutter).
 // The only setting is clutter's address. It needs no permission to control other apps.
@@ -23,6 +23,20 @@ function browserOfClutter(app) {
             if (m) return m[1];
         }
     } catch (e) {}
+    return "";
+}
+
+// the album a Tidal track is on, as clutter's server finds it ("T<id>"); "" if there is none,
+// and then the reason has been said
+function albumOfTrack(app, track) {
+    const say = (text) => app.displayDialog(text, { withTitle: "Open in clutter", buttons: ["OK"], defaultButton: "OK" });
+    try {
+        const r = JSON.parse(app.doShellScript(`/usr/bin/curl -sS -f --connect-timeout 4 --max-time 15 '${CLUTTER}/api/trackalbum/${track}'`));
+        if (r.reqResult === 1 && /^T\d+$/.test(r.reqInfo)) return r.reqInfo;
+        say(r.reqInfo + ".\n\nIn TIDAL, open the album, then Share › Copy link, and click again.");
+    } catch (e) {
+        say("clutter does not answer at " + CLUTTER + ". Is Tailscale on?\n\n" + e.message);
+    }
     return "";
 }
 
@@ -53,9 +67,12 @@ function run() {
     try { clip = String(app.theClipboard()); } catch (e) {}
     const m = /tidal\.com\/\S*?album\/(\d+)/i.exec(clip);
     if (m) { show(app, "T" + m[1]); return; }
-    const isTrack = /tidal\.com\/\S*track\//i.test(clip);
-    app.displayDialog(isTrack
-        ? "The clipboard has a link to a track, not to an album.\n\nIn TIDAL, open the album, then Share › Copy link, and click again."
-        : "There is no TIDAL album link on the clipboard.\n\nIn TIDAL: Share › Copy link on the album, then click again.",
+    const t = /tidal\.com\/\S*?track\/(\d+)/i.exec(clip);
+    if (t) {
+        const key = albumOfTrack(app, t[1]);
+        if (key) show(app, key);
+        return;
+    }
+    app.displayDialog("There is no TIDAL link on the clipboard.\n\nIn TIDAL: Share › Copy link on the album or a track, then click again.",
         { withTitle: "Open in clutter", buttons: ["OK"], defaultButton: "OK" });
 }

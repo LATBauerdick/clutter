@@ -272,6 +272,17 @@ def fetch_album(tid):
         return None
 
 
+def track_album(tid):
+    """the id of the album a Tidal track is on; None: no such track, or no answer"""
+    req = urllib.request.Request(f"https://api.tidal.com/v1/tracks/{tid}?countryCode=US",
+                                 headers={"x-tidal-token": WEB_TOKEN, "User-Agent": "clutter"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return int(json.load(r)["album"]["id"])
+    except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError):
+        return None
+
+
 def fetch_apple(aid):
     try:
         with urllib.request.urlopen(f"https://itunes.apple.com/lookup?id={aid}&entity=album", timeout=30) as r:
@@ -416,7 +427,15 @@ def main():
     ap.add_argument("--later-changed", action="store_true",
                     help="only say whether Tidal's Save for later list is another than the store has: "
                          "changed or same, the last word on stderr (the server asks every two minutes)")
+    ap.add_argument("--track-album", type=int, metavar="TRACK",
+                    help="only print the id of the album this Tidal track is on")
     a = ap.parse_args()
+    if a.track_album:
+        said = track_album(a.track_album)
+        if said is None:
+            sys.exit(1)
+        print(said)
+        return
     if a.later_changed:
         said = later_changed()
         if said is None:
