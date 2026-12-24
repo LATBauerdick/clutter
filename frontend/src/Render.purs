@@ -647,6 +647,9 @@ render state =
       Just t | Just at <- t.tjTracks, not (null at.atTracks) ->
         map sum (traverse _.tkSecs at.atTracks)
       _ -> Nothing
+    ownCount = case tracks <#> _.atTracks of
+      Just ts | not (null ts) -> Just (length ts)
+      _ -> Nothing
     -- the version's facts (Length, Format, Quality, Label, Added) follow the Versions
     -- choice; rating, plays, Tidal status and tags are the album's
     verFacts = _.xfacts <$> verDetail
@@ -654,9 +657,14 @@ render state =
     factsView =
       HH.div [ cls "av-facts" ] $ concat
         [ case state.version of
-            "" -> case (facts >>= _.afLength) <|> tracksSecs of
-                    Just s -> lengthRow s (facts >>= _.afTracks)
-                    Nothing -> []
+            -- the album's own version: its own tracks too, once they are here
+            "" -> case ownCount of
+                    Just n -> case tracksSecs <|> (if (facts >>= _.afTracks) == Just n then facts >>= _.afLength else Nothing) of
+                      Just s -> lengthRow s (Just n)
+                      Nothing -> row "Length" [ HH.text (show n <> " tracks") ]
+                    Nothing -> case facts >>= _.afLength of
+                      Just s -> lengthRow s (facts >>= _.afTracks)
+                      Nothing -> []
             "tidal" -> maybe [] (\s -> lengthRow s (length <$> (tracks <#> _.atTracks))) tracksSecs
             -- another version on show: its own tracks say how long it is
             _ -> case tracksSecs <|> (verFacts >>= _.afLength) of

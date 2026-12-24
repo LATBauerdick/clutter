@@ -52,7 +52,7 @@ data TFacts = TFacts
 data DetailStore = DetailStore
   { dsDiscogs :: Map Int DFacts -- by Discogs release id
   , dsTidal :: Map Int TFacts -- by Tidal album id
-  , dsCached :: Map Int Int -- by Discogs release id: seconds, summed from its cached tracks
+  , dsCached :: Map Int (Maybe Int, Maybe Int) -- by Discogs release id: seconds, summed from its cached tracks
   , dsLengths :: Map Int (Maybe Int, Maybe Int) -- by Discogs release id: seconds, tracks (album-lengths.json)
   , dsJellyfin :: Map Text Int -- by Jellyfin album id: seconds (jellyfin-albums.json)
   }
@@ -240,17 +240,17 @@ readLengths = do
   entry :: Value -> Parser (Maybe Int, Maybe Int)
   entry = withObject "length" $ \o -> (,) <$> (mfilter (> 0) <$> o .:? "secs") <*> o .:? "tracks"
 
--- The length of a Discogs release that has no Tidal album to take it from: the sum of its
--- track durations, where the page's details cache (Tracks, album-details/D<id>.json) has the
--- release and Discogs gave a duration for every track. Only releases opened once are there.
-readCached :: IO (Map Int Int)
+-- The length and track count of a Discogs release from the page's details cache (Tracks,
+-- album-details/D<id>.json); the length is the sum of its track durations, if Discogs gave one
+-- for every track. Only releases opened once are there.
+readCached :: IO (Map Int (Maybe Int, Maybe Int))
 readCached = do
   dir <- cacheDir
   ok <- doesDirectoryExist dir
   fns <- if ok then listDirectory dir else pure []
   M.fromList . catMaybes <$> mapM (entry dir) fns
  where
-  entry :: FilePath -> FilePath -> IO (Maybe (Int, Int))
+  entry :: FilePath -> FilePath -> IO (Maybe (Int, (Maybe Int, Maybe Int)))
   entry dir fn = case T.stripSuffix ".json" (toText fn) >>= T.stripPrefix "D" >>= readMaybe . toString of
     Nothing -> pure Nothing -- other keys, and the "-tidal" versions
     Just n -> do
@@ -258,13 +258,12 @@ readCached = do
       pure $ case r of
         Right b | Just s <- rightToMaybe (eitherDecode b) >>= parseMaybe total -> Just (n, s)
         _ -> Nothing
-  total :: Value -> Parser Int
+  total :: Value -> Parser (Maybe Int, Maybe Int)
   total = withObject "album details" $ \o -> do
     ts <- o .:? "atTracks" .!= []
     secs <- mapM (withObject "track" (.:? "tkSecs")) (ts :: [Value])
-    case sequence (secs :: [Maybe Int]) of
-      Just ss | sum ss > 0 -> pure (sum ss)
-      _ -> fail "no durations"
+    when (null ts) (fail "no tracks")
+    pure (mfilter (> 0) (sum <$> sequence (secs :: [Maybe Int])), Just (length ts))
 
 -- length.* tags, so that the focus can pick albums by playing time: length.<30min, <40min,
 -- <50min, <60min, <70min (an album of 25 minutes has all five), length.>70min, or
@@ -284,8 +283,8 @@ lengthTags = \case
 factsFor :: DetailStore -> Album -> AlbumFacts
 factsFor ds a =
   AlbumFacts
-    { afLength = (tf >>= tfLength) <|> (looked >>= fst) <|> cached <|> files
-    , afTracks = (tf >>= tfTracks) <|> (looked >>= snd)
+    { afLength = ownSecs <|> (if sameTracks then tf >>= tfLength else Nothing) <|> files
+    , afTracks = ownTracks <|> (if isJust ownSecs then Nothing else tf >>= tfTracks)
     , afQuality = tf >>= tfQuality
     , afLabel = (df >>= dfLabel) <|> (tf >>= tfCopyright)
     , afReleased = tf >>= tfReleased
@@ -303,12 +302,17 @@ factsFor ds a =
   df = case albumID a of
     D n -> M.lookup n (dsDiscogs ds)
     _ -> Nothing
-  cached = case albumID a of
-    D n -> M.lookup n (dsCached ds)
-    _ -> Nothing
-  looked = case albumID a of
-    D n -> M.lookup n (dsLengths ds)
-    _ -> Nothing
+  -- a record's or a file album's own playing time and track count come first: its Tidal album
+  -- may be another edition (Gainsbourg's "Live": 20 tracks on vinyl, 29 on Tidal)
+  (ownSecs, ownTracks) = case albumID a of
+    D n ->
+      let looked = M.lookup n (dsLengths ds)
+          cached = M.lookup n (dsCached ds)
+       in ((looked >>= fst) <|> (cached >>= fst), (looked >>= snd) <|> (cached >>= snd))
+    J i -> (M.lookup i (dsJellyfin ds), Nothing)
+    _ -> (Nothing, Nothing)
+  -- Tidal's playing time stands in for a missing one, but not where the track counts differ
+  sameTracks = isNothing ownTracks || ownTracks == (tf >>= tfTracks)
   -- the files' playing time: the album's own, or that of the file album a release names
   files = case albumID a of
     J i -> M.lookup i (dsJellyfin ds)
