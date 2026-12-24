@@ -63,7 +63,7 @@ import NowPlaying (Now (..), QItem (..), albumOfNow, bluosEtag, bluosNow, bluosQ
 import Refresh (Source (..), missingSnapshots, refreshAfter, refreshGuarded, refreshLoop, laterLoop, sourceName, withStoreLock)
 import Signal (Said (..), listen, listsChanged, showOn)
 import Provider (readTidalDropped)
-import Tracks (AlbumTracks, DiscogsRef (..), Want (..), albumTracks, cachedFileQuality, discogsRef, fetchFileQuality, readFileQualities, writeFileQualities)
+import Tracks (AlbumTracks, DiscogsRef (..), Want (..), albumTracks, cachedFileQuality, cachedLength, discogsRef, fetchFileQuality, readFileQualities, writeFileQualities)
 import Control.Concurrent (forkIO, threadDelay)
 import System.Timeout (timeout)
 import Control.Exception (finally)
@@ -332,6 +332,7 @@ data AlbumXJ = AlbumXJ
   , xmembers :: [AlbumKey] -- the versions the page may take off or let lead (membersOf): none for an album of one version
   , xrefs :: [Text] -- the Discogs entries that describe the album ("master/…", "release/…"), not owned
   , xquality :: Maybe Text -- a file album: its files' quality, once its tracks are in the cache ("FLAC 24/96")
+  , xyear :: Maybe Int -- the album's original year: of the Discogs master of its records (the earliest), if known
   , xname :: AlbumKey -- the album's name: its C id, or the key itself for an album of one version
   , xvinfo :: [VInfo] -- what clutter holds of each other version: for its row in the Versions tab
   , xfavs :: [AlbumKey] -- the Tidal albums among the page's own and its versions that are Tidal favourites, each by its own state
@@ -951,7 +952,13 @@ clutterServer sd =
   serveAlbumxq i mplayer = do
     am <- asks albumsR >>= readIORef
     ly <- asks layerR >>= readIORef
-    facts <- asks albumFactsR >>= readIORef
+    facts0 <- asks albumFactsR >>= readIORef
+    -- the lengths of its records and file albums from the tracks cache, as it is now (the
+    -- facts were read at start)
+    counted <- liftIO $ M.fromList . catMaybes <$> mapM (\k -> fmap (k,) <$> cachedLength k) [k | k <- ordNub (i : versionsOfKey ly i), case k of D _ -> True; J _ -> True; _ -> False]
+    let facts b = case M.lookup (albumID b) counted of
+          Just (s, n) -> let f = facts0 b in f{afLength = s <|> (if afTracks f == Just n || isNothing (afTracks f) then afLength f else Nothing), afTracks = Just n}
+          Nothing -> facts0 b
     lcs <- asks locsR >>= readIORef
     -- which files the chosen player can play: the Node those in a share it has indexed, a
     -- Lyrion player every file album whose folder clutter knows
@@ -1014,10 +1021,11 @@ clutterServer sd =
         -- the album strips show an album once: the first of its versions in each strip
         once rs = ordNubOn (nameOf ly . rId) rs
         onceRel r = r{relByArtist = once (relByArtist r), relSimilar = once (relSimilar r)}
+        originals = [y | k@(D _) <- ordNub (i : versionsOfKey ly i), Just y <- [afOriginal . facts0 =<< M.lookup k am]]
     pure $ case M.lookup i am of
-      Just a -> AlbumXJ{xnode = onNode, xid = i, xfacts = facts a, xrelated = onceRel (related am a), xloc = M.lookup i lcs, xlocs = otherLocs, xfiles = map (\f -> case fvKey f of J j -> f{fvQuality = qualityOf j, fvNode = onNodeOf j}; _ -> f) (filesOf ly am a), xcandidates = filter ((`notElem` excl) . cvKey) (candidatesFor ly am a), xstreams = filter isStreamKey others, xof = versionOf, xnotsame = mapMaybe (fmap candV . (`M.lookup` am)) excl, xversions = map versionV others, xlead = rowOf ly i, xleadSet = Set.member (nameOf ly i) (lyLeadSet ly), xmembers = let ms = membersOf ly i in if length ms > 1 then ms else [], xrefs = lyRefs ly i, xquality = case i of J j -> qualityOf j; _ -> Nothing, xname = nameOf ly i, xvinfo = [vinfo k b | k <- others, Just b <- [M.lookup k am]], xfavs = tidalsWith "tidal.collection" a, xgone = tidalsWith "tidal.gone" a}
+      Just a -> AlbumXJ{xyear = viaNonEmpty head (sort originals), xnode = onNode, xid = i, xfacts = facts a, xrelated = onceRel (related am a), xloc = M.lookup i lcs, xlocs = otherLocs, xfiles = map (\f -> case fvKey f of J j -> f{fvQuality = qualityOf j, fvNode = onNodeOf j}; _ -> f) (filesOf ly am a), xcandidates = filter ((`notElem` excl) . cvKey) (candidatesFor ly am a), xstreams = filter isStreamKey others, xof = versionOf, xnotsame = mapMaybe (fmap candV . (`M.lookup` am)) excl, xversions = map versionV others, xlead = rowOf ly i, xleadSet = Set.member (nameOf ly i) (lyLeadSet ly), xmembers = let ms = membersOf ly i in if length ms > 1 then ms else [], xrefs = lyRefs ly i, xquality = case i of J j -> qualityOf j; _ -> Nothing, xname = nameOf ly i, xvinfo = [vinfo k b | k <- others, Just b <- [M.lookup k am]], xfavs = tidalsWith "tidal.collection" a, xgone = tidalsWith "tidal.gone" a}
       -- not in the collection (an album made up from a play): no details
-      Nothing -> AlbumXJ{xnode = False, xid = i, xfacts = AlbumFacts Nothing Nothing Nothing Nothing Nothing Nothing False [] Nothing [], xrelated = noRelated, xloc = Nothing, xlocs = [], xfiles = [], xcandidates = [], xstreams = [], xof = Nothing, xnotsame = [], xversions = [], xlead = i, xleadSet = False, xmembers = [], xrefs = [], xquality = Nothing, xname = i, xvinfo = [], xfavs = [], xgone = []}
+      Nothing -> AlbumXJ{xyear = Nothing, xnode = False, xid = i, xfacts = AlbumFacts Nothing Nothing Nothing Nothing Nothing Nothing False [] Nothing Nothing [], xrelated = noRelated, xloc = Nothing, xlocs = [], xfiles = [], xcandidates = [], xstreams = [], xof = Nothing, xnotsame = [], xversions = [], xlead = i, xleadSet = False, xmembers = [], xrefs = [], xquality = Nothing, xname = i, xvinfo = [], xfavs = [], xgone = []}
 
   serveAlbumtq :: AlbumKey -> Maybe Text -> Maybe Text -> AppM AlbumTJ
   serveAlbumtq i mrefresh msource = do

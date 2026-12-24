@@ -179,6 +179,7 @@ type AlbumXJ =    { xid :: String
                   , xmembers :: Maybe (Array String) -- the versions the page may take off or let lead; none for an album of one version
                   , xrefs :: Maybe (Array String) -- Discogs entries that describe the album, not owned: "master/…", "release/…"
                   , xquality :: Maybe String -- a file album: its files' quality, once its tracks are in the cache ("FLAC 24/96")
+                  , xyear :: Maybe Int -- the album's original year (Discogs master of its records); none if not known
                   , xname :: Maybe String -- the album's name: its C id, or the key itself for an album of one version
                   , xfavs :: Maybe (Array String) -- the Tidal albums of the page (its own, its versions) that are Tidal favourites, each by its own state
                   , xgone :: Maybe (Array String) -- those that are gone from Tidal, each by its own state; an older backend has none

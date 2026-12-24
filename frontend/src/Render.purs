@@ -23,7 +23,8 @@ import Halogen.HTML.Properties as HP
 import Halogen.HTML.Events as HE
 import Web.UIEvent.KeyboardEvent as KE
 
-import Data.DateTime (DateTime)
+import Data.DateTime (DateTime, date, year)
+import Data.Enum (fromEnum)
 import Data.Formatter.DateTime (formatDateTime)
 import Data.String (take, drop, length, contains, stripPrefix, joinWith, toLower, split, trim) as S
 import Data.String.Common (replaceAll)
@@ -329,7 +330,7 @@ render state =
         [ HH.a [ HP.href a.albumURL, cls "av-cover" ]
             [ HH.img [ HP.src (largeCover heroCover), HP.alt "cover image" ] ]
         , HH.div [ cls "av-head" ]
-          [ HH.p [ cls "av-date" ] [ HH.text (S.joinWith " · " (filter (_ /= "") [ albumDate, fromMaybe "" ownKind ])) ]
+          [ HH.p [ cls "av-date" ] [ HH.text (S.joinWith " · " (filter (_ /= "") [ headDate, shownEP ])) ]
           , HH.h1 [ cls "av-title" ] [ HH.text a.albumTitle ]
           , HH.p [ cls "av-artist" ] (case filter (\r -> r.arName /= "") (fromMaybe [] a.albumArtists) of
                                         [] -> [ HH.text artistNames ]
@@ -404,25 +405,38 @@ render state =
     -- the Discogs styles, without those that are a genre chip already
     styles = filter (\st -> not (elem (S.toLower st) genres)) (nub (maybe [] _.afStyles facts))
     artistNames = artistOf a
-    -- "2025-09-26" -> "26 September 2025"; a bare year stays
-    longDate "0" = "" -- Discogs: no year
-    longDate d = case S.length d == 10, fromString (S.take 2 (S.drop 5 d)), fromString (S.drop 8 d) of
-      true, Just m, Just day | Just mn <- index months (m - 1) -> show day <> " " <> mn <> " " <> S.take 4 d
-      _, _, _ -> d
-    -- the album's date is its earliest version's: a 2014 reissue of a 1973 album reads
-    -- "1973 · this edition 2014" (the versions' years are in the Versions tab)
-    -- Tidal's full date and kind only on a Tidal album's page: a record's or file album's
-    -- Tidal album may be another edition (LATB 12-24)
-    ownDate = if isTidalAlbum then fromMaybe a.albumReleased (facts >>= _.afReleased) else a.albumReleased
-    ownKind = if isTidalAlbum then facts >>= _.afKind else Nothing
+    -- The header's date (concepts.md, 9): the album's original year -- its Discogs master's,
+    -- else the earliest of its versions' -- then the version on show with its own where that
+    -- is another year: "1986 · Tidal 2015".
+    shownKind = S.take 1 (if state.version == "" then a.albumID else if state.version == "tidal" then "T" else state.version)
+    shownFacts = if state.version == "" || state.version == "tidal" then facts else verFacts
+    shownDate = case shownKind of
+      "T" -> fromMaybe (if state.version == "" then a.albumReleased else "") (shownFacts >>= _.afReleased)
+      _ | state.version == "" -> a.albumReleased
+      _ -> maybe "" _.cvReleased (find (\v -> v.cvKey == state.version) (fromMaybe [] (detail >>= _.xversions)))
+    shownLabel = case shownKind of
+      "T" -> "Tidal"
+      "J" -> "Files"
+      "D" -> firstFormat (if state.version == "" then a.albumFormat else maybe "" _.albumFormat state.verA)
+      _ -> "this version"
     yearNum d = case fromString (S.take 4 d) of
       Just y | y > 0 -> Just y
       _ -> Nothing
-    firstYear = minimum (mapMaybe yearNum ([ ownDate ] <> map _.cvReleased (fromMaybe [] (detail >>= _.xversions))))
-    albumDate = case firstYear, yearNum ownDate of
-      Just f, Just o | f < o -> show f <> " · this edition " <> longDate ownDate
-      Just f, Nothing -> show f -- no year of its own: its versions' earliest
-      _, _ -> longDate ownDate
+    originalYear = (detail >>= _.xyear)
+      <|> minimum (mapMaybe yearNum ([ a.albumReleased, shownDate ] <> map _.cvReleased (fromMaybe [] (detail >>= _.xversions))))
+    headDate = case originalYear, yearNum shownDate of
+      Just o, Just y | o /= y -> show o <> " · " <> shownLabel <> " " <> monthYear shownDate
+      Just _, Just _ -> monthYear shownDate
+      Just o, Nothing -> show o
+      Nothing, _ -> monthYear shownDate
+    shownEP = if shownKind == "T" then fromMaybe "" (shownFacts >>= _.afKind) else ""
+    -- the year; with the month for this and last year's releases. The day says little, and
+    -- the first of January is mostly a stand-in for "some time that year" (LATB 12-24)
+    monthYear d = case yearNum d, fromString (S.take 2 (S.drop 5 d)) of
+      Just y, Just m | S.length d == 10 && S.drop 5 d /= "01-01" && y >= fromEnum (year (date state.now)) - 1
+                     , Just mn <- index months (m - 1) -> mn <> " " <> show y
+      Just y, _ -> show y
+      _, _ -> ""
     months = [ "January", "February", "March", "April", "May", "June", "July"
              , "August", "September", "October", "November", "December" ]
 

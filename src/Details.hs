@@ -34,6 +34,7 @@ import Wikidata (displayName)
 data DFacts = DFacts
   { dfLabel :: Maybe Text
   , dfStyles :: [Text]
+  , dfMaster :: Maybe Int
   }
 
 -- Tidal album facts
@@ -58,11 +59,12 @@ data DetailStore = DetailStore
   , dsTidal :: Map Int TFacts -- by Tidal album id
   , dsCached :: Map Int (Maybe Int, Maybe Int) -- by Discogs release id: seconds, summed from its cached tracks
   , dsLengths :: Map Int Looked -- by Discogs release id (album-lengths.json)
+  , dsMasters :: Map Int Int -- by Discogs master id: the year of the first release (master-years.json)
   , dsJellyfin :: Map Text Int -- by Jellyfin album id: seconds (jellyfin-albums.json)
   }
 
 emptyDetailStore :: DetailStore
-emptyDetailStore = DetailStore M.empty M.empty M.empty M.empty M.empty
+emptyDetailStore = DetailStore M.empty M.empty M.empty M.empty M.empty M.empty
 
 -- Discogs ---------------------------------------------------------------------------------
 
@@ -79,14 +81,14 @@ parseRelease :: Value -> Parser (Int, DFacts)
 parseRelease = withObject "discogs release" $ \o -> do
   rid <- o .: "id"
   bi <- o .:? "basic_information"
-  (labels, styles) <- case bi of
-    Nothing -> pure ([], [])
+  (labels, styles, master) <- case bi of
+    Nothing -> pure ([], [], Nothing)
     Just b ->
       withObject
         "basic_information"
-        (\bo -> (,) <$> bo .:? "labels" .!= [] <*> bo .:? "styles" .!= [])
+        (\bo -> (,,) <$> bo .:? "labels" .!= [] <*> bo .:? "styles" .!= [] <*> (mfilter (> 0) <$> bo .:? "master_id"))
         b
-  pure (rid, DFacts (viaNonEmpty head labels >>= labelText) styles)
+  pure (rid, DFacts (viaNonEmpty head labels >>= labelText) styles master)
 
 -- "name · catno", just "name" without a catalogue number
 labelText :: DLabel -> Maybe Text
@@ -207,7 +209,7 @@ readTidal = do
 -- store and lookup ------------------------------------------------------------------------
 
 readDetailStore :: IO DetailStore
-readDetailStore = DetailStore <$> readDiscogs <*> readTidal <*> readCached <*> readLengths <*> (jellyfinSecs <$> readJellyfinStore)
+readDetailStore = DetailStore <$> readDiscogs <*> readTidal <*> readCached <*> readLengths <*> readMasterYears <*> (jellyfinSecs <$> readJellyfinStore)
 
 -- Playing times of the Discogs releases that the Tidal album store does not cover, looked up
 -- by scripts/update-lengths.py: ~/Sync/clutter/album-lengths.json (CLUTTER_ALBUM_LENGTHS
@@ -251,6 +253,30 @@ readLengths = do
       Just t -> pure (Looked Nothing Nothing (Just (t, secs, tracks)))
       Nothing -> Looked secs tracks <$> (o .:? "tidal" >>= traverse standIn)
   standIn = withObject "tidal length" $ \o -> (,,) <$> o .: "id" <*> (mfilter (> 0) <$> o .:? "secs") <*> o .:? "tracks"
+
+-- The years of the Discogs masters, looked up by scripts/update-master-years.py:
+-- ~/Sync/clutter/master-years.json (CLUTTER_MASTER_YEARS overrides). No file: no years.
+readMasterYears :: IO (Map Int Int)
+readMasterYears = do
+  fn <-
+    lookupEnv "CLUTTER_MASTER_YEARS" >>= \case
+      Just f | not (null f) -> pure f
+      _ -> do
+        home <- fromMaybe "." <$> lookupEnv "HOME"
+        pure $ home </> "Sync" </> "clutter" </> "master-years.json"
+  ok <- doesFileExist fn
+  if not ok
+    then pure M.empty
+    else
+      eitherDecode <$> readFileLBS fn >>= \case
+        Left err -> hPutStrLn stderr ("master years " <> fn <> ": " <> err) $> M.empty
+        Right v -> do
+          let m = M.fromList [(i, y) | (k, e) <- maybe [] M.toList (parseMaybe years v), Just i <- [readMaybe (toString k)], Just (Just y) <- [parseMaybe (withObject "master" (.:? "year")) e]]
+          hPutStrLn stderr $ "master years: " <> show (M.size m)
+          pure m
+ where
+  years :: Value -> Parser (Map Text Value)
+  years = withObject "master years" (.: "masters")
 
 -- The length and track count of a Discogs release from the page's details cache (Tracks,
 -- album-details/D<id>.json); the length is the sum of its track durations, if Discogs gave one
@@ -304,6 +330,7 @@ factsFor ds a =
     , afExplicit = maybe False tfExplicit tf
     , afStyles = maybe [] dfStyles df
     , afGone = tf >>= tfGone
+    , afOriginal = df >>= dfMaster >>= (`M.lookup` dsMasters ds)
     , afArtists = maybe [] tfArtists tf
     }
  where

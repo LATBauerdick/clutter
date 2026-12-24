@@ -1127,6 +1127,14 @@ handleAction = case _ of
               H.modify_ _ { albumT = Just t, tracksLoading = false, aboutOpen = false }
               long <- H.liftEffect (isClamped ".av-about-text")
               H.modify_ _ { aboutLong = long }
+              -- the first time the tracks of a record or of files are here, their number is
+              -- new to the Versions rows: the details again
+              x <- H.gets _.albumX
+              let known = case x of
+                    Just d | d.xid == key -> isJust d.xfacts.afTracks
+                    Just d -> maybe true (\i -> isJust i.viTracks) (A.find (\i -> i.viKey == key) (fromMaybe [] d.xvinfo))
+                    Nothing -> true
+              when (not known && (S.take 1 key == "J" || S.take 1 key == "D")) reloadDetail
             Right _, _ -> pure unit -- another album was opened meanwhile
             Left _, _ -> H.modify_ _ { tracksLoading = false }
 

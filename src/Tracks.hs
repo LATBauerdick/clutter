@@ -13,7 +13,7 @@
 -- its first artist with one. Tokens come from tok.json in
 -- the working directory, read at fetch time because the Tidal token lives only 4 hours; no
 -- part of a token is ever logged or returned.
-module Tracks (Track (..), Credit (..), AlbumTracks (..), Want (..), DiscogsRef (..), albumTracks, discogsRef, cacheDir, jellyfinItems, fileQuality, cachedFileQuality, readFileQualities, writeFileQualities, fetchFileQuality, cachedRefCover) where
+module Tracks (Track (..), Credit (..), AlbumTracks (..), Want (..), DiscogsRef (..), albumTracks, discogsRef, cacheDir, jellyfinItems, fileQuality, cachedFileQuality, cachedLength, readFileQualities, writeFileQualities, fetchFileQuality, cachedRefCover) where
 
 import Control.Exception (SomeAsyncException, onException, throwIO, try)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecode, encode, withObject, (.!=), (.:), (.:?))
@@ -203,6 +203,16 @@ cachedFileQuality store j = do
   dir <- cacheDir
   at <- readCache (dir </> (toString (keyText (J j)) <> ".json"))
   pure ((at >>= atQuality) <|> mfilter (not . T.null) (M.lookup j store))
+
+-- the length (if every track has one) and the number of tracks of a record or file album, once
+-- its tracks are in the cache: known from then on, without a restart
+cachedLength :: AlbumKey -> IO (Maybe (Maybe Int, Int))
+cachedLength k = do
+  dir <- cacheDir
+  at <- readCache (dir </> (toString (keyText k) <> ".json"))
+  pure $ case atTracks <$> at of
+    Just ts | not (null ts) -> Just (mfilter (> 0) (sum <$> traverse tkSecs ts), length ts)
+    _ -> Nothing
 
 -- the image of a Discogs reference ("master/456", "release/123") as its cached entry has it;
 -- nothing is fetched (the album page fetches references when it opens)
