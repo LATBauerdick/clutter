@@ -36,8 +36,6 @@ import qualified Data.Map.Strict as M
 import Data.Text as T (breakOn, isInfixOf, isSuffixOf, stripPrefix, takeWhile, unlines, unpack)
 import qualified Network.HTTP.Client as HC
 import Data.Text.IO as TIO (writeFile)
-import qualified Data.Text.Lazy as TL
-import qualified Data.Text.Lazy.Encoding as TLE
 import qualified Data.Vector as V
 import Env (
   envGetTag,
@@ -61,10 +59,10 @@ import Collection (appendLead, appendMark, appendMerge, appendNotSame, appendRat
 import qualified Data.Text as TX
 import Listened (appendPlay, listenedDir, listenedName, listenedRows, playAlbum, playEvent)
 import Related (AlbumRef (..), Related (..), noRelated, related)
-import qualified FromTidal as FT
 import NowPlaying (Now (..), QItem (..), albumOfNow, bluosEtag, bluosNow, bluosQueue, lmsNow, lmsQueue, lmsTags)
 import Refresh (Source (..), missingSnapshots, refreshAfter, refreshGuarded, refreshLoop, laterLoop, sourceName, withStoreLock)
 import Signal (Said (..), listen, listsChanged, showOn)
+import Provider (readTidalDropped)
 import Tracks (AlbumTracks, DiscogsRef (..), Want (..), albumTracks, cachedFileQuality, discogsRef, fetchFileQuality, readFileQualities, writeFileQualities)
 import Control.Concurrent (forkIO, threadDelay)
 import System.Timeout (timeout)
@@ -76,24 +74,22 @@ import Network.Wai.Handler.Warp
 import Relude
 import Render (renderAlbumJournal, renderAlbumText, renderAlbumView, renderAlbumsView, renderApp)
 import Servant
-import System.Directory (doesDirectoryExist, doesFileExist, findExecutable, getModificationTime, getTemporaryDirectory, makeAbsolute)
+import System.Directory (doesDirectoryExist, doesFileExist, findExecutable, getTemporaryDirectory, makeAbsolute)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.IO (hPutStrLn)
-import System.Process (rawSystem, readProcess, readProcessWithExitCode)
+import System.Process (rawSystem, readProcessWithExitCode)
 import Types (
   Album (..),
   AlbumFacts (..),
   AlbumKey (..),
   keyText,
   AppM,
-  Discogs (..),
   Env (..),
   EnvR (..),
   Layer (..),
   MenuParams (..),
   PlayEvent (..),
-  envGetDiscogs,
   envGetEnvr,
   nameOf,
   pLocList,
@@ -103,14 +99,8 @@ import Types (
   versionsOfKey,
  )
 
-import Data.Aeson (FromJSON (..), ToJSON (..), Value (..), eitherDecode, encode, object, withObject, (.!=), (.:?), (.=))
+import Data.Aeson (ToJSON (..), Value (..), eitherDecode, encode, object, (.=))
 import qualified Data.Aeson.KeyMap as KM
-
-newtype WantsJ = WantsJ {wnotes :: Text} deriving (Show, Generic)
-instance FromJSON WantsJ where
-  parseJSON = withObject "wants" $ \o -> do
-    wnotes_ <- o .:? "notes" .!= ""
-    pure $ WantsJ wnotes_
 
 data HTML
 
@@ -364,27 +354,6 @@ data VInfo = VInfo
   }
   deriving (Show, Generic)
 instance ToJSON VInfo
-
--- the Tidal albums removed from clutter by hand (the album store's "dropped"), read again
--- only when the store file has changed
-{-# NOINLINE droppedCache #-}
-droppedCache :: IORef (Maybe (UTCTime, Set.Set Int))
-droppedCache = unsafePerformIO (newIORef Nothing)
-
-tidalDropped :: IO (Set.Set Int)
-tidalDropped = do
-  store <- FT.tidalStorePath
-  have <- doesFileExist store
-  if not have
-    then pure Set.empty
-    else do
-      mt <- getModificationTime store
-      readIORef droppedCache >>= \case
-        Just (t, s) | t == mt -> pure s
-        _ -> do
-          s <- Set.fromList <$> FT.readTidalDropped store
-          writeIORef droppedCache (Just (mt, s))
-          pure s
 
 -- an album a file album may be a version of (docs/jellyfin-plan.md, linking by hand)
 data CandV = CandV
@@ -950,7 +919,8 @@ clutterServer sd =
     ma' <- case (ma, i) of
       (Nothing, T n) -> do
         -- an arrival, unless an album has it as a version already (only never fetched)
-        let known = any (i `elem`) (M.elems (lyVersions ly))
+        dropped <- liftIO readTidalDropped
+        let known = any (i `elem`) (M.elems (lyVersions ly)) || Set.member i dropped
         ok <- takeTidal (not known) n
         if ok then envGetAlbum i else pure Nothing
       -- a key clutter does not hold itself but the log has as a version (an Apple Music
@@ -996,7 +966,6 @@ clutterServer sd =
           Nothing -> []
     qstore <- liftIO readFileQualities
     fq <- liftIO $ M.fromList <$> mapM (\j -> (\q -> (j, q)) <$> cachedFileQuality qstore j) fileIds
-    droppedT <- liftIO tidalDropped
     -- the albums as read: a version's own tags (the album's rows lend theirs to its versions)
     base <- asks baseR >>= readIORef
     let qualityOf j = join (M.lookup j fq)
@@ -1009,12 +978,7 @@ clutterServer sd =
           | isFileKey (albumID b) = "Files" <> maybe "" (" · " <>) (viaNonEmpty head (mapMaybe (T.stripPrefix "storage.") (albumTags b)))
           | otherwise = albumFormat b
         candV b = CandV{cvKey = albumID b, cvTitle = albumTitle b, cvArtist = albumArtist b, cvFormat = fmtOf b, cvReleased = albumReleased b, cvHas = ""}
-        -- a Tidal edition removed from clutter (the store's "dropped") stays a version in
-        -- the log, so that its plays stay with the album, but the page does not list it
-        removed k = case k of
-          T n -> Set.member n droppedT && M.notMember k am
-          _ -> False
-        others = filter (\k -> k /= i && not (removed k)) (versionsOfKey ly i)
+        others = filter (/= i) (allVersionsOf ly i)
         -- a version clutter does not hold (a stream that is no favourite): its key alone
         versionV k = maybe CandV{cvKey = k, cvTitle = "", cvArtist = "", cvFormat = "", cvReleased = "", cvHas = ""} candV (M.lookup k am)
         -- a version that is not its album's lead: the album, with all its versions, is its lead's row
@@ -1026,8 +990,8 @@ clutterServer sd =
           _ -> Nothing
         otherLocs = [(k, l) | k@(D _) <- others, Just l <- [M.lookup k lcs <|> boxOf k]]
         vinfo k b =
-          -- a record's or a file album's own length, not that of the album's Tidal album
-          let f = facts (case k of T _ -> b; _ -> b{albumTidal = Nothing})
+          -- a record's or a file album's own length, not that of the album's Tidal album or files
+          let f = facts (case k of T _ -> b; _ -> b{albumTidal = Nothing, albumJellyfin = Nothing})
               ownTags = maybe [] albumTags (M.lookup k base)
            in VInfo
                 { viKey = k
@@ -1051,7 +1015,7 @@ clutterServer sd =
         once rs = ordNubOn (nameOf ly . rId) rs
         onceRel r = r{relByArtist = once (relByArtist r), relSimilar = once (relSimilar r)}
     pure $ case M.lookup i am of
-      Just a -> AlbumXJ{xnode = onNode, xid = i, xfacts = facts a, xrelated = onceRel (related am a), xloc = M.lookup i lcs, xlocs = otherLocs, xfiles = map (\f -> case fvKey f of J j -> f{fvQuality = qualityOf j, fvNode = onNodeOf j}; _ -> f) (filesOf ly am a), xcandidates = filter ((`notElem` excl) . cvKey) (candidatesFor ly am a), xstreams = filter isStreamKey others, xof = versionOf, xnotsame = mapMaybe (fmap candV . (`M.lookup` am)) excl, xversions = map versionV others, xlead = rowOf ly i, xleadSet = Set.member (nameOf ly i) (lyLeadSet ly), xmembers = let ms = filter (not . removed) (membersOf ly i) in if length ms > 1 then ms else [], xrefs = lyRefs ly i, xquality = case i of J j -> qualityOf j; _ -> Nothing, xname = nameOf ly i, xvinfo = [vinfo k b | k <- others, Just b <- [M.lookup k am]], xfavs = tidalsWith "tidal.collection" a, xgone = tidalsWith "tidal.gone" a}
+      Just a -> AlbumXJ{xnode = onNode, xid = i, xfacts = facts a, xrelated = onceRel (related am a), xloc = M.lookup i lcs, xlocs = otherLocs, xfiles = map (\f -> case fvKey f of J j -> f{fvQuality = qualityOf j, fvNode = onNodeOf j}; _ -> f) (filesOf ly am a), xcandidates = filter ((`notElem` excl) . cvKey) (candidatesFor ly am a), xstreams = filter isStreamKey others, xof = versionOf, xnotsame = mapMaybe (fmap candV . (`M.lookup` am)) excl, xversions = map versionV others, xlead = rowOf ly i, xleadSet = Set.member (nameOf ly i) (lyLeadSet ly), xmembers = let ms = membersOf ly i in if length ms > 1 then ms else [], xrefs = lyRefs ly i, xquality = case i of J j -> qualityOf j; _ -> Nothing, xname = nameOf ly i, xvinfo = [vinfo k b | k <- others, Just b <- [M.lookup k am]], xfavs = tidalsWith "tidal.collection" a, xgone = tidalsWith "tidal.gone" a}
       -- not in the collection (an album made up from a play): no details
       Nothing -> AlbumXJ{xnode = False, xid = i, xfacts = AlbumFacts Nothing Nothing Nothing Nothing Nothing Nothing False [] Nothing [], xrelated = noRelated, xloc = Nothing, xlocs = [], xfiles = [], xcandidates = [], xstreams = [], xof = Nothing, xnotsame = [], xversions = [], xlead = i, xleadSet = False, xmembers = [], xrefs = [], xquality = Nothing, xname = i, xvinfo = [], xfavs = [], xgone = []}
 
@@ -2056,17 +2020,15 @@ clutterServer sd =
 
   serveAlbump :: AlbumKey -> AppM AlbumJ
   serveAlbump i = do
-    -- a Tidal or Apple album is played as it is: refreshing it through
-    -- envUpdateAlbum would re-read Discogs folders and lists
+    -- the album as clutter holds it: a play must not depend on Discogs answering. Only one
+    -- it does not hold is asked for
     known <- asks albumsR >>= readIORef
-    ma <- case M.lookup i known of
-      Just a | not (isDiscogs (albumID a)) -> pure (Just a)
-      _ -> envUpdateAlbum i
-    maybe (liftIO (hPutStrLn stderr ("played: no album " <> show i))) updateAlbumsPlayed ma
-    -- the album again, now with this play in its dates
+    ma <- maybe (envUpdateAlbum i) (pure . Just) (M.lookup i known)
+    logged <- maybe (False <$ liftIO (hPutStrLn stderr ("ERROR played: no album " <> show i <> ", nothing logged"))) updateAlbumsPlayed ma
+    -- the album again, now with this play in its dates; none if the play is not in the log
     ma' <- case ma of
-      Just a -> Just . fromMaybe a . M.lookup i <$> (asks albumsR >>= readIORef)
-      Nothing -> pure Nothing
+      Just a | logged -> Just . fromMaybe a . M.lookup i <$> (asks albumsR >>= readIORef)
+      _ -> pure Nothing
     let aj = case ma' of
           Just a -> AlbumJ{aid = i, album = Just a}
           _ -> AlbumJ{aid = i, album = Nothing}
@@ -2599,10 +2561,13 @@ instance ToJSON VersionL where
 -- linked (since 12-05: an Apple Music or Qobuz album clutter has no details of is still a
 -- version of the album, album-layer-plan › The model); not the stand-in releases, nor a
 -- file album gone from Jellyfin. [] for an album of one version (the card shows no badge).
+allVersionsOf :: Layer -> AlbumKey -> [AlbumKey]
+allVersionsOf ly k = ordNub (versionsOfKey ly k <> M.findWithDefault [] (nameOf ly k) (lyApple ly))
+
 versionLabels :: Layer -> Map AlbumKey Album -> AlbumKey -> [VersionL]
 versionLabels ly am k =
   let standIns = concat (M.elems (lyStandIns ly))
-      vs = [v | v <- versionsOfKey ly k, v `notElem` standIns, M.member v am || isStream v]
+      vs = [v | v <- allVersionsOf ly k, v `notElem` standIns, M.member v am || isStream v]
       isStream = \case T _ -> True; A _ -> True; Q _ -> True; _ -> False
       rank = \case D _ -> 0 :: Int; J _ -> 1; T _ -> 2; A _ -> 3; Q _ -> 4; _ -> 5
       label v = case (v, M.lookup v am) of
@@ -2732,7 +2697,8 @@ isDiscogs k = case k of
   D _ -> True
   _ -> False
 
-updateAlbumsPlayed :: Album -> AppM ()
+-- True: the play is in clutter's log (the side effects may still fail; stderr says so)
+updateAlbumsPlayed :: Album -> AppM Bool
 updateAlbumsPlayed a = do
   now <- liftIO getZonedTime
   let key = albumID a
@@ -2763,7 +2729,7 @@ updateAlbumsPlayed a = do
       Right () -> "played: note " <> pathName
       Left (err :: SomeException) -> "ERROR played: no note " <> pathName <> ": " <> show err
   --
-  -- the cover for the Day One entry, fetched before the Discogs calls below
+  -- the cover for the Day One entry
   -- enable Day One CLI w/ `sudo bash /Applications/Day\ One.app/Contents/Resources/install_cli.sh`
   -- make sure the journal does already exist
   let js = map T.unpack $ renderAlbumJournal a now
@@ -2788,14 +2754,6 @@ updateAlbumsPlayed a = do
     -- no entry, or one written on another host, which fetches the cover itself
     _ -> pure False
   --
-  -- only a Discogs release has a Discogs id: a Tidal or Apple id sent to
-  -- /wants/ or /releases/ would 404, or hit an unrelated release
-  dc <- envGetDiscogs
-  case (key, dc) of
-    (D rid, DiscogsSession ttok tu) -> updateDiscogsPlayed ttok tu rid a
-    (D _, _) -> putTextLn "played: no Discogs session, Discogs not updated"
-    _ -> pass
-  --
   -- a journal entry in Day One; the cover only if the download succeeded
   forM_ journal $ \(jn, mhost) -> case mhost of
    Just host -> liftIO . void . forkIO $ dayoneOverSsh host jn js
@@ -2807,6 +2765,7 @@ updateAlbumsPlayed a = do
       Right ExitSuccess -> "played: Day One entry in " <> jn
       Right ec -> "ERROR played: dayone failed with exit code: " <> show ec
       Left (err :: SomeException) -> "ERROR played: dayone did not run: " <> show err
+  pure (isRight logged)
 
 -- The Day One entry written on the Mac that has Day One (CLUTTER_DAYONE_SSH): over ssh, by
 -- scripts/dayone-entry.sh there, which fetches the cover too. js = renderAlbumJournal's
@@ -2859,96 +2818,6 @@ inventoryFile =
   lookupEnv "CLUTTER_INVENTORY" >>= \case
     Just p | not (null p) -> pure p
     _ -> (\h -> h </> "Sync" </> "clutter" </> "link-candidates.tsv") . fromMaybe "." <$> lookupEnv "HOME"
-
--- Discogs-side bookkeeping for a play of a Discogs release:
--- mark the collection field 7 "Play Count"; the Want list stamp is
--- replaced by the play log and only written with CLUTTER_DISCOGS_WANTS=1
-updateDiscogsPlayed :: Text -> Text -> Int -> Album -> AppM ()
-updateDiscogsPlayed ttok tu rid a = do
-  now <- liftIO getZonedTime
-  let taid = show rid :: Text
-  let tinst = show $ albumInst a
-  let auth = "Authorization: Discogs token=" <> unpack ttok
-      wantsURL = "https://api.discogs.com/users/" <> unpack tu <> "/wants/" <> unpack taid
-
-  wantsFlag <- lookupEnv "CLUTTER_DISCOGS_WANTS"
-  when (wantsFlag == Just "1") $ do
-    putTextLn "played: adding to the Discogs Want List"
-    -- see if this release is on Want list, and get current notes
-    res <-
-      ( eitherDecode . TLE.encodeUtf8 . TL.pack
-          <$> liftIO
-            ( readProcess
-                "curl"
-                [ "-X"
-                , "PUT"
-                , "-H"
-                , auth
-                , "-H"
-                , "Content-Type: application/json; charset=utf-8"
-                , wantsURL
-                ]
-                ""
-            )
-      ) ::
-        AppM (Either String WantsJ)
-    case res of
-      Left err -> putTextLn $ "Error decoding Want List: " <> show err
-      Right _ -> pass
-    let tno = case res of
-          Left _ -> ""
-          Right wants -> wnotes wants
-
-    let td = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
-        tn = case tno of
-          "" -> td
-          _ -> td <> "\n" <> tno
-    exitCode3 <-
-      liftIO $
-        rawSystem
-          "curl"
-          [ "-X"
-          , "POST"
-          , "-H"
-          , auth
-          , "-H"
-          , "Content-Type: application/json; charset=utf-8"
-          , "--data"
-          , jsonBody ["notes" .= tn]
-          , wantsURL
-          ]
-    unless (exitCode3 == ExitSuccess) $
-      putTextLn $
-        "ERROR adding date to Discogs Want List: failed with exit code: " <> show exitCode3
-  --
-  -- mark the physical copy as played: field 7 "Play Count" (a dropdown 1..6, Many) is set
-  -- to 1 when empty and otherwise left alone -- clutter's play log does the counting
-  let tfield = "7"
-      tpls = "1" :: Text
-  if albumInst a == 0
-    then pass
-    else if albumPlays a > 0
-    then pass
-    else do
-      exitCode4 <-
-        liftIO $
-          rawSystem
-            "curl"
-            [ "-X"
-            , "POST"
-            , "-H"
-            , auth
-            , "-H"
-            , "Content-Type: application/json; charset=utf-8"
-            , "--data"
-            , jsonBody ["value" .= tpls]
-            , "https://api.discogs.com/users/" <> unpack tu <> "/collection/folders/0/releases/" <> unpack taid <> "/instances/" <> unpack tinst <> "/fields/" <> unpack tfield
-            ]
-      unless (exitCode4 == ExitSuccess) $
-        putTextLn $
-          "ERROR marking Discogs Play Count: failed with exit code: " <> show exitCode4
- where
-  jsonBody = TL.unpack . TLE.decodeUtf8 . encode . object
 
 -- init env from files (AppM not yet available) and run app
 startApp :: Int -> Bool -> IO ()

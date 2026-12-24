@@ -1,6 +1,7 @@
 module Quality (
   qualityRank
 , bestVersion
+, bestOfKind
 , tidalGone
 ) where
 
@@ -15,7 +16,7 @@ import Data.Array (elem, filter, find, foldl, head, mapMaybe, null)
 import Data.Int (fromString) as I
 import Data.Number (fromString) as N
 import Data.Maybe (Maybe(..), fromMaybe)
-import Data.String (Pattern(..), contains, split, stripSuffix, take, toUpper, trim)
+import Data.String (Pattern(..), contains, split, stripPrefix, stripSuffix, take, toUpper, trim)
 
 import Types (Album, AlbumXJ)
 
@@ -96,3 +97,38 @@ bestVersion a x =
   maybe d f m = case m of
     Just v -> f v
     Nothing -> d
+
+-- An album opened from a list of one kind of version ("T": Tidal; "J": the server, or one of
+-- its storage locations) starts on that kind (LATB 12-24): the edition or file album of the
+-- best quality, one gone from Tidal only if there is no other; "" if it is the page's own.
+bestOfKind :: String -> String -> Album -> AlbumXJ -> String
+bestOfKind kind storage a x = case foldl better Nothing cands of
+  Just b -> b.key
+  Nothing -> ""
+  where
+  tid = fromMaybe "" a.albumTidal
+  rankOf m = case m of
+    Just q -> qualityRank q
+    Nothing -> 0
+  vinfos = fromMaybe [] x.xvinfo
+  qualityOf k = case find (\i -> i.viKey == k) vinfos of
+    Just i -> i.viQuality
+    Nothing -> Nothing
+  isKind = take 1 a.albumID == kind
+  ownStorage = head (mapMaybe (stripPrefix (Pattern "storage.")) a.albumTags)
+  cands = case kind of
+    "T" ->
+      (if isKind then [ { key: "", score: tidalScore x.xfacts.afQuality (tidalGone a (Just x) tid) } ]
+       else if tid /= "" then [ { key: "tidal", score: tidalScore (qualityOf ("T" <> tid)) (tidalGone a (Just x) tid) } ]
+       else [])
+      <> mapMaybe (\i -> if take 1 i.viKey == "T" && i.viKey /= "T" <> tid
+                           then Just { key: i.viKey, score: tidalScore i.viQuality (i.viGone == Just true) } else Nothing) vinfos
+    "J" ->
+      (if isKind && (storage == "" || ownStorage == Just storage) then [ { key: "", score: rankOf x.xquality } ] else [])
+      <> mapMaybe (\f -> if take 1 f.fvKey == "J" && (storage == "" || f.fvStorage == storage)
+                           then Just { key: f.fvKey, score: rankOf f.fvQuality } else Nothing) (fromMaybe [] x.xfiles)
+    _ -> []
+  tidalScore q gone = rankOf q + (if gone then 0 else 10)
+  better acc c = case acc of
+    Just b | b.score >= c.score -> Just b
+    _ -> Just c

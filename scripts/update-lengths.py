@@ -2,27 +2,30 @@
 #
 # Playing times for the Discogs releases, for the length.* tags and the album page's Length row.
 #
-# The server knows the length of every Tidal album in the album store (tidal-albums.json), and
-# so of a Discogs release whose Tidal album (Location field, T<id>) is in that store. This
-# script looks up the rest and keeps them in ~/Sync/clutter/album-lengths.json
-# (CLUTTER_ALBUM_LENGTHS overrides), by Discogs release id:
+# A record's length and track count are its own (concepts.md): the sum of the track durations
+# of the Discogs release, kept in ~/Sync/clutter/album-lengths.json (CLUTTER_ALBUM_LENGTHS
+# overrides) by release id:
 #
-#   - a release that names a Tidal album which is not in the store: that album's duration and
-#     track count from Tidal (public web token, no login);
-#   - a release without a Tidal album, or whose Tidal album is gone: the sum of the track
-#     durations of the Discogs release, if Discogs has one for every track. Many vinyl entries
-#     have none: those are stored with "secs": null so they are not asked for again.
+#   {"secs": 2920, "tracks": 12, "source": "discogs", "checked": "2026-12-24"}
 #
-# Only releases not yet in the store are asked for; --recheck asks again for those without a
-# length. Discogs allows 60 calls a minute, so a first fill of ~1,200 releases takes ~25
-# minutes; the store is written every 50 releases, and a second run picks up where it stopped.
-# The server reads the store at start and on "Update from Tidal".
+# Many vinyl entries have no durations at Discogs: "secs" is null then. If the album has a
+# Tidal version that is not in the Tidal store (tidal-albums.json, which the server reads
+# itself), that one's figures are kept beside it, as what they are:
+#   "tidal": {"id": 31849193, "secs": 2920, "tracks": 12}
 #
-#   scripts/update-lengths.py [--dry-run] [--limit N] [--recheck] [--tidal-only | --discogs-only]
+# Until 2026-12-24 Tidal was asked first and its figures stored as the record's ("source":
+# "tidal:<id>"), and a record with a Tidal version in the store was left out: both are asked
+# for now. Only releases without an entry of their own are asked for; --recheck asks again
+# for those without a length. Discogs allows 60 calls a minute; the store is written every 50
+# releases, and a second run picks up where the first stopped. One run at a time (a lock);
+# update-json, which the server runs, asks for a few at a time (--limit).
+#
+#   scripts/update-lengths.py [--dry-run] [--limit N] [--recheck]
 #
 import collection_log
 import argparse
 import datetime as dt
+import fcntl
 import glob
 import json
 import os
@@ -128,6 +131,18 @@ def track_durations(tracklist):
     return out
 
 
+def track_count(tracklist):
+    """the tracks as the album page lists them (Tracks.hs, dTracks): an index by its sub-tracks"""
+    n = 0
+    for e in tracklist or []:
+        typ = e.get("type_", "track")
+        if typ == "index":
+            n += sum(1 for s in e.get("sub_tracks") or [] if s.get("type_", "track") == "track")
+        elif typ == "track":
+            n += 1
+    return n
+
+
 def fetch_discogs(rid, token):
     """(secs or None, tracks), or None on a failure worth retrying later; waits out the rate limit"""
     headers = {"User-Agent": "clutter/0.1"}
@@ -151,9 +166,8 @@ def fetch_discogs(rid, token):
         # stay under 60 a minute; slow down further when the window is nearly used up
         time.sleep(3.0 if remaining is not None and remaining.isdigit() and int(remaining) < 5 else 1.05)
         ds = track_durations(rel.get("tracklist"))
-        if ds and all(d is not None for d in ds):
-            return (sum(ds), len(ds))
-        return (None, len(ds) or None)
+        n = track_count(rel.get("tracklist")) or None
+        return (sum(ds) if ds and all(d is not None for d in ds) else None, n)
     return None
 
 
@@ -180,60 +194,55 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="report what would be asked, write nothing")
     ap.add_argument("--limit", type=int, default=0, help="ask for at most N releases")
     ap.add_argument("--recheck", action="store_true", help="ask again for releases stored without a length")
-    g = ap.add_mutually_exclusive_group()
-    g.add_argument("--tidal-only", action="store_true", help="only releases that name a Tidal album")
-    g.add_argument("--discogs-only", action="store_true", help="only releases without a Tidal album")
     args = ap.parse_args()
 
     coll = read_collection()
     if not coll:
         sys.exit("no Discogs collection in cache/draw*.json -- run ./update-json first")
+    lock = open(STORE + ".lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("update-lengths: another run is at work; nothing done")
+        return
     known_tidal = tidal_store_lengths()
     store = read_store()
     rel = store["releases"]
     today = dt.date.today().isoformat()
 
-    todo = []  # (release id, Tidal id or None)
-    covered = 0
-    for rid, r in sorted(coll.items()):
-        tid = tidal_of(r)
-        if tid in known_tidal:
-            covered += 1  # the server has it from the Tidal album store
-            continue
-        old = rel.get(str(rid))
-        if old and (old.get("secs") or not args.recheck):
-            continue
-        if (args.tidal_only and tid is None) or (args.discogs_only and tid is not None):
-            continue
-        todo.append((rid, tid))
+    def own(e):
+        return bool(e) and e.get("source") == "discogs"
+
+    todo = [rid for rid in sorted(coll)
+            if not own(rel.get(str(rid))) or (args.recheck and not rel[str(rid)].get("secs"))]
+    waiting = len(todo)
     if args.limit:
         todo = todo[:args.limit]
-
-    print(f"{len(coll)} releases: {covered} have a length from the Tidal album store, "
-          f"{sum(1 for e in rel.values() if e.get('secs'))} from this store, "
-          f"{sum(1 for e in rel.values() if not e.get('secs'))} stored without one; asking for {len(todo)} "
-          f"({sum(1 for _, t in todo if t)} via Tidal)")
+    print(f"{len(coll)} releases: {sum(1 for r in coll if own(rel.get(str(r))) and rel[str(r)].get('secs'))} with a length of their own, "
+          f"{sum(1 for r in coll if own(rel.get(str(r))) and not rel[str(r)].get('secs'))} have none at Discogs, "
+          f"{waiting} to ask for; asking for {len(todo)}", flush=True)
     if args.dry_run or not todo:
         return
 
     token = discogs_token()
     got = failed = 0
-    for n, (rid, tid) in enumerate(todo, 1):
-        entry = None
-        if tid is not None:
-            t = fetch_tidal(tid)
-            time.sleep(0.25)
-            if t is None:
-                failed += 1
-                continue
-            if t != "gone" and t[0]:
-                entry = {"secs": t[0], "tracks": t[1], "source": f"tidal:{tid}", "checked": today}
-        if entry is None:
-            d = fetch_discogs(rid, token)
-            if d is None:
-                failed += 1
-                continue
-            entry = {"secs": d[0], "tracks": d[1], "source": "discogs", "checked": today}
+    for n, rid in enumerate(todo, 1):
+        d = fetch_discogs(rid, token)
+        if d is None:
+            failed += 1
+            continue
+        old = rel.get(str(rid)) or {}
+        entry = {"secs": d[0], "tracks": d[1], "source": "discogs", "checked": today}
+        tid = tidal_of(coll[rid])
+        if d[0] is None and tid is not None and tid not in known_tidal:
+            if old.get("source") == f"tidal:{tid}":
+                entry["tidal"] = {"id": tid, "secs": old.get("secs"), "tracks": old.get("tracks")}
+            elif (old.get("tidal") or {}).get("id") == tid:
+                entry["tidal"] = old["tidal"]
+            else:
+                t = fetch_tidal(tid)
+                if isinstance(t, tuple) and t[0]:
+                    entry["tidal"] = {"id": tid, "secs": t[0], "tracks": t[1]}
         rel[str(rid)] = entry
         got += 1 if entry["secs"] else 0
         if n % 50 == 0:

@@ -133,7 +133,8 @@ parseStreamRef raw
   | Just k@(A _) <- parseKey t = Just k
   | Just k@(Q _) <- parseKey t = Just k
   | "qobuz.com" `T.isInfixOf` low = viaNonEmpty last (filter (not . T.null) (T.splitOn "/" path)) >>= parseKey . ("Q" <>)
-  | "tidal" `T.isInfixOf` low = T <$> (after "album/" >>= number)
+  -- by the host: an Apple Music link can have "tidal" in the album's name
+  | "tidal.com" `T.isInfixOf` low || "tidal://" `T.isPrefixOf` low = T <$> (after "album/" >>= number)
   | "music.apple.com" `T.isInfixOf` low || "music://" `T.isPrefixOf` low || "itunes.apple.com" `T.isInfixOf` low =
       A <$> (viaNonEmpty last (filter isId (T.splitOn "/" path)) >>= number . T.dropWhile (not . isDigit))
   | otherwise = Nothing
@@ -196,13 +197,16 @@ readAlbumLog fn = do
 --    that stream, docs/album-layer-plan.md › Migration, 6);
 --  - a play counts for the album of the first of its keys clutter holds (the one its src
 --    names, then discogs, tidal, apple, jellyfin), read through moves and aliases.
-buildLayer :: AL.AlbumLog -> Map AlbumKey Album -> Layer
-buildLayer al am =
+--  - a Tidal edition removed from clutter (dropped: the store's mark) and not held is no
+--    version here; the log still has it, so its plays stay with the album (lyPlay).
+buildLayer :: S.Set AlbumKey -> AL.AlbumLog -> Map AlbumKey Album -> Layer
+buildLayer dropped al am =
   Layer
     { lyFormat = AL.alFormat al
     , lyName = names
     , lyRow = rows
     , lyVersions = versions
+    , lyApple = apple
     , lyKeep = AL.alKeep al
     , lyRated = AL.alRated al
     , lyRefs = \k -> map AL.refText (AL.refsOf al (M.findWithDefault k k names))
@@ -238,9 +242,17 @@ buildLayer al am =
   -- (and an album of one version clutter does not hold, shown by a stand-in: the stand-in,
   -- then that version)
   versions =
-    M.mapWithKey (\n vs -> let hs = M.findWithDefault [] n heldOrdered in hs <> filter (`notElem` hs) vs) $
+    M.mapWithKey (\n vs -> let hs = M.findWithDefault [] n heldOrdered in hs <> filter (\k -> k `notElem` hs && not (S.member k dropped)) vs) $
       M.fromList [(n, AL.versionsOf al n) | n <- M.keys (AL.albumsWithIds al)]
         <> M.fromList [(n, [n]) | n <- M.keys heldOf, not (isId n), not (M.member n heldOwn)]
+  apple =
+    M.map ordNub . M.fromListWith (flip (<>)) $
+      [ (AL.albumOfKey al k, [A i])
+      | k@(T _) <- own
+      , Just i <- [readMaybe . toString =<< albumAMusic =<< M.lookup k am]
+      , not (S.member (A i) logged)
+      ]
+  logged = S.fromList (concat (M.elems versions))
   isId = \case C _ -> True; _ -> False
   leadOfName n = M.lookup n heldOrdered >>= viaNonEmpty head
   ownNames = M.fromList [(k, AL.albumOfKey al k) | k <- own]

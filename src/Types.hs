@@ -173,6 +173,7 @@ data Layer = Layer
   , lyRow :: Map AlbumKey AlbumKey -- a key clutter holds whose album's row is another key -> that key
   , lyVersions :: Map AlbumKey [AlbumKey] -- an album with a C id -> its versions in the log, held or not; those held first, the lead first
   , lyKeep :: Map AlbumKey Bool -- an album's keep mark, by name
+  , lyApple :: Map AlbumKey [AlbumKey] -- an album (by name) -> the Apple Music albums that its Tidal albums name through the store's lookup and that are no version in the log: versions all the same (LATB 12-24), to be written to the log with slice 13
   , lyStandIns :: Map AlbumKey [AlbumKey] -- an album -> the stand-in releases clutter holds that the log reads as one of its versions
   , lyIds :: Set AlbumKey -- every C id the log has used (a new one must be none of them)
   , lyPlay :: PlayEvent -> Maybe AlbumKey -- the album a play counts for, if clutter holds its version

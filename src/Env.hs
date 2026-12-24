@@ -188,7 +188,7 @@ envTidalReload = do
   dropped <- liftIO readTidalDropped
   -- read, then one atomic step from the albums held to the albums written (envDiscogsReload)
   new <- atomicModifyIORef' (baseR env) $ \oldAlbums ->
-    (tidalAlbums <> foldr M.delete oldAlbums dropped, M.size (tidalAlbums `M.difference` oldAlbums))
+    (tidalAlbums <> foldr M.delete oldAlbums (toList dropped), M.size (tidalAlbums `M.difference` oldAlbums))
   rebuild
   allAlbums <- readIORef (albumsR env)
   oldLists <- readIORef (listsR env)
@@ -297,14 +297,15 @@ buildTagsWith over am = M.map (ordNub . reverse) $ M.fromListWith (<>) [(t, [k])
 -- the playing time and rating by album, the collection rule. Also the tags of the records
 -- that lead an album, as they are matched in a shelf list.
 derive ::
+  Set AlbumKey ->
   AL.AlbumLog ->
   [PlayEvent] ->
   (Map AlbumKey Album -> Map AlbumKey Album) ->
   (Album -> AlbumFacts) ->
   Map AlbumKey Album ->
   (Layer, Map AlbumKey Album, Map AlbumKey [Text])
-derive alog es wl fa base =
-  let ly = buildLayer alog base
+derive dropped alog es wl fa base =
+  let ly = buildLayer dropped alog base
       am =
         attachCollection ly base
           . attachCurated alog ly
@@ -327,7 +328,8 @@ rebuild = do
   es <- readIORef (playsR env)
   wl <- readIORef (wikiLinksR env)
   fa <- readIORef (albumFactsR env)
-  let (ly, am0, shelf) = derive alog es wl fa base
+  dropped <- liftIO readTidalDropped
+  let (ly, am0, shelf) = derive dropped alog es wl fa base
   -- no cover of its own (a file album Jellyfin has no image for): the image of the album's
   -- first Discogs reference that has one, from the cached entries (album-layer slice 11).
   -- A cover of its own always wins, so a Jellyfin image found later takes over.
@@ -400,7 +402,8 @@ envInit = do
       "WARNING: " <> cfn <> " has no format line: it is not in the album format yet "
         <> "(scripts/album-layer-migrate.py --write), so no album here has two versions"
   let plays' = plays0
-  let (layer', albums', shelfTags') = derive alog plays' (attachWiki wstore) (factsFor dstore) albums''
+  dropped <- readTidalDropped
+  let (layer', albums', shelfTags') = derive dropped alog plays' (attachWiki wstore) (factsFor dstore) albums''
   hPutStrLn stderr $ "album layer: " <> show (M.size (lyVersions layer')) <> " albums, " <> show (M.size (lyRow layer')) <> " versions under another row"
 
   -- create the Tags index

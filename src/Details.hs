@@ -49,8 +49,9 @@ data TFacts = TFacts
   , tfArtists :: [TidalArtist] -- the album's artists with their Tidal ids
   }
 
--- a looked-up length: the release's own (from Discogs), or that of the Tidal album it names
-data Looked = Looked {lkOwn :: Bool, lkSecs :: Maybe Int, lkTracks :: Maybe Int}
+-- a looked-up length: the release's own (from Discogs); and, where Discogs has none, that of
+-- a Tidal album of the same album (its id, seconds, tracks)
+data Looked = Looked {lkSecs :: Maybe Int, lkTracks :: Maybe Int, lkTidal :: Maybe (Int, Maybe Int, Maybe Int)}
 
 data DetailStore = DetailStore
   { dsDiscogs :: Map Int DFacts -- by Discogs release id
@@ -210,7 +211,7 @@ readDetailStore = DetailStore <$> readDiscogs <*> readTidal <*> readCached <*> r
 
 -- Playing times of the Discogs releases that the Tidal album store does not cover, looked up
 -- by scripts/update-lengths.py: ~/Sync/clutter/album-lengths.json (CLUTTER_ALBUM_LENGTHS
--- overrides), {"releases": {"<id>": {"secs": …, "tracks": …, "source": "discogs" | "tidal:<id>"}}}; secs is null where Discogs
+-- overrides), {"releases": {"<id>": {"secs": …, "tracks": …, "source": "discogs", "tidal": {…}}}}; secs is null where Discogs
 -- has no durations. A missing or unreadable store means no lengths from it, no error.
 readLengths :: IO (Map Int Looked)
 readLengths = do
@@ -235,14 +236,21 @@ readLengths = do
                   , Just e <- [parseMaybe entry x]
                   ]
           hPutStrLn stderr $
-            "lengths: " <> show (M.size (M.filter (isJust . lkSecs) m)) <> "/" <> show (M.size m)
+            "lengths: " <> show (M.size (M.filter (\l -> isJust (lkSecs l) || isJust (lkTidal l)) m)) <> "/" <> show (M.size m)
           pure m
  where
   releases :: Value -> Parser (Map Text Value)
   releases = withObject "album lengths" (\o -> o .:? "releases" .!= M.empty)
   entry :: Value -> Parser Looked
-  entry = withObject "length" $ \o ->
-    Looked . not . T.isPrefixOf "tidal:" <$> o .:? "source" .!= "" <*> (mfilter (> 0) <$> o .:? "secs") <*> o .:? "tracks"
+  entry = withObject "length" $ \o -> do
+    secs <- mfilter (> 0) <$> o .:? "secs"
+    tracks <- o .:? "tracks"
+    source <- o .:? "source" .!= ""
+    -- an entry from before 2026-12-24 can be the Tidal album's alone
+    case T.stripPrefix "tidal:" source >>= readMaybe . toString of
+      Just t -> pure (Looked Nothing Nothing (Just (t, secs, tracks)))
+      Nothing -> Looked secs tracks <$> (o .:? "tidal" >>= traverse standIn)
+  standIn = withObject "tidal length" $ \o -> (,,) <$> o .: "id" <*> (mfilter (> 0) <$> o .:? "secs") <*> o .:? "tracks"
 
 -- The length and track count of a Discogs release from the page's details cache (Tracks,
 -- album-details/D<id>.json); the length is the sum of its track durations, if Discogs gave one
@@ -311,8 +319,7 @@ factsFor ds a =
   (ownSecs, ownTracks) = case albumID a of
     D n ->
       let cached = M.lookup n (dsCached ds)
-          own = mfilter lkOwn looked
-       in ((cached >>= fst) <|> (own >>= lkSecs), (cached >>= snd) <|> (own >>= lkTracks))
+       in ((cached >>= fst) <|> (looked >>= lkSecs), (cached >>= snd) <|> (looked >>= lkTracks))
     J i -> (M.lookup i (dsJellyfin ds), Nothing)
     _ -> (Nothing, Nothing)
   looked = case albumID a of
@@ -320,9 +327,10 @@ factsFor ds a =
     _ -> Nothing
   -- its Tidal album's, from the album store or as looked up: they stand in for missing ones,
   -- but the playing time not where the track counts differ
-  tidalLooked = mfilter (not . lkOwn) looked
-  tidalSecs = (tf >>= tfLength) <|> (tidalLooked >>= lkSecs)
-  tidalTracks = (tf >>= tfTracks) <|> (tidalLooked >>= lkTracks)
+  -- (as looked up: only if that is still the album's Tidal album)
+  tidalLooked = mfilter (\(t, _, _) -> Just t == tidalId) (looked >>= lkTidal)
+  tidalSecs = (tf >>= tfLength) <|> (tidalLooked >>= \(_, s, _) -> s)
+  tidalTracks = (tf >>= tfTracks) <|> (tidalLooked >>= \(_, _, n) -> n)
   sameTracks = isNothing ownTracks || ownTracks == tidalTracks
   -- the files' playing time: the album's own, or that of the file album a release names
   files = case albumID a of

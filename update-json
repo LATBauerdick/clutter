@@ -125,7 +125,7 @@ if [ -n "$LINKS" ]; then
     (cd ./cache && python3 ../scripts/update-wikidata.py) || LINKS_OK=
     # playing times of the Discogs releases the Tidal album store does not cover
     # (~/Sync/clutter/album-lengths.json), for the length.* tags; asks only new releases
-    (cd ./cache && python3 ../scripts/update-lengths.py) || LINKS_OK=
+    (cd ./cache && python3 ../scripts/update-lengths.py --limit 60) || LINKS_OK=
     if [ -z "$LINKS_OK" ]; then
         if [ -n "$LINKS_SOFT" ]; then
             echo "update-json: links or playing times not updated (see above); the rest is in" >&2

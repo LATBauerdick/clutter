@@ -478,7 +478,8 @@ render state =
                , HH.div [ cls (pop "album") ] $
                    [ item (UpdateAlbum a.albumID) "Ask Jellyfin, Tidal and Discogs again about this album's versions: cover, title, quality, gone (seconds)" "Update this album"
                    , item RefreshTracks "Fetch tracks, credits and review again" "Fetch tracks and review again" ]
-                   <> (if isTidalAlbum
+                   -- an edition of an album with other versions is removed in its row (Versions)
+                   <> (if isTidalAlbum && fromMaybe [] (detail >>= _.xmembers) == []
                          then [ item (AskDrop true) "Take this stream album out of clutter; saving it again on Tidal brings it back" "Remove from clutter…" ]
                          else [])
                ] ]
@@ -975,20 +976,10 @@ render state =
           -- Music or Qobuz album only linked). A Tidal album held or not (its tracks are
           -- fetched and it plays on the Node).
           others = filter (\v -> not (elem v.cvKey shownKeys) && (v.cvTitle /= "" || elem (S.take 1 v.cvKey) [ "T", "A", "Q" ])) allVersions
-          keyed0 = [ Tuple a.albumID ownRow ]
+          keyed = [ Tuple a.albumID ownRow ]
                   <> map (Tuple tKey) tidalRow
                   <> map (\f -> Tuple f.fvKey (fileRow f)) files
                   <> map (\v -> Tuple v.cvKey (otherRow v)) others
-          -- the album's Apple Music or Qobuz album where the log has it as no version (a
-          -- Tidal album's Apple twin from the store's lookup): a row all the same, for its link
-          twin letter kind mid = case mid of
-            Just i | i /= "" && not (elem (letter <> i) (map (\(Tuple k _) -> k) keyed0)) ->
-              let vk = { k: letter <> i, l: kind }
-              in [ Tuple vk.k (vrow { vk, key: Nothing, cover: "", tip: vk.k, name: kind
-                                    , sub: line [ "the same album there" ], qual: []
-                                    , links: openLink vk kind, acts: rowMenu vk.k false false }) ]
-            _ -> []
-          keyed = keyed0 <> twin "A" "Apple Music" a.albumAMusic <> twin "Q" "Qobuz" a.albumQobuz
           kindRank k = versionRank { k, l: "" }
           -- a fixed order (LATB, 12-22): by kind (records, files, Tidal, Apple Music, Qobuz),
           -- then by id, the older one first -- not by which is the cover, a favourite, or held
@@ -1061,7 +1052,7 @@ render state =
                          , HE.onValueInput SetStreamRef
                          -- Return links, as the button does
                          , HE.onKeyDown \e -> if KE.key e == "Enter" && S.trim state.streamRef /= "" then LinkStream a.albumID else NowKey
-                         , HP.title ((if streams then "A Tidal, Apple Music or Qobuz album (another edition takes the place of the one it has), or " else "")
+                         , HP.title ((if streams then "A Tidal, Apple Music or Qobuz album (another edition is added beside the ones it has), or " else "")
                                      <> "a Discogs release or master that describes this album: credits, label, year. Nothing is added to the Discogs collection.") ]
               , HH.button [ cls "pill", HP.type_ HP.ButtonButton, HE.onClick \_ -> LinkStream a.albumID, HP.disabled (S.trim state.streamRef == "") ]
                           [ HH.text "Link" ]

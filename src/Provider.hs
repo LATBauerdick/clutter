@@ -46,7 +46,9 @@ import qualified FromDiscogs as FD (
   readDiscogsReleasesCache,
  )
 import qualified FromTidal as FT (readTidalDropped, readTidalLater, readTidalReleases, readTidalReleasesCache, readTidalStore, tidalStorePath)
-import System.Directory (doesFileExist)
+import Data.Time (UTCTime)
+import System.Directory (doesFileExist, getModificationTime)
+import System.IO.Unsafe (unsafePerformIO)
 import qualified Wikidata as W (displayName)
 import Relude
 import Types (
@@ -228,12 +230,26 @@ readTidalLater = do
   haveStore <- doesFileExist store
   if haveStore then M.fromList . map (first T) <$> FT.readTidalLater store else pure mempty
 
--- the Tidal albums that were removed from clutter by hand (the album store's "dropped")
-readTidalDropped :: IO [AlbumKey]
+-- the Tidal albums that were removed from clutter by hand (the album store's "dropped");
+-- the store is read again only when the file has changed (every rebuild asks)
+{-# NOINLINE droppedCache #-}
+droppedCache :: IORef (Maybe (UTCTime, Set AlbumKey))
+droppedCache = unsafePerformIO (newIORef Nothing)
+
+readTidalDropped :: IO (Set AlbumKey)
 readTidalDropped = do
   store <- FT.tidalStorePath
   haveStore <- doesFileExist store
-  if haveStore then map T <$> FT.readTidalDropped store else pure []
+  if not haveStore
+    then pure mempty
+    else do
+      mt <- getModificationTime store
+      readIORef droppedCache >>= \case
+        Just (t, s) | t == mt -> pure s
+        _ -> do
+          s <- fromList . map T <$> FT.readTidalDropped store
+          writeIORef droppedCache (Just (mt, s))
+          pure s
 
 -- populate the aids for folders from the folder+id in each Album
 updateAMusicFolderAids :: Map AlbumKey Album -> Map Text (Int, Vector AlbumKey) -> Map Text (Int, Vector AlbumKey)

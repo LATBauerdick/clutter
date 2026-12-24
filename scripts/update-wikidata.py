@@ -25,6 +25,7 @@ import datetime as dt
 import glob
 import json
 import os
+import shutil
 import sys
 import time
 import urllib.error
@@ -170,7 +171,7 @@ def entries_from(rows, today):
 
 def write_store(store, backup):
     if backup and os.path.exists(STORE):
-        os.replace(STORE, STORE + ".bak")
+        shutil.copy2(STORE, STORE + ".bak")  # a copy: readers must always find the store
     tmp = STORE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(store, f, ensure_ascii=False, indent=0, sort_keys=True)
