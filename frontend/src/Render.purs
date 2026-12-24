@@ -727,19 +727,30 @@ render state =
       Just fs -> elem ("T" <> tid) fs
       Nothing -> tid == tidalId && elem "tidal.collection" a.albumTags -- an older backend
     ownTidalBtn = if tidalId == "" then [] else tidalBtn tidalId isGone
-    -- the heart after the rating stars (LATB 12-23): of the Tidal edition on show, on a
-    -- record's page the one ▶ plays; none where that is not Tidal, and none before the
-    -- details say which editions are favourites
+    -- the hearts after the rating stars (LATB 12-24): in front the edition on show's (on a
+    -- record's page the one ▶ plays), a click sets it or takes it off; behind it, staggered,
+    -- a second one where another edition of the album is a favourite, whatever version is on
+    -- show: a click opens Versions, where each edition has its own. No Tidal edition on
+    -- show: the second one alone. None before the details say which editions are favourites
     shownHeart
       | detail == Nothing = []
-      | otherwise = case state.version of
-          "" | isTidalAlbum -> ownTidalBtn
-             | recordTidal -> editionBtn recordBest
-             | useTidal -> ownTidalBtn
-             | otherwise -> []
-          "tidal" -> ownTidalBtn
-          v | verIsTidal -> editionBtn v
-            | otherwise -> []
+      | otherwise = shownTidalBtn <> (if null otherFavs then [] else
+          [ HH.button [ cls (if null shownTidalBtn then "av-heart av-heart-on" else "av-heart av-heart-on av-heart-behind"), HE.onClick \_ -> ShowTab "versions"
+                      , HP.title ((if length otherFavs == 1 then "Another edition is a Tidal favourite: " else "Other editions are Tidal favourites: ") <> S.joinWith ", " otherFavs <> ". Click: the versions, each with its own heart") ] [ HH.text "♥" ] ])
+    otherFavs = filter (_ /= shownEdition) favs
+    favs = fromMaybe [] (detail >>= _.xfavs)
+    shownEdition = case state.version of
+      "" | isTidalAlbum -> a.albumID
+         | recordTidal -> recordBest
+         | useTidal -> "T" <> tidalId
+         | otherwise -> ""
+      "tidal" -> "T" <> tidalId
+      v | verIsTidal -> v
+        | otherwise -> ""
+    shownTidalBtn
+      | shownEdition == "" = []
+      | shownEdition == "T" <> tidalId = ownTidalBtn
+      | otherwise = editionBtn shownEdition
     editionBtn k = tidalBtn (S.drop 1 k) (fromMaybe false (vinfo k >>= _.viGone))
     -- a shelf or box is shown under the artist (whereView); here only a location that is a link
     locLink = case a.albumLocation of

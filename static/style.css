@@ -1409,6 +1409,15 @@ button.av-vrow-name:hover { text-decoration: underline; }
 .av-heart:hover { color: #5b5bd6; }
 /* after the rating stars: a gap, so it is not taken for a sixth star */
 .av-heart-shown { margin-left: 18px; }
+/* the second heart, of another edition, peeks out behind the first: smaller, up and to the
+   right; the first has a white heart under it, so that an outline does not show through */
+.av-heart-shown { white-space: nowrap; }
+.av-heart-shown .av-heart { position: relative; z-index: 1; }
+.av-heart-shown .av-heart::before { position: relative; z-index: 1; }
+.av-heart-shown .av-heart:first-child:not(:last-child)::after { content: ""; position: absolute; left: 1px; top: 50%; width: 25px; height: 25px; transform: translateY(-50%); background: #fff; -webkit-mask: var(--heart) center / contain no-repeat; mask: var(--heart) center / contain no-repeat; --heart: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='black' stroke='black' stroke-width='2' stroke-linejoin='round'%3E%3Cpath d='M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 0 0 0-7.78z'/%3E%3C/svg%3E"); }
+.av-heart-shown .av-heart-behind { z-index: 0; margin-left: -15px; top: -4px; color: #8a8a90; }
+.av-heart-shown .av-heart-behind::before { width: 16px; height: 16px; }
+.av-heart-shown .av-heart-behind:hover { color: #5b5bd6; }
 .av-vrow-x { letter-spacing: 1px; }
 
 /* a version row is chosen by a click anywhere on it: a transparent button under the row,
