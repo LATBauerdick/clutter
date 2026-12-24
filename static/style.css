@@ -1343,7 +1343,7 @@ a.np-title:hover { color: #5b5bd6; }
 .av-versions .av-sect-head { margin-bottom: 0; }
 .av-vrow {
   display: grid;
-  grid-template-columns: 84px minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1.2fr) auto;
+  grid-template-columns: 84px minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1.2fr) 72px; /* the last one fixed (heart and ⋯): each row is a grid of its own, and an auto width moved the columns of a row with a heart */
   gap: 20px; align-items: center;
   padding: 13px 10px; border-bottom: 1px solid #e6e2da;
 }

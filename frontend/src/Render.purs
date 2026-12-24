@@ -32,7 +32,7 @@ import Data.String.Pattern (Pattern(..), Replacement(..))
 import Types (Album, VersionRef, AlbumRef, ReviewJ, Track, State, AlbumList(..), Action(..), SortOrder(..), pLocList)
 import RenderPlayer (hasNow, nowLink, renderBar, renderNow)
 import RenderTopMenu (renderSide, renderTop, renderTools, shownAlbums)
-import Quality (bestVersion)
+import Quality (bestVersion, tidalGone)
 
 render :: forall m0. State -> H.ComponentHTML Action () m0
 render state =
@@ -390,7 +390,7 @@ render state =
     commaSep xs = concat (mapWithIndex (\i x -> (if i == 0 then [] else [ HH.text ", " ]) <> [ x ]) xs)
     firstFormat f = S.trim (fromMaybe f (head (S.split (Pattern ",") f)))
     -- the album, or the Tidal album of this release, is off Tidal
-    isGone = elem "tidal.gone" a.albumTags
+    isGone = tidalGone a detail (fromMaybe "" a.albumTidal)
     -- the details from /api/albumxq, once they are there and belong to this album
     detail = case state.albumX of
       Just x | x.xid == a.albumID -> Just x
@@ -601,7 +601,7 @@ render state =
     useTidal = case playVer of
       "tidal" -> tidalPlays
       "" -> (tidalPlays && not isFile && not recordFile) || recordTidal
-      _ -> verIsTidal && not (maybe false (\v -> elem "tidal.gone" v.albumTags) state.verA)
+      _ -> verIsTidal && not (tidalGone a detail (S.drop 1 state.version))
     useFiles = case playVer of
       "tidal" -> false
       "" -> if recordFile then maybe false (\f -> fromMaybe true f.fvNode) playFile else not useTidal && hasFiles
@@ -709,12 +709,6 @@ render state =
           v | verIsTidal -> editionBtn v
             | otherwise -> []
     editionBtn k = tidalBtn (S.drop 1 k) (fromMaybe false (vinfo k >>= _.viGone))
-    -- what a Tidal row says under its name
-    tidalState tid gone since
-      | gone = "gone from Tidal" <> (if isFav tid then ", still a favourite" else "")
-      | isFav tid = "Tidal favourite" <> since
-      | tid == tidalId && elem "tidal.later" a.albumTags = "saved for later on Tidal"
-      | otherwise = "not a Tidal favourite"
     -- a shelf or box is shown under the artist (whereView); here only a location that is a link
     locLink = case a.albumLocation of
       Just loc | loc /= "" && whereIs == Nothing -> [ HH.a [ HP.href loc ] [ HH.text loc ] ]
@@ -847,6 +841,15 @@ render state =
           -- tracks and length, and the date added, of a version other than the page's own
           lenOf k = lenText (vinfo k >>= _.viSecs) (vinfo k >>= _.viTracks)
           addedOf k = maybe "" (\i -> if i.viAdded == "" then "" else "added " <> S.take 10 i.viAdded) (vinfo k)
+          -- a Tidal row, like a record's: "Tidal · 1971", under it the copyright line (which
+          -- tells the editions apart) and the date added. Favourite or not is the heart's to
+          -- say (LATB 12-23); gone from Tidal is in the name.
+          tidalName year gone = dots [ "Tidal", year, if gone then "gone from Tidal" else "" ]
+          tidalSub tid label title added =
+            line [ fromMaybe "" label, if title /= "" && title /= a.albumTitle then title else "", added
+                 , if tid == tidalId && elem "tidal.later" a.albumTags then "saved for later on Tidal" else "" ]
+          labelOf k = vinfo k >>= _.viLabel
+          titleOfVer k = maybe "" _.cvTitle (find (\v -> v.cvKey == k) allVersions)
           explicit = if maybe false _.afExplicit facts then "explicit" else ""
           ownActs = rowMenu a.albumID true isTidalAlbum
           ownBase = { vk: { k: a.albumID, l: a.albumFormat }, key: Just "", cover: a.albumCover
@@ -862,8 +865,8 @@ render state =
                      , acts: ownActs }
             | isTidalAlbum =
                 vrow { vk: ownBase.vk, key: ownBase.key, cover: ownBase.cover, tip: ownBase.tip
-                     , name: "Tidal" <> (if isGone then " · gone" else "")
-                     , sub: line [ tidalState tidalId isGone (maybe "" (\d -> if d == "" then "" else " since " <> S.take 10 d) a.albumAdded) ]
+                     , name: tidalName (yearOf a.albumReleased) isGone
+                     , sub: tidalSub tidalId (facts >>= _.afLabel) "" (maybe "" (\d -> if d == "" then "" else "added " <> S.take 10 d) a.albumAdded)
                      , qual: line [ fromMaybe "" (facts >>= _.afQuality), explicit ]
                              <> small (lenText (facts >>= _.afLength) (facts >>= _.afTracks))
                      , links: tidalLinks tidalId
@@ -889,8 +892,8 @@ render state =
             if not isTidalAlbum && hasTidal
               then [ vrow { vk: { k: tKey, l: "Tidal" }, key: Just "tidal", cover: shownCover tKey
                           , tip: "The Tidal album: its tracks, quality and ▶ · " <> tKey
-                          , name: "Tidal" <> (if isGone then " · gone" else "")
-                          , sub: line [ tidalState tidalId isGone "" ]
+                          , name: tidalName (verYear tKey) isGone
+                          , sub: tidalSub tidalId (labelOf tKey) (titleOfVer tKey) (addedOf tKey)
                           , qual: line [ fromMaybe "" (facts >>= _.afQuality) ] <> small (lenOf tKey)
                           , links: tidalLinks tidalId <> [ page tKey ]
                           , acts: ownTidalBtn <> rowMenu tKey tidalHeld tidalHeld } ]
@@ -940,11 +943,13 @@ render state =
             -- so is another Tidal edition, held or not: picking it takes it in
             vrow { vk, key: if (held && letter == "D") || letter == "T" then Just v.cvKey else Nothing, cover: shownCover v.cvKey
                  , tip: if held then v.cvTitle <> " — " <> v.cvArtist <> " · " <> v.cvKey else v.cvKey <> ": linked; clutter has no details of it"
-                 , name: dots [ kind, if held then yearOf v.cvReleased else "" ]
-                 , sub: line [ if held then (if v.cvTitle /= a.albumTitle then v.cvTitle else "")
+                 , name: if letter == "T" then tidalName (if held then yearOf v.cvReleased else "") (tidalGone a detail (S.drop 1 v.cvKey))
+                         else dots [ kind, if held then yearOf v.cvReleased else "" ]
+                 , sub: if held && letter == "T" then tidalSub (S.drop 1 v.cvKey) (labelOf v.cvKey) v.cvTitle (addedOf v.cvKey) else
+                        line [ if held then (if v.cvTitle /= a.albumTitle then v.cvTitle else "")
                                else if letter == "T" then "no details yet — click the name to fetch them from Tidal"
                                else "linked only: no tracks or quality here"
-                             , if held && letter == "T" then tidalState (S.drop 1 v.cvKey) (maybe false (\i -> fromMaybe false i.viGone) (vinfo v.cvKey)) "" else addedOf v.cvKey ]
+                             , addedOf v.cvKey ]
                  , qual: line [ fromMaybe "" (vinfo v.cvKey >>= _.viQuality) ] <> small (lenOf v.cvKey)
                  , links: place <> (if letter == "T" then tidalLinks (S.drop 1 v.cvKey) else openLink vk linkName) <> (if held then [ page v.cvKey ] else [])
                  , acts: (if letter == "T" then maybe [] (\i -> tidalBtn (S.drop 1 v.cvKey) (fromMaybe false i.viGone)) (vinfo v.cvKey) else [])

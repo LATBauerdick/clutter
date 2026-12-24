@@ -345,6 +345,7 @@ data AlbumXJ = AlbumXJ
   , xname :: AlbumKey -- the album's name: its C id, or the key itself for an album of one version
   , xvinfo :: [VInfo] -- what clutter holds of each other version: for its row in the Versions tab
   , xfavs :: [AlbumKey] -- the Tidal albums among the page's own and its versions that are Tidal favourites, each by its own state
+  , xgone :: [AlbumKey] -- those that are gone from Tidal, each by its own state (the album's tags are those of all its versions)
   }
   deriving (Show, Generic)
 instance ToJSON AlbumXJ
@@ -356,6 +357,7 @@ data VInfo = VInfo
   , viTracks :: Maybe Int
   , viSecs :: Maybe Int
   , viQuality :: Maybe Text -- a Tidal album's ("Hi-Res lossless") or the files' ("FLAC 24/96")
+  , viLabel :: Maybe Text -- a Tidal album's copyright line, "© 2012 UMG Recordings, Inc."
   , viAdded :: Text
   , viFav :: Bool -- a Tidal album among the Tidal favourites
   , viGone :: Bool -- a Tidal album that is off Tidal
@@ -1036,17 +1038,22 @@ clutterServer sd =
                     J j -> qualityOf j
                     T _ -> afQuality f
                     _ -> Nothing
+                , viLabel = case k of
+                    T _ -> afLabel f
+                    _ -> Nothing
                 , viAdded = albumAdded b
                 , viFav = "tidal.collection" `elem` ownTags
                 , viGone = "tidal.gone" `elem` ownTags
                 }
+        -- the Tidal albums of the page (its own, its versions, the one it names) whose own tags have t
+        tidalsWith t a = [k | k@(T _) <- ordNub (i : others <> maybe [] (\n -> [T n]) (albumTidal a >>= readMaybe . toString . TX.strip)), t `elem` maybe [] albumTags (M.lookup k base)]
         -- the album strips show an album once: the first of its versions in each strip
         once rs = ordNubOn (nameOf ly . rId) rs
         onceRel r = r{relByArtist = once (relByArtist r), relSimilar = once (relSimilar r)}
     pure $ case M.lookup i am of
-      Just a -> AlbumXJ{xnode = onNode, xid = i, xfacts = facts a, xrelated = onceRel (related am a), xloc = M.lookup i lcs, xlocs = otherLocs, xfiles = map (\f -> case fvKey f of J j -> f{fvQuality = qualityOf j, fvNode = onNodeOf j}; _ -> f) (filesOf ly am a), xcandidates = filter ((`notElem` excl) . cvKey) (candidatesFor ly am a), xstreams = filter isStreamKey others, xof = versionOf, xnotsame = mapMaybe (fmap candV . (`M.lookup` am)) excl, xversions = map versionV others, xlead = rowOf ly i, xleadSet = Set.member (nameOf ly i) (lyLeadSet ly), xmembers = let ms = filter (not . removed) (membersOf ly i) in if length ms > 1 then ms else [], xrefs = lyRefs ly i, xquality = case i of J j -> qualityOf j; _ -> Nothing, xname = nameOf ly i, xvinfo = [vinfo k b | k <- others, Just b <- [M.lookup k am]], xfavs = [k | k@(T _) <- ordNub (i : others <> maybe [] (\n -> [T n]) (albumTidal a >>= readMaybe . toString . TX.strip)), "tidal.collection" `elem` maybe [] albumTags (M.lookup k base)]}
+      Just a -> AlbumXJ{xnode = onNode, xid = i, xfacts = facts a, xrelated = onceRel (related am a), xloc = M.lookup i lcs, xlocs = otherLocs, xfiles = map (\f -> case fvKey f of J j -> f{fvQuality = qualityOf j, fvNode = onNodeOf j}; _ -> f) (filesOf ly am a), xcandidates = filter ((`notElem` excl) . cvKey) (candidatesFor ly am a), xstreams = filter isStreamKey others, xof = versionOf, xnotsame = mapMaybe (fmap candV . (`M.lookup` am)) excl, xversions = map versionV others, xlead = rowOf ly i, xleadSet = Set.member (nameOf ly i) (lyLeadSet ly), xmembers = let ms = filter (not . removed) (membersOf ly i) in if length ms > 1 then ms else [], xrefs = lyRefs ly i, xquality = case i of J j -> qualityOf j; _ -> Nothing, xname = nameOf ly i, xvinfo = [vinfo k b | k <- others, Just b <- [M.lookup k am]], xfavs = tidalsWith "tidal.collection" a, xgone = tidalsWith "tidal.gone" a}
       -- not in the collection (an album made up from a play): no details
-      Nothing -> AlbumXJ{xnode = False, xid = i, xfacts = AlbumFacts Nothing Nothing Nothing Nothing Nothing Nothing False [] Nothing [], xrelated = noRelated, xloc = Nothing, xlocs = [], xfiles = [], xcandidates = [], xstreams = [], xof = Nothing, xnotsame = [], xversions = [], xlead = i, xleadSet = False, xmembers = [], xrefs = [], xquality = Nothing, xname = i, xvinfo = [], xfavs = []}
+      Nothing -> AlbumXJ{xnode = False, xid = i, xfacts = AlbumFacts Nothing Nothing Nothing Nothing Nothing Nothing False [] Nothing [], xrelated = noRelated, xloc = Nothing, xlocs = [], xfiles = [], xcandidates = [], xstreams = [], xof = Nothing, xnotsame = [], xversions = [], xlead = i, xleadSet = False, xmembers = [], xrefs = [], xquality = Nothing, xname = i, xvinfo = [], xfavs = [], xgone = []}
 
   serveAlbumtq :: AlbumKey -> Maybe Text -> Maybe Text -> AppM AlbumTJ
   serveAlbumtq i mrefresh msource = do

@@ -146,7 +146,7 @@ type AlbumFacts = { afLength :: Maybe Int -- seconds
                   , afArtists :: Maybe (Array TidalArtist) -- the artists of its Tidal album; an older backend has none
                   }
 -- a version of the album, for its row in the Versions tab
-type VInfo = { viKey :: String, viCover :: String, viTracks :: Maybe Int, viSecs :: Maybe Int, viQuality :: Maybe String, viAdded :: String, viFav :: Maybe Boolean, viGone :: Maybe Boolean }
+type VInfo = { viKey :: String, viCover :: String, viTracks :: Maybe Int, viSecs :: Maybe Int, viQuality :: Maybe String, viLabel :: Maybe String, viAdded :: String, viFav :: Maybe Boolean, viGone :: Maybe Boolean }
 -- a name with its Tidal artist id
 type TidalArtist = { taName :: String, taId :: Int }
 type AlbumRef =   { rId :: String
@@ -181,6 +181,7 @@ type AlbumXJ =    { xid :: String
                   , xquality :: Maybe String -- a file album: its files' quality, once its tracks are in the cache ("FLAC 24/96")
                   , xname :: Maybe String -- the album's name: its C id, or the key itself for an album of one version
                   , xfavs :: Maybe (Array String) -- the Tidal albums of the page (its own, its versions) that are Tidal favourites, each by its own state
+                  , xgone :: Maybe (Array String) -- those that are gone from Tidal, each by its own state; an older backend has none
                   , xvinfo :: Maybe (Array VInfo) -- what clutter holds of each other version (the Versions tab); an older backend has none
                   }
 -- /api/albumrefq: one Discogs reference with what Discogs says (Nothing: rfError says why)
