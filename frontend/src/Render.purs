@@ -327,7 +327,7 @@ render state =
     HH.div [ cls "album-view av" ]
       [ HH.div [ cls "av-hero" ]
         [ HH.a [ HP.href a.albumURL, cls "av-cover" ]
-            [ HH.img [ HP.src heroCover, HP.alt "cover image" ] ]
+            [ HH.img [ HP.src (largeCover heroCover), HP.alt "cover image" ] ]
         , HH.div [ cls "av-head" ]
           [ HH.p [ cls "av-date" ] [ HH.text (S.joinWith " · " (filter (_ /= "") [ albumDate, fromMaybe "" ownKind ])) ]
           , HH.h1 [ cls "av-title" ] [ HH.text a.albumTitle ]
@@ -368,6 +368,9 @@ render state =
                 ([ HH.text label ] <> case n of
                    Just k | k > 0 -> [ HH.small_ [ HH.text (show k) ] ]
                    _ -> [])
+    -- Tidal's covers are held at 320 px for the lists; the large one is asked for at 1280
+    largeCover u = if S.contains (Pattern "//resources.tidal.com/images/") u
+                     then replaceAll (Pattern "/320x320.jpg") (Replacement "/1280x1280.jpg") u else u
     -- the large cover follows the version on show, where clutter holds that version
     -- (the linked Tidal album is on show as "tidal", not by its key)
     heroCover = case vinfo (if state.version == "tidal" then "T" <> tidalId else state.version), state.verA of
