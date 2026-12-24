@@ -1247,9 +1247,18 @@ clutterServer sd =
         selfKind s = isStreamKey i && sameKind s i
         -- a Tidal album that is linked is taken into clutter at once (12-22): its row in
         -- Versions has its cover, quality and tracks, and it can be shown and played
+        -- One that was removed from clutter comes back: linking it by hand says so (only
+        -- opening it by its id does not)
         takeIn s = case s of
-          T n | M.notMember s am -> void (takeTidal False n)
+          T n | M.notMember s am -> do
+            removed <- liftIO readTidalDropped
+            if Set.member s removed then untakeTidal n else void (takeTidal False n)
           _ -> pass
+        untakeTidal n = do
+          ran <- liftIO . try . withStoreLock $ readProcessWithExitCode "python3" ["scripts/update-tidal-albums.py", "--undrop", show n] ""
+          case ran :: Either SomeException (ExitCode, String, String) of
+            Right (ExitSuccess, _, _) -> void envTidalReload
+            _ -> liftIO $ hPutStrLn stderr ("could not take back T" <> show n)
     case (M.lookup i am, mref >>= parseStreamRef, mop) of
       _ | not (lyFormat ly) -> pure $ answer False notAlbumFormat
       (Nothing, _, _) -> pure $ answer False "Not in clutter"
