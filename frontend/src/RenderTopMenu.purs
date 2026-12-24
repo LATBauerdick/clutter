@@ -43,6 +43,12 @@ inList state = case state.listName of
   AlbumList Nothing -> false
   _ -> true
 
+-- the saved focuses of the sidebar: All with that focus
+savedFocuses :: Array { name :: String, tip :: String, ffs :: Array (Tuple String Boolean) }
+savedFocuses =
+  [ { name: "Never-played vinyl", tip: "All albums never played, on vinyl"
+    , ffs: [ Tuple "played.never" true, Tuple "format.vinyl" true ] } ]
+
 -- the sidebar: collection lists, then folds: my tags, the play log, the server, the records
 -- (cubes and shelves) and the other locations. A drawer on a narrow screen. The genre
 -- folders are gone (2026-11-27): the curated tags replaced them.
@@ -89,8 +95,7 @@ renderSide state =
               [ HH.text n ]
   group title ns = if null ns then [] else [ HH.h4_ [ HH.text title ] ] <> map item ns
   -- saved focuses, under the Library: All with that focus; lit while it is on show
-  saved = [ { name: "Never-played vinyl", tip: "All albums never played, on vinyl"
-            , ffs: [ Tuple "played.never" true, Tuple "format.vinyl" true ] } ]
+  saved = savedFocuses
   onSaved s = inList state && state.menu.ln == "All" && state.menu.ffs == s.ffs
   savedViews = map (\s -> HH.button [ cls (if onSaved s then "nav-item nav-on" else "nav-item")
                                     , HE.onClick \_ -> ShowSaved s.ffs, HP.title s.tip ]
@@ -300,14 +305,14 @@ rowsNoun state k =
 -- the list toolbar: the focus as chips, the tag picker, a saved focus, sort and order
 renderTools :: forall m. State -> H.ComponentHTML Action () m
 renderTools state =
-  HH.div [ cls "tools" ] $
+  HH.div [ cls (if hiding then "tools tools-focus" else "tools") ] $
     map chip ffs
     <> [ HH.span [ cls "pop-anchor" ]
            [ HH.button [ cls "pill", HE.onClick \_ -> TogglePop "focus" ] [ HH.text "+ Focus" ]
            , HH.div [ cls (pop "focus" <> " pop-focus") ] focusPicker
            ]
        ]
-    <> (if null ffs then [] else [ HH.button [ cls "pill", HE.onClick \_ -> SetFocus [] ] [ HH.text "Clear" ] ])
+    <> (if null ffs then [] else [ HH.button [ cls "pill pill-all", HE.onClick \_ -> SetFocus [], HP.title "Take the focus off: show every album of this list" ] [ HH.text "Show all" ] ])
     <> [ HH.span [ cls "grow" ] []
        , HH.button [ cls "pill", HE.onClick \_ -> ToggleCardSize, HP.title "Small or large covers" ]
                    [ HH.text ("Covers: " <> (if state.smallCards then "small" else "large")) ]
@@ -345,6 +350,11 @@ renderTools state =
           ])
   where
   ffs = state.menu.ffs
+  -- The focus goes along from list to list and over a reload, and was overlooked several
+  -- times: albums seemed to be lost (LATB, 2026-12-23). So the toolbar is orange while it hides some.
+  -- Not on a view of the sidebar that is a focus itself (My tags, a saved focus).
+  hiding = not (null ffs) && not (state.menu.ln == "All" && ( any (\s -> s.ffs == ffs) savedFocuses
+                                                          || any (\c -> ffs == [ Tuple c.ctTag true ]) state.curated ))
   nsel = Set.size state.selected
   pop p = if state.menuOpen == Just p then "pop pop-open" else "pop"
   -- a tag of the focus: a click on its name flips has / has not, × takes it out

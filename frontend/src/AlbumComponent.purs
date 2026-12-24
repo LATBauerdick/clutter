@@ -725,22 +725,18 @@ handleAction = case _ of
         when (cur == Just aid) (showAlbum aid)
         H.modify_ _ { notice = Just i }
       Left _ -> H.modify_ _ { notice = Just "Add to Tidal: no answer" }
-  -- "♥ Tidal" on a version row: off the Tidal favourites (a write to the Tidal account, so
-  -- asked first); then the page again, on the tab it was
+  -- "♥ Tidal" on a version row: off the Tidal favourites (a write to the Tidal account; not
+  -- asked first: LATB 12-23; the empty heart puts it back, unless it is gone from Tidal); then the page again, on the tab it was
   TidalUnfav aid tid -> do
-    H.modify_ _ { menuOpen = Nothing }
-    t <- titleOf aid
-    ok <- H.liftAff (confirmBox ("Take Tidal album " <> tid <> " (" <> t <> ") off your Tidal favourites?\n\nThis changes your Tidal account. clutter keeps the album and its plays."))
-    when ok do
-      H.modify_ _ { notice = Just "Taking it off the Tidal favourites…" }
-      api <- H.gets _.apiUrl
-      r <- H.liftAff $ getUrl (api <> "tidaladd/" <> tid <> "?op=remove")
-      case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String, reqResult :: Int } of
-        Right { reqInfo: i } -> do
-          cur <- H.gets (map _.albumID <<< _.album)
-          when (cur == Just aid) (showAlbum aid)
-          H.modify_ _ { notice = Just i }
-        Left _ -> H.modify_ _ { notice = Just "Tidal favourites: no answer" }
+    H.modify_ _ { menuOpen = Nothing, notice = Just "Taking it off the Tidal favourites…" }
+    api <- H.gets _.apiUrl
+    r <- H.liftAff $ getUrl (api <> "tidaladd/" <> tid <> "?op=remove")
+    case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String, reqResult :: Int } of
+      Right { reqInfo: i } -> do
+        cur <- H.gets (map _.albumID <<< _.album)
+        when (cur == Just aid) (showAlbum aid)
+        H.modify_ _ { notice = Just i }
+      Left _ -> H.modify_ _ { notice = Just "Tidal favourites: no answer" }
   -- × › "Remove this edition" on a Tidal row: the edition leaves clutter (the store's
   -- "dropped"); the log still has it as this album's version, so its plays stay with the
   -- album. Then the album's page again (its row, if the edition removed was the page's own).
