@@ -329,7 +329,7 @@ render state =
         [ HH.a [ HP.href a.albumURL, cls "av-cover" ]
             [ HH.img [ HP.src heroCover, HP.alt "cover image" ] ]
         , HH.div [ cls "av-head" ]
-          [ HH.p [ cls "av-date" ] [ HH.text (albumDate <> maybe "" (" · " <> _) (facts >>= _.afKind)) ]
+          [ HH.p [ cls "av-date" ] [ HH.text (S.joinWith " · " (filter (_ /= "") [ albumDate, fromMaybe "" ownKind ])) ]
           , HH.h1 [ cls "av-title" ] [ HH.text a.albumTitle ]
           , HH.p [ cls "av-artist" ] (case filter (\r -> r.arName /= "") (fromMaybe [] a.albumArtists) of
                                         [] -> [ HH.text artistNames ]
@@ -406,13 +406,17 @@ render state =
       _, _, _ -> d
     -- the album's date is its earliest version's: a 2014 reissue of a 1973 album reads
     -- "1973 · this edition 2014" (the versions' years are in the Versions tab)
-    ownDate = fromMaybe a.albumReleased (facts >>= _.afReleased)
+    -- Tidal's full date and kind only on a Tidal album's page: a record's or file album's
+    -- Tidal album may be another edition (LATB 12-24)
+    ownDate = if isTidalAlbum then fromMaybe a.albumReleased (facts >>= _.afReleased) else a.albumReleased
+    ownKind = if isTidalAlbum then facts >>= _.afKind else Nothing
     yearNum d = case fromString (S.take 4 d) of
       Just y | y > 0 -> Just y
       _ -> Nothing
     firstYear = minimum (mapMaybe yearNum ([ ownDate ] <> map _.cvReleased (fromMaybe [] (detail >>= _.xversions))))
     albumDate = case firstYear, yearNum ownDate of
       Just f, Just o | f < o -> show f <> " · this edition " <> longDate ownDate
+      Just f, Nothing -> show f -- no year of its own: its versions' earliest
       _, _ -> longDate ownDate
     months = [ "January", "February", "March", "April", "May", "June", "July"
              , "August", "September", "October", "November", "December" ]
