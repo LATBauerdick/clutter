@@ -669,7 +669,8 @@ render state =
         , row "Rating" (map (\i -> HH.button [ cls (if i <= rating then "av-star av-star-on" else "av-star")
                                              , HE.onClick \_ -> RateAlbum a.albumID (if i == rating then 0 else i)
                                              , HP.title (if i == rating then "Take the rating off" else "Rate " <> show i <> "★") ]
-                                             [ HH.text (if i <= rating then "★" else "☆") ]) (range 1 5))
+                                             [ HH.text (if i <= rating then "★" else "☆") ]) (range 1 5)
+                         <> (if null shownHeart then [] else [ HH.span [ cls "av-heart-shown" ] shownHeart ]))
         ]
     -- the rating from the rated.* tags ("rated.****": 4), 0 if none
     rating = fromMaybe 0 (maximum (mapMaybe (\t -> S.stripPrefix (Pattern "rated.*") t <#> \r -> 1 + S.length r) a.albumTags))
@@ -694,6 +695,20 @@ render state =
       Just fs -> elem ("T" <> tid) fs
       Nothing -> tid == tidalId && elem "tidal.collection" a.albumTags -- an older backend
     ownTidalBtn = if tidalId == "" then [] else tidalBtn tidalId isGone
+    -- the heart after the rating stars (LATB 12-23): of the Tidal edition on show, on a
+    -- record's page the one ▶ plays; none where that is not Tidal, and none before the
+    -- details say which editions are favourites
+    shownHeart
+      | detail == Nothing = []
+      | otherwise = case state.version of
+          "" | isTidalAlbum -> ownTidalBtn
+             | recordTidal -> editionBtn recordBest
+             | useTidal -> ownTidalBtn
+             | otherwise -> []
+          "tidal" -> ownTidalBtn
+          v | verIsTidal -> editionBtn v
+            | otherwise -> []
+    editionBtn k = tidalBtn (S.drop 1 k) (fromMaybe false (vinfo k >>= _.viGone))
     -- what a Tidal row says under its name
     tidalState tid gone since
       | gone = "gone from Tidal" <> (if isFav tid then ", still a favourite" else "")

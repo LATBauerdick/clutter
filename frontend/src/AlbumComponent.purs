@@ -722,7 +722,8 @@ handleAction = case _ of
       Right { reqInfo: i } -> do
         -- the page again (on the tab it was), so that every row has its new state
         cur <- H.gets (map _.albumID <<< _.album)
-        when (cur == Just aid) (showAlbum aid)
+        ver <- H.gets _.version -- the version on show stays: the heart by the stars is its own
+        when (cur == Just aid) (showAlbumAt ver aid)
         H.modify_ _ { notice = Just i }
       Left _ -> H.modify_ _ { notice = Just "Add to Tidal: no answer" }
   -- "♥ Tidal" on a version row: off the Tidal favourites (a write to the Tidal account; not
@@ -734,7 +735,8 @@ handleAction = case _ of
     case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String, reqResult :: Int } of
       Right { reqInfo: i } -> do
         cur <- H.gets (map _.albumID <<< _.album)
-        when (cur == Just aid) (showAlbum aid)
+        ver <- H.gets _.version -- the version on show stays: the heart by the stars is its own
+        when (cur == Just aid) (showAlbumAt ver aid)
         H.modify_ _ { notice = Just i }
       Left _ -> H.modify_ _ { notice = Just "Tidal favourites: no answer" }
   -- × › "Remove this edition" on a Tidal row: the edition leaves clutter (the store's
