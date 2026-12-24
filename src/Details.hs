@@ -49,11 +49,14 @@ data TFacts = TFacts
   , tfArtists :: [TidalArtist] -- the album's artists with their Tidal ids
   }
 
+-- a looked-up length: the release's own (from Discogs), or that of the Tidal album it names
+data Looked = Looked {lkOwn :: Bool, lkSecs :: Maybe Int, lkTracks :: Maybe Int}
+
 data DetailStore = DetailStore
   { dsDiscogs :: Map Int DFacts -- by Discogs release id
   , dsTidal :: Map Int TFacts -- by Tidal album id
   , dsCached :: Map Int (Maybe Int, Maybe Int) -- by Discogs release id: seconds, summed from its cached tracks
-  , dsLengths :: Map Int (Maybe Int, Maybe Int) -- by Discogs release id: seconds, tracks (album-lengths.json)
+  , dsLengths :: Map Int Looked -- by Discogs release id (album-lengths.json)
   , dsJellyfin :: Map Text Int -- by Jellyfin album id: seconds (jellyfin-albums.json)
   }
 
@@ -207,9 +210,9 @@ readDetailStore = DetailStore <$> readDiscogs <*> readTidal <*> readCached <*> r
 
 -- Playing times of the Discogs releases that the Tidal album store does not cover, looked up
 -- by scripts/update-lengths.py: ~/Sync/clutter/album-lengths.json (CLUTTER_ALBUM_LENGTHS
--- overrides), {"releases": {"<id>": {"secs": …, "tracks": …}}}; secs is null where Discogs
+-- overrides), {"releases": {"<id>": {"secs": …, "tracks": …, "source": "discogs" | "tidal:<id>"}}}; secs is null where Discogs
 -- has no durations. A missing or unreadable store means no lengths from it, no error.
-readLengths :: IO (Map Int (Maybe Int, Maybe Int))
+readLengths :: IO (Map Int Looked)
 readLengths = do
   fn <-
     lookupEnv "CLUTTER_ALBUM_LENGTHS" >>= \case
@@ -232,13 +235,14 @@ readLengths = do
                   , Just e <- [parseMaybe entry x]
                   ]
           hPutStrLn stderr $
-            "lengths: " <> show (M.size (M.filter (isJust . fst) m)) <> "/" <> show (M.size m)
+            "lengths: " <> show (M.size (M.filter (isJust . lkSecs) m)) <> "/" <> show (M.size m)
           pure m
  where
   releases :: Value -> Parser (Map Text Value)
   releases = withObject "album lengths" (\o -> o .:? "releases" .!= M.empty)
-  entry :: Value -> Parser (Maybe Int, Maybe Int)
-  entry = withObject "length" $ \o -> (,) <$> (mfilter (> 0) <$> o .:? "secs") <*> o .:? "tracks"
+  entry :: Value -> Parser Looked
+  entry = withObject "length" $ \o ->
+    Looked . not . T.isPrefixOf "tidal:" <$> o .:? "source" .!= "" <*> (mfilter (> 0) <$> o .:? "secs") <*> o .:? "tracks"
 
 -- The length and track count of a Discogs release from the page's details cache (Tracks,
 -- album-details/D<id>.json); the length is the sum of its track durations, if Discogs gave one
@@ -283,8 +287,8 @@ lengthTags = \case
 factsFor :: DetailStore -> Album -> AlbumFacts
 factsFor ds a =
   AlbumFacts
-    { afLength = ownSecs <|> (if sameTracks then tf >>= tfLength else Nothing) <|> files
-    , afTracks = ownTracks <|> (if isJust ownSecs then Nothing else tf >>= tfTracks)
+    { afLength = ownSecs <|> (if sameTracks then tidalSecs else Nothing) <|> files
+    , afTracks = ownTracks <|> (if isJust ownSecs then Nothing else tidalTracks)
     , afQuality = tf >>= tfQuality
     , afLabel = (df >>= dfLabel) <|> (tf >>= tfCopyright)
     , afReleased = tf >>= tfReleased
@@ -306,13 +310,20 @@ factsFor ds a =
   -- may be another edition (Gainsbourg's "Live": 20 tracks on vinyl, 29 on Tidal)
   (ownSecs, ownTracks) = case albumID a of
     D n ->
-      let looked = M.lookup n (dsLengths ds)
-          cached = M.lookup n (dsCached ds)
-       in ((looked >>= fst) <|> (cached >>= fst), (looked >>= snd) <|> (cached >>= snd))
+      let cached = M.lookup n (dsCached ds)
+          own = mfilter lkOwn looked
+       in ((cached >>= fst) <|> (own >>= lkSecs), (cached >>= snd) <|> (own >>= lkTracks))
     J i -> (M.lookup i (dsJellyfin ds), Nothing)
     _ -> (Nothing, Nothing)
-  -- Tidal's playing time stands in for a missing one, but not where the track counts differ
-  sameTracks = isNothing ownTracks || ownTracks == (tf >>= tfTracks)
+  looked = case albumID a of
+    D n -> M.lookup n (dsLengths ds)
+    _ -> Nothing
+  -- its Tidal album's, from the album store or as looked up: they stand in for missing ones,
+  -- but the playing time not where the track counts differ
+  tidalLooked = mfilter (not . lkOwn) looked
+  tidalSecs = (tf >>= tfLength) <|> (tidalLooked >>= lkSecs)
+  tidalTracks = (tf >>= tfTracks) <|> (tidalLooked >>= lkTracks)
+  sameTracks = isNothing ownTracks || ownTracks == tidalTracks
   -- the files' playing time: the album's own, or that of the file album a release names
   files = case albumID a of
     J i -> M.lookup i (dsJellyfin ds)
