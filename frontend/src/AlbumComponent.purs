@@ -102,7 +102,7 @@ looksLikeId q = case S.take 1 q of
   "T" -> digits
   "A" -> digits
   "Q" -> length q > 1 && all (\c -> (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') rest
-  "C" -> length q == 7 && all (\c -> (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) rest
+  "C" -> (length q == 7 || length q == 9) && all (\c -> (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) rest
   "J" -> length q == 33 && all (\c -> (c >= 'a' && c <= 'f') || (c >= '0' && c <= '9')) rest
   _ -> false
   where

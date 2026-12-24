@@ -1,6 +1,7 @@
 {-# LANGUAGE DeriveGeneric #-}
 -- {-# LANGUAGE NoImplicitPrelude, OverloadedStrings #-}
 {-# LANGUAGE InstanceSigs #-}
+{-# LANGUAGE LambdaCase #-}
 
 module Types (
   Tidal (..),
@@ -29,6 +30,9 @@ module Types (
   rowOfName,
   nameOf,
   versionsOfKey,
+  allVersionsOf,
+  albumOfId,
+  heldKey,
   envGetEnvr,
   envGetDiscogs,
   envGetListName,
@@ -50,9 +54,9 @@ import Servant (FromHttpApiData (..))
 -- Location field ("T12571482 A206349046"): D6715388, T283130328, A1556465220, J…
 -- A Jellyfin id is its item id, 32 hex digits (kept in lower case), not a number.
 -- Q is a Qobuz album id (letters and digits): a stream a release can have, not an album clutter lists.
--- C is an album's own id once it has two or more versions (docs/album-layer-plan.md ›
--- Ids): 6 characters from 0-9 and a-z without i l o u. It lives in the log and the
--- server only; pages and lists name an album by a version key (AlbumLayer).
+-- C is an album's own id, characters from 0-9 and a-z without i l o u: 6 of them for the
+-- ids given to albums of two or more versions until 12-2026, 8 for an id computed from the
+-- key of the album's first version (AlbumLayer.computedId; docs/slice-13-plan.md).
 data AlbumKey = D Int | T Int | A Int | J Text | Q Text | C Text
   deriving (Eq, Ord, Generic)
 
@@ -65,11 +69,11 @@ keyText k = case k of
   Q i -> "Q" <> i
   C i -> "C" <> i
 
--- "D123", "T123", "A123", "J<32 hex digits>", "C<6 id characters>"; a bare number is a
+-- "D123", "T123", "A123", "J<32 hex digits>", "C<6 or 8 id characters>"; a bare number is a
 -- Discogs release (old links)
 parseKey :: Text -> Maybe AlbumKey
 parseKey t = case T.uncons t of
-  Just ('C', n) | T.length n == 6 && T.all (`elem` ("0123456789abcdefghjkmnpqrstvwxyz" :: String)) n -> Just (C n)
+  Just ('C', n) | T.length n `elem` [6, 8] && T.all (`elem` ("0123456789abcdefghjkmnpqrstvwxyz" :: String)) n -> Just (C n)
   Just ('C', _) -> Nothing
   Just ('D', n) -> D <$> num n
   Just ('T', n) -> T <$> num n
@@ -165,17 +169,22 @@ data Env = Env
   }
 
 -- The album layer as the server uses it (Collection.buildLayer; docs/album-layer-plan.md).
--- An album is named by its C id, or by its one version's key. Its row in every list but a
--- shelf is its lead version's key.
+-- Every album is named by its C id: the one in the log, or, for an album of one version the
+-- log gives none, the computed one (AlbumLayer.idOfKey). Its row in every list but a shelf
+-- is its lead version's key.
 data Layer = Layer
   { lyFormat :: Bool -- the log is in the album format (it has the format line)
   , lyName :: Map AlbumKey AlbumKey -- every key clutter holds -> its album's name
   , lyRow :: Map AlbumKey AlbumKey -- a key clutter holds whose album's row is another key -> that key
-  , lyVersions :: Map AlbumKey [AlbumKey] -- an album with a C id -> its versions in the log, held or not; those held first, the lead first
+  , lyVersions :: Map AlbumKey [AlbumKey] -- every album -> its versions, held or not (a stream only in the log); those held first, the lead first
   , lyKeep :: Map AlbumKey Bool -- an album's keep mark, by name
-  , lyApple :: Map AlbumKey [AlbumKey] -- an album (by name) -> the Apple Music albums that its Tidal albums name through the store's lookup and that are no version in the log: versions all the same (LATB 12-24), to be written to the log with slice 13
+  , lyApple :: Map AlbumKey [AlbumKey] -- an album (by name) -> the Apple Music albums that its Tidal albums name through the store's lookup and that are no version in the log: versions all the same (LATB 12-24). Not one that Tidal albums of several albums name, nor one taken off by hand (a split line)
   , lyStandIns :: Map AlbumKey [AlbumKey] -- an album -> the stand-in releases clutter holds that the log reads as one of its versions
-  , lyIds :: Set AlbumKey -- every C id the log has used (a new one must be none of them)
+  , lyIds :: Set AlbumKey -- every C id in the log
+  , lyFormer :: Map AlbumKey AlbumKey -- an id that names no album any more (merged, or the computed id of a version that joined another album) -> the album it leads to
+  , lyIdOf :: AlbumKey -> AlbumKey -- the album of any version key, held or not
+  , lyCanon :: AlbumKey -> AlbumKey -- the key a version is known by now (moves, aliases)
+  , lyMark :: AlbumKey -> AlbumKey -- what a mark, tag or rating is written against: the version's key while it is the album's only one in the log (it follows that version if it is taken off later, LATB 11-27), else the album's id
   , lyPlay :: PlayEvent -> Maybe AlbumKey -- the album a play counts for, if clutter holds its version
   , lyLeadSet :: Set AlbumKey -- the albums (by name) whose lead a lead line names, not the rule
   , lyRated :: Bool -- the log has a rate line: ratings are clutter's, seeded from Discogs
@@ -189,17 +198,34 @@ rowOf ly k = M.findWithDefault k k (lyRow ly)
 
 -- the row of an album by its name (Layer.lyPlay gives names): its lead's key
 rowOfName :: Layer -> AlbumKey -> AlbumKey
-rowOfName ly n = case M.lookup n (lyVersions ly) of
+rowOfName ly n = case M.lookup (albumOfId ly n) (lyVersions ly) of
   Just (l : _) -> rowOf ly l
   _ -> rowOf ly n
 
--- an album's name (C id or a key) for a key clutter holds
+-- the album an id names now (a former id: the album it leads to)
+albumOfId :: Layer -> AlbumKey -> AlbumKey
+albumOfId ly n
+  | M.member n (lyVersions ly) = n
+  | otherwise = M.findWithDefault n n (lyFormer ly)
+
+-- what a request names, as a version key: an album's id is its row's key
+heldKey :: Layer -> AlbumKey -> AlbumKey
+heldKey ly = \case
+  k@(C _) -> rowOfName ly k
+  k -> k
+
+-- an album's name (its C id) for a key clutter holds
 nameOf :: Layer -> AlbumKey -> AlbumKey
 nameOf ly k = M.findWithDefault k k (lyName ly)
 
 -- the versions of the album a held key belongs to, as the log has them, lead first
 versionsOfKey :: Layer -> AlbumKey -> [AlbumKey]
 versionsOfKey ly k = M.findWithDefault [k] (nameOf ly k) (lyVersions ly)
+
+-- the same with the Apple Music albums from the store's lookup
+allVersionsOf :: Layer -> AlbumKey -> [AlbumKey]
+allVersionsOf ly k = ordNub (versionsOfKey ly k <> M.findWithDefault [] (nameOf ly k) (lyApple ly))
+
 instance Show Env where
   show :: Env -> String
   show _ = "This is an Env"

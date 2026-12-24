@@ -54,6 +54,7 @@ module Collection (
   collectionFile,
   readAlbumLog,
   buildLayer,
+  settleLookups,
   attachAlbums,
   attachAlbumPlays,
   spreadAlbumTags,
@@ -71,7 +72,6 @@ module Collection (
   appendSplit,
   appendLead,
   appendMerge,
-  newAlbumId,
   appendSkip,
   appendNotSame,
   notSame,
@@ -85,7 +85,6 @@ import Data.Aeson.Types (Pair, Parser, parseEither)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as BL
-import Data.Hashable (hash)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import qualified Data.Text as T
@@ -95,7 +94,7 @@ import Relude
 import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.FilePath (takeDirectory, (</>))
 import System.IO (SeekMode (..), hFileSize, hPutStrLn, hSeek)
-import Types (Album (..), AlbumKey (..), Layer (..), PlayEvent (..), nameOf, parseKey, rowOf)
+import Types (Album (..), AlbumKey (..), Layer (..), PlayEvent (..), allVersionsOf, nameOf, parseKey, rowOf)
 
 collectionFile :: IO FilePath
 collectionFile =
@@ -187,7 +186,7 @@ readAlbumLog fn = do
 -- The album layer on the albums clutter holds (docs/album-layer-plan.md › Spec)
 --
 
--- Which album each key clutter holds belongs to, and the key of that album's row: its
+-- Which album each key clutter holds belongs to, by its id, and the key of that album's row: its
 -- lead version among the versions held (AlbumLayer.leadAmong; records by the date they
 -- were added). Besides:
 --  - a key the log reads as another (a stand-in release with an alias, an old file album
@@ -207,20 +206,28 @@ buildLayer dropped al am =
     , lyRow = rows
     , lyVersions = versions
     , lyApple = apple
-    , lyKeep = AL.alKeep al
+    , lyKeep = byId (AL.alKeep al)
     , lyRated = AL.alRated al
-    , lyRefs = \k -> map AL.refText (AL.refsOf al (M.findWithDefault k k names))
-    , lyRefIndex = M.fromListWith (flip (<>)) [(AL.refText d, [n]) | (n, ds) <- M.toList (AL.alRefs al), d <- S.toList ds]
-    , lyLeadSet = S.fromList [n | (n, k) <- M.toList (AL.alLead al), k `elem` M.findWithDefault [] n heldOrdered]
+    , lyRefs = map AL.refText . AL.refsOf al . untwin
+    , lyRefIndex = M.fromListWith (flip (<>)) [(AL.refText d, [AL.idOfName al n]) | (n, ds) <- M.toList (AL.alRefs al), d <- S.toList ds]
+    , lyLeadSet = S.fromList [n | (n, k) <- M.toList (byId (AL.alLead al)), k `elem` M.findWithDefault [] n heldOrdered]
     , lyStandIns = M.fromListWith (flip (<>)) [(n, [k]) | (k, n) <- M.toList aliased]
     , lyIds = S.fromList (M.keys (AL.albumsWithIds al)) <> S.fromList (map C (M.keys (AL.alMerges al) <> M.elems (AL.alMerges al)))
+    , lyFormer = M.filterWithKey (\c _ -> M.notMember c versions) (AL.formerIds al (M.keys am))
+    , lyIdOf = AL.idOfKey al
+    , lyCanon = canon . untwin
+    , lyMark = (\k -> case AL.versionsOf al k of [v] -> v; _ -> AL.albumOfKey al k) . untwin
     , -- a play counts if clutter holds its version, or its version is one of an album
       -- clutter shows (a Tidal album that is no favourite, of a record)
-      lyPlay = \e -> twinName . AL.albumOfKey al <$> AL.playVersion counts al (playKeys e)
+      lyPlay = \e -> (\k -> M.findWithDefault (twinName (AL.idOfKey al k)) k appleOf) <$> AL.playVersion counts al (playKeys e)
     }
  where
   held k = M.member k am
-  counts k = held k || M.member (AL.albumOfKey al k) heldOf
+  counts k = held k || M.member (AL.idOfKey al k) heldOf || M.member k appleOf
+  -- what the log says by album name, by the album's id
+  byId :: Map AlbumKey a -> Map AlbumKey a
+  byId = M.mapKeys (AL.idOfName al)
+  gone k = case k of T _ -> maybe False (("tidal.gone" `elem`) . albumTags) (M.lookup k am); _ -> False
   canon = AL.canonical al
   own = [k | k <- M.keys am, canon k == k]
   added k = case k of D _ -> mfilter (not . T.null) (albumAdded <$> M.lookup k am); _ -> Nothing
@@ -228,36 +235,39 @@ buildLayer dropped al am =
   -- An album none of whose versions clutter holds (a Tidal and an Apple album that are no
   -- favourites) is shown by the stand-in release read as one of them, as before the
   -- migration: that stand-in is its row, though no version.
-  heldOwn = M.fromListWith (flip (<>)) [(AL.albumOfKey al k, [k]) | k <- own]
+  heldOwn = M.fromListWith (flip (<>)) [(n, [k]) | (k, n) <- M.toList ownNames]
   -- (a second stand-in of the same album has that first one's row: aliasRows)
   heldOf = M.unionWith (\o _ -> o) heldOwn (M.map (take 1) (M.fromListWith (flip (<>)) [(n, [k]) | (k, n) <- M.toList aliased, not (M.member n heldOwn)]))
-  ordered n ks = case AL.leadAmong (`elem` ks) added al n of
+  ordered n ks = case AL.leadAmong (`elem` ks) gone added al n of
     Just l -> l : filter (/= l) (inLog n ks)
     Nothing -> inLog n ks
-  inLog n ks = case n of
-    C _ -> let vs = AL.versionsOf al n in filter (`elem` ks) vs <> filter (`notElem` vs) ks
-    _ -> ks
+  inLog n ks = let vs = AL.versionsOf al n in filter (`elem` ks) vs <> filter (`notElem` vs) ks
   heldOrdered = M.mapWithKey ordered heldOf
-  -- an album with an id: the versions held (lead first), then the others in the log
+  -- every album: the versions held (lead first), then the others in the log
   -- (and an album of one version clutter does not hold, shown by a stand-in: the stand-in,
   -- then that version)
   versions =
     M.mapWithKey (\n vs -> let hs = M.findWithDefault [] n heldOrdered in hs <> filter (\k -> k `notElem` hs && not (S.member k dropped)) vs) $
       M.fromList [(n, AL.versionsOf al n) | n <- M.keys (AL.albumsWithIds al)]
-        <> M.fromList [(n, [n]) | n <- M.keys heldOf, not (isId n), not (M.member n heldOwn)]
-  apple =
-    M.map ordNub . M.fromListWith (flip (<>)) $
-      [ (AL.albumOfKey al k, [A i])
-      | k@(T _) <- own
+        <> M.fromList [(n, [canon k]) | (k, n) <- M.toList aliased, not (M.member n heldOwn)]
+        <> M.fromList [(n, []) | n <- M.keys heldOwn]
+  -- the lookup's Apple Music albums that no line places: not in the log as a version, not
+  -- taken off by hand; one that Tidal albums of several albums name is nobody's (a version
+  -- belongs to one album: mostly the same album twice in clutter, to be joined; or a wrong
+  -- lookup)
+  appleOf =
+    M.mapMaybe (\ns -> case ordNub ns of [n] -> Just n; _ -> Nothing) . M.fromListWith (flip (<>)) $
+      [ (A i, [n])
+      | (k@(T _), n) <- M.toList ownNames
       , Just i <- [readMaybe . toString =<< albumAMusic =<< M.lookup k am]
-      , not (S.member (A i) logged)
+      , not (M.member (A i) (AL.alMember al))
+      , not (S.member (A i) (AL.alApart al))
       ]
-  logged = S.fromList (concat (M.elems versions))
-  isId = \case C _ -> True; _ -> False
+  apple = M.fromListWith (flip (<>)) [(n, [a]) | (a, n) <- M.toList appleOf]
   leadOfName n = M.lookup n heldOrdered >>= viaNonEmpty head
-  ownNames = M.fromList [(k, AL.albumOfKey al k) | k <- own]
+  ownNames = M.fromList [(k, AL.idOfKey al k) | k <- own]
   -- a key read as another: the album of the key it is read as
-  aliased = M.fromList [(k, AL.albumOfKey al k) | k <- M.keys am, canon k /= k]
+  aliased = M.fromList [(k, AL.idOfKey al k) | k <- M.keys am, canon k /= k]
   ownRows = M.fromList [(k, l) | (k, n) <- M.toList ownNames, Just l <- [leadOfName n], l /= k]
   aliasRows = M.fromList [(k, l) | (k, n) <- M.toList aliased, Just l <- [leadOfName n], l /= k]
   -- the Apple Music album of a Tidal album (store lookup), where it stands alone: shown as
@@ -268,9 +278,11 @@ buildLayer dropped al am =
     | (k@(T _), a) <- M.toList am
     , Just i <- [readMaybe . toString =<< albumAMusic a]
     , held (A i)
-    , M.lookup (A i) ownNames == Just (A i)
+    , M.member (A i) appleOf
     ]
-  twinOf = M.fromList [(t, M.findWithDefault k k ownNames) | (t, k) <- twins]
+  twinOf = M.fromList [(AL.idOfKey al t, M.findWithDefault k k ownNames) | (t, k) <- twins]
+  -- the log knows a twin by its Tidal album
+  untwin k = M.findWithDefault k k (M.fromList twins)
   twinName n = M.findWithDefault n n twinOf
   appleRows = M.fromList [(t, M.findWithDefault k k ownRows) | (t, k) <- twins]
   names = M.map twinName ownNames <> aliased
@@ -297,6 +309,14 @@ albumLevel t = any (`T.isPrefixOf` t) ["played.", "collection.", "keep.", "lengt
 borrowed :: Text -> Bool
 borrowed t = any (`T.isPrefixOf` t) ["provider.", "storage.", "tidal."]
 
+-- A Tidal album whose Apple Music album from the lookup is no version of its album (the log
+-- has it in another album or it was taken off, or several albums name it: Layer.lyApple)
+-- does not name it either
+settleLookups :: Layer -> Map AlbumKey Album -> Map AlbumKey Album
+settleLookups ly = M.mapWithKey $ \k a -> case (k, readMaybe . toString =<< albumAMusic a) of
+  (T _, Just i) | A i `notElem` allVersionsOf ly k -> a{albumAMusic = Nothing, albumTags = filter (/= "provider.applemusic") (albumTags a)}
+  _ -> a
+
 -- Put each album's versions on the albums clutter holds. The lead version is the album's
 -- row: it gets the album's streams (albumTidal, albumAMusic, albumQobuz: the first of each
 -- in the log, held or not), its file albums (albumFiles, albumJellyfin), the union of its
@@ -313,6 +333,7 @@ attachAlbums ly am = foldl' putAlbum am (M.elems (lyVersions ly))
     let hs = filter (`M.member` m) vs
      in case hs of
           [] -> m
+          [_] | length vs == 1 -> m -- an album of one version: as it was read
           (l : rest) ->
             let la = m M.! l
                 others = [m M.! k | k <- rest]
@@ -365,10 +386,12 @@ attachAlbumPlays ly es am = M.mapWithKey attach am
 attachCurated :: AL.AlbumLog -> Layer -> Map AlbumKey Album -> Map AlbumKey Album
 attachCurated alog ly = M.mapWithKey putCurated
  where
+  tagsBy = M.mapKeys (AL.idOfName alog) (AL.alTags alog)
+  starsBy = M.mapKeys (AL.idOfName alog) (AL.alRate alog)
   putCurated k a =
     let n = nameOf ly k
-        mine = S.toList (AL.tagsOf alog n)
-        stars = fromMaybe 0 (AL.ratingOf alog n)
+        mine = S.toList (M.findWithDefault S.empty n tagsBy)
+        stars = M.findWithDefault 0 n starsBy
         rated = if AL.alRated alog then ratedTags stars else []
         keep t = not ("my." `T.isPrefixOf` t) && not (AL.alRated alog && "rated." `T.isPrefixOf` t)
      in a
@@ -504,7 +527,7 @@ stamp = toText . formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%S%Ez"
 named :: Album -> [Pair]
 named a = ["artist" .= albumArtist a, "title" .= albumTitle a]
 
--- append one keep mark, against the album's name (its C id, or its one version's key)
+-- append one keep mark, against the album (Layer.lyMark: its C id, or its one version's key)
 appendMark :: FilePath -> ZonedTime -> AlbumKey -> Album -> Maybe Bool -> IO ()
 appendMark fn now n a mark =
   appendLine fn . object $
@@ -591,17 +614,6 @@ appendMerge :: FilePath -> ZonedTime -> AlbumKey -> AlbumKey -> Album -> IO ()
 appendMerge fn now from into a =
   appendLine fn . object $
     ["ts" .= stamp now, "op" .= ("merge" :: Text), "from" .= from, "into" .= into, "via" .= ("clutter" :: Text)] <> named a
-
--- a new album id: C + 6 characters of 0-9 and a-z without i l o u, from a hash of the
--- versions and the time, not one of those taken
-newAlbumId :: ZonedTime -> [AlbumKey] -> Set AlbumKey -> AlbumKey
-newAlbumId now ks taken = fromMaybe (C "000000") (find (`S.notMember` taken) (map cid [0 :: Int ..]))
- where
-  alphabet = "0123456789abcdefghjkmnpqrstvwxyz" :: Text
-  seed = T.intercalate "|" (map show (sort ks)) <> "@" <> stamp now
-  cid n =
-    let h = abs (hash (seed <> "#" <> show n))
-     in C (toText [T.index alphabet ((h `div` (32 ^ i)) `mod` 32) | i <- [0 .. 5 :: Int]])
 
 -- append a skip: the review of the unsure matches found none of the albums offered to be
 -- this file album (the album given is the file album itself)

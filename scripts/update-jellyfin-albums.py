@@ -385,11 +385,18 @@ def main() -> None:
     if not (quick or stale) and not args.no_moves:
         mv = collection_log.moves(args.log)
         refs = collection_log.file_refs(args.log) | {collection_log.follow(mv, j) for j in play_refs()}
-        gone_refs = {j: a for j, a in known.items() if j not in albums and j in refs}
+        # every file album that left (since slice 13; before, only those clutter refers to):
+        # an album of one version has its id from its file album's, which has to follow a move
+        gone_refs = {j: a for j, a in known.items() if j not in albums}
         if gone_refs:
             came = (set(albums) - set(known)) | set(old.get("since_full", []))
             arrived = {i: albums[i] for i in came if i in albums and i not in refs}
-            found, lost = find_moves(gone_refs, arrived)
+            # those clutter refers to first: a copy nothing refers to must not contest them
+            found, lost = find_moves({j: a for j, a in gone_refs.items() if j in refs}, arrived)
+            taken = set(found.values())
+            more, _ = find_moves({j: a for j, a in gone_refs.items() if j not in refs and j not in lost},
+                                 {i: a for i, a in arrived.items() if i not in taken})
+            found |= more
     store = {
         "updated": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
         "api": url,

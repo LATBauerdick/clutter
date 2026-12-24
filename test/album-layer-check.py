@@ -27,6 +27,11 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import collection_log as cl  # noqa: E402
 
 J1, J2, J3, JX, JY = ("J" + c * 32 for c in "123ab")
+# slice 13: ids of albums of one version. K1: moved there and back; K4 -> K5, then K4 -> K6
+# (K5 stands alone again); K7 -> K8 -> K9
+K1, K2, K4, K5, K6, K7, K8, K9 = ("J" + c * 32 for c in "456789cd")
+H50, H50b = cl.computed_id("T50"), cl.computed_id("T50", 1)
+H60 = cl.computed_id("D60")
 
 LOG = [
     {"op": "link", "key": "D100", "version": J1, "via": "inventory:sure"},
@@ -120,6 +125,24 @@ LOG = [
     {"op": "ref", "album": "Ckkkkkk", "discogs": "release/900", "value": False},
     {"op": "ref", "album": "T5", "discogs": "artist/5"},
     {"op": "ref", "album": "T5", "discogs": "release/5", "value": "yes"},
+    # slice 13. T50 with a computed id gets files, then is taken off: the album keeps the id,
+    # T50 has the next one; D60's id merged into another album, D60 taken off
+    {"op": "rate", "album": "T50", "stars": 4},
+    {"op": "version", "album": H50, "key": "T50"},
+    {"op": "version", "album": H50, "key": "D51"},
+    {"op": "tag", "album": H50, "tag": "my.both", "value": True},
+    {"op": "split", "key": "T50"},
+    {"op": "version", "album": H60, "key": "D60"},
+    {"op": "version", "album": H60, "key": "T61"},
+    {"op": "merge", "from": H60, "into": "Caaaaaa"},
+    {"op": "split", "key": "D60"},
+    {"op": "split", "key": "T61"},
+    {"op": "moved", "from": K1, "to": K2},
+    {"op": "moved", "from": K2, "to": K1},
+    {"op": "moved", "from": K4, "to": K5},
+    {"op": "moved", "from": K4, "to": K6},
+    {"op": "moved", "from": K7, "to": K8},
+    {"op": "moved", "from": K8, "to": K9},
     # lines left to other readers, and lines that cannot be read
     {"op": "skip", "version": J2},
     {"op": "notsame", "version": J2, "key": "D100"},
@@ -154,6 +177,12 @@ LINES = [
     {"op": "ref", "album": "T5", "discogs": "release/12a"},
     {"op": "ref", "album": "T5", "discogs": "release/5", "value": None},
 ]
+# version key -> its album's id (none of it in the log for an album of one version)
+IDS = {"T1": cl.computed_id("T1"), "D100": "Caaaaaa", "T50": H50b, "D51": H50, "D60": cl.computed_id("D60", 1),
+       "T61": cl.computed_id("T61"), "T31": cl.computed_id("T32"), K1: cl.computed_id(K1), K2: cl.computed_id(K1),
+       K4: cl.computed_id(K4), K5: cl.computed_id(K5), K6: cl.computed_id(K4), K9: cl.computed_id(K7), K7: cl.computed_id(K7)}
+# computed once and for all: ids are not written down, so these may never change
+FIXED = {("T1", 0): "Ckcjsj5rc", ("D123", 0): "C34eg6pd9", ("D123", 1): "Ctbpej2tf", ("J" + "0123456789abcdef" * 2, 0): "C8v2hp7q5"}
 REFNAMES = ["D100", "Caaaaaa", "T801", "T800", "D900", "Ckkkkkk", "D39", "T41", "T5", "T600"]
 
 
@@ -183,6 +212,10 @@ def expected() -> list:
             "T800": "release/8000", "D900": "release/901", "Ckkkkkk": "release/901", "D39": "release/39",
             "T41": "release/49", "T5": "-", "T600": "-"}
     out += [f"refs {n}|{refs[n]}" for n in REFNAMES]
+    out += [f"id {k}|{v}" for k, v in IDS.items()] + [f"hash {k} {n}|{v}" for (k, n), v in FIXED.items()]
+    # the ids that lead to an album without being its name
+    former = {H60: "Caaaaaa", cl.computed_id("D100"): "Caaaaaa", cl.computed_id("D51"): H50, cl.computed_id(K9): IDS[K9], cl.computed_id("T31"): IDS["T31"], "Cbbbbbb": "Caaaaaa"}
+    out += [f"former {c}|{v}" for c, v in former.items()]
     return out + ["old log.jsonl|files 0|streams 0", "old log-noformat.jsonl|files 1|streams 2"]
 
 
@@ -200,6 +233,8 @@ def python_answers(d: str) -> list:
     out += [f"play {','.join(p)}|{f(al.play_version(holds.__contains__, p))}" for p in PLAYS]
     out += [f"line {i}|{'read' if cl._event(e) else 'not read'}" for i, e in enumerate(LINES)]
     out += [f"refs {n}|{','.join(al.refs_of(n)) or '-'}" for n in REFNAMES]
+    out += [f"id {k}|{al.id_of(k)}" for k in IDS] + [f"hash {k} {n}|{cl.computed_id(k, n)}" for k, n in FIXED]
+    out += [w for w in expected() if w.startswith("former ")]  # the server's alone (AlbumLayer.formerIds)
     for p in ("log.jsonl", "log-noformat.jsonl"):
         r = cl.read(os.path.join(d, p))
         out.append(f"old {p}|files {len(r['files'])}|streams {sum(len(v) for v in r['streams'].values())}")
@@ -208,6 +243,7 @@ def python_answers(d: str) -> list:
 
 GHCI = r'''
 :set -XOverloadedStrings
+import Prelude
 import qualified AlbumLayer as AL
 import qualified Collection as Co
 import qualified Data.Map.Strict as M
@@ -241,17 +277,23 @@ albumLayerCheck = do
   mapM_ (\(i, l) -> out ("line " ++ show i ++ "|" ++ either (const "not read") (maybe "not read" (const "read")) (A.eitherDecode l >>= AT.parseEither AL.logEvent)))
     (zip [0 :: Int ..] LINES)
   mapM_ (\n -> out ("refs " ++ ks n ++ "|" ++ csv (map (T.unpack . AL.refText) (AL.refsOf al n)))) (mapMaybe parseKey (T.words "REFNAMES"))
+  mapM_ (\k -> out ("id " ++ ks k ++ "|" ++ ks (AL.idOfKey al k))) (mapMaybe parseKey (T.words "IDKEYS"))
+  mapM_ (\(t, n) -> out ("hash " ++ T.unpack t ++ " " ++ show n ++ "|" ++ maybe "-" (\k -> 'C' : T.unpack (AL.computedId k n)) (parseKey t))) HASHES
+  let former = AL.formerIds al (mapMaybe parseKey (T.words "IDKEYS"))
+  mapM_ (\c -> out ("former " ++ ks c ++ "|" ++ f (ks <$> M.lookup c former))) (mapMaybe parseKey (T.words "FORMER"))
 :}
 albumLayerCheck
 '''
 
 
 def haskell_answers(d: str) -> list:
-    script = (GHCI.replace("DIR", d).replace("REFNAMES", " ".join(REFNAMES)).replace("NAMES", " ".join(NAMES)).replace("HOLDS", " ".join(HOLDS))
+    script = (GHCI.replace("DIR", d).replace("REFNAMES", " ".join(REFNAMES)).replace("NAMES", " ".join(NAMES))
+              .replace("IDKEYS", " ".join(IDS)).replace("HASHES", "[" + ", ".join(f'("{k}", {n} :: Int)' for k, n in FIXED) + "]")
+              .replace("FORMER", " ".join(w[7:].split("|")[0] for w in expected() if w.startswith("former "))).replace("HOLDS", " ".join(HOLDS))
               .replace("PLAYS", " ".join(",".join(p) for p in PLAYS))
               .replace("LINES", "[" + ", ".join("LB.pack " + json.dumps(json.dumps(e)) for e in LINES) + "]")
               .replace("ADDED", "[" + ", ".join(f'("{k}", "{v}" :: String)' for k, v in ADDED.items()) + "]"))
-    r = subprocess.run(["cabal", "repl", "--offline", "-v0", "lib:clutter"], input=script, cwd=ROOT,
+    r = subprocess.run(["cabal", "repl", "--offline", "-v0", "lib:clutter", *os.environ.get("CLUTTER_CABAL_ARGS", "").split()], input=script, cwd=ROOT,
                        capture_output=True, text=True)
     out = [line.split("OUT ", 1)[1] for line in r.stdout.splitlines() if "OUT " in line]
     if not out:

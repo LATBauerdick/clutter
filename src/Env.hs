@@ -63,7 +63,7 @@ import Tracks (cachedRefCover)
 import qualified Data.Text as TX
 import Control.Exception (try)
 import qualified AlbumLayer as AL
-import Collection (attachAlbumPlays, attachAlbums, attachCollection, attachCurated, buildLayer, collectionFile, followMove, readAlbumLog, readMoves, shelfIndexTags, spreadAlbumTags)
+import Collection (attachAlbumPlays, attachAlbums, attachCollection, attachCurated, buildLayer, collectionFile, followMove, readAlbumLog, readMoves, settleLookups, shelfIndexTags, spreadAlbumTags)
 import Jellyfin (JellyfinStore (..), jellyfinAlbums, readJellyfinStore)
 import Listened (listenedDir, listenedName, listenedRows, listenedYears, readPlays)
 import Data.Time (addUTCTime, defaultTimeLocale, formatTime, getCurrentTime)
@@ -304,8 +304,9 @@ derive ::
   (Album -> AlbumFacts) ->
   Map AlbumKey Album ->
   (Layer, Map AlbumKey Album, Map AlbumKey [Text])
-derive dropped alog es wl fa base =
-  let ly = buildLayer dropped alog base
+derive dropped alog es wl fa base0 =
+  let ly = buildLayer dropped alog base0
+      base = settleLookups ly base0
       am =
         attachCollection ly base
           . attachCurated alog ly

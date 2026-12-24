@@ -125,6 +125,7 @@ def tidal_of_release(log: dict) -> dict:
 # reverse line does. Where a version key is meant a C id is not read.
 
 CID_CHARS = set("0123456789abcdefghjkmnpqrstvwxyz")
+CID_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
 KIND_RANK = {"D": 0, "T": 1, "J": 2, "A": 3, "Q": 4, "C": 5}
 
 
@@ -140,8 +141,21 @@ def parse_key(k) -> str | None:
     if h == "Q":
         return k if n and all(c.isalnum() or c in "-_" for c in n) else None
     if h == "C":
-        return k if len(n) == 6 and all(c in CID_CHARS for c in n) else None
+        return k if len(n) in (6, 8) and all(c in CID_CHARS for c in n) else None
     return "D" + str(int(k)) if k.isdigit() else None
+
+
+def computed_id(k: str, n: int = 0) -> str:
+    """the n-th album id computed from a version's key (AlbumLayer.computedId): FNV-1a and
+    the splitmix64 finalizer, 8 characters. Never to be changed: ids are not written down."""
+    mask = (1 << 64) - 1
+    h = 0xCBF29CE484222325
+    for b in (k if n == 0 else f"{k}#{n}").encode():
+        h = ((h ^ b) * 0x100000001B3) & mask
+    h = ((h ^ (h >> 30)) * 0xBF58476D1CE4E5B9) & mask
+    h = ((h ^ (h >> 27)) * 0x94D049BB133111EB) & mask
+    h ^= h >> 31
+    return "C" + "".join(CID_ALPHABET[(h >> (5 * i)) & 31] for i in range(8))
 
 
 def _chain(pairs) -> dict:
@@ -238,6 +252,21 @@ class AlbumLog:
         self.moves = _chain((e[1], e[2]) for e in events if e[0] == "moved")
         self.aliases = _links((self._mv(e[1]), self._mv(e[2])) for e in events if e[0] == "alias")
         self.merges = _links((e[1], e[2]) for e in events if e[0] == "merge")
+        # every C id a version or merge line names; a moved folder's first Jellyfin id; the
+        # keys last taken off an album
+        self.used = {e[1] for e in events if e[0] in ("version", "merge")} | {e[2] for e in events if e[0] == "merge"}
+        self.first: dict = {}
+        for e in events:
+            if e[0] == "moved":
+                f = self.first.get(e[1], e[1])
+                if f != e[2]:
+                    self.first.setdefault(e[2], f)
+        self.apart: set = set()
+        for e in events:
+            if e[0] == "version":
+                self.apart.discard(self.canonical(e[2]))
+            elif e[0] == "split":
+                self.apart.add(self.canonical(e[1]))
         self.member: dict = {}  # canonical key -> (C id as written, line index)
         for n, e in enumerate(events):
             if e[0] == "version":
@@ -311,6 +340,19 @@ class AlbumLog:
         k = self.canonical(k)
         m = self.member.get(k)
         return follow(self.merges, m[0]) if m else k
+
+    def id_of(self, k: str) -> str:
+        """the id of a version's album (AlbumLayer.idOfKey): the one in the log, else computed
+        from the key of its one version, passing over ids the log uses"""
+        a = self.album_of(k)
+        if a[0] == "C":
+            return a
+        if a[0] == "J" and a[1:] in self.first and self.canonical("J" + self.first[a[1:]]) == a:
+            a = "J" + self.first[a[1:]]
+        n = 0
+        while computed_id(a, n) in self.used:
+            n += 1
+        return computed_id(a, n)
 
     def resolve(self, name: str) -> str:
         """the album a line names, by C id or by version key"""

@@ -5,8 +5,9 @@
 -- Pure: the lines come in as JSON values (Collection.readAlbumLog reads the file), and
 -- scripts/collection_log.py gives the same answers for the scripts.
 --
--- An album with one version has no id of its own: it is named by that version's key. An
--- album with two or more has a C id ("C3fk9qz"). Lines that speak about an album name it
+-- In the log an album with one version has no id: its lines name it by that version's key,
+-- and its id is computed from that key (idOfKey, computedId). An album with two or more has
+-- its C id in the log. Lines that speak about an album name it
 -- by its C id or by any version key; every name is resolved through the membership as
 -- the whole log leaves it, not as it was when the line was written.
 --
@@ -39,6 +40,10 @@ module AlbumLayer (
   canonical,
   albumOfKey,
   resolveName,
+  idOfKey,
+  idOfName,
+  computedId,
+  formerIds,
   versionsOf,
   albumsWithIds,
   keepOf,
@@ -58,12 +63,14 @@ module AlbumLayer (
 
 import Data.Aeson (Value (Bool), withObject, (.!=), (.:), (.:!), (.:?))
 import Data.Aeson.Types (Parser)
+import Data.Bits (shiftR, (.&.))
+import qualified Data.ByteString as BS
 import Data.Char (isDigit)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import qualified Data.Text as T
 import Relude
-import Types (AlbumKey (..), parseKey)
+import Types (AlbumKey (..), keyText, parseKey)
 
 data Event
   = Format
@@ -181,6 +188,9 @@ data AlbumLog = AlbumLog
   , alLead :: Map AlbumKey AlbumKey -- by album: the version a lead line names
   , alRated :: Bool -- a rate line in the log: ratings are clutter's (seeded from Discogs), not Discogs's
   , alRefs :: Map AlbumKey (Set DRef) -- by album: the Discogs entries that describe it
+  , alUsed :: Set Text -- every C id a version or merge line names
+  , alFirst :: Map Text Text -- a moved folder's Jellyfin id -> its first one, in the order of the log
+  , alApart :: Set AlbumKey -- the keys last taken off an album (a split line)
   }
 
 -- the key a version is known by now: moves and aliases followed (a loop stops)
@@ -200,6 +210,47 @@ albumOfKey :: AlbumLog -> AlbumKey -> AlbumKey
 albumOfKey al k =
   let k' = canonical al k
    in maybe k' (\(c, _) -> C (followChain (alMerges al) c)) (M.lookup k' (alMember al))
+
+-- An album's id (docs/slice-13-plan.md › 1): the one in the log, else computed from the key
+-- of its one version, so that every album has one without a line for it. An id the log uses
+-- already is another album's (its first version was taken off it): then the next is taken.
+-- The log only grows, so the answer stays the same. A moved folder's id is computed from its
+-- first Jellyfin id, as long as that id is read as this one.
+idOfKey :: AlbumLog -> AlbumKey -> AlbumKey
+idOfKey al = idOfName al . albumOfKey al
+
+-- the same for an album as the log names it (albumOfKey, resolveName)
+idOfName :: AlbumLog -> AlbumKey -> AlbumKey
+idOfName al = \case
+  c@(C _) -> c
+  k ->
+    let first' = case k of
+          J j | Just f <- M.lookup j (alFirst al), canonical al (J f) == k -> J f
+          _ -> k
+     in C (fromMaybe "" (find (`S.notMember` alUsed al) (map (computedId first') [0 ..])))
+
+-- the n-th id computed from a version's key: 8 characters, so none of the 6-character ids.
+-- FNV-1a over the key (n > 0: "<key>#<n>") and the splitmix64 finalizer; the same in
+-- scripts/collection_log.py. Never to be changed: ids are not written down.
+computedId :: AlbumKey -> Int -> Text
+computedId k n = toText [T.index alphabet (fromIntegral ((h `shiftR` (5 * i)) .&. 31)) | i <- [0 .. 7]]
+ where
+  alphabet = "0123456789abcdefghjkmnpqrstvwxyz" :: Text
+  fnv = BS.foldl' (\x b -> (x `xor` fromIntegral b) * 0x100000001b3) 0xcbf29ce484222325 (encodeUtf8 (keyText k <> (if n == 0 then "" else "#" <> show n))) :: Word64
+  mix s m x = (x `xor` (x `shiftR` s)) * m
+  h = (\x -> x `xor` (x `shiftR` 31)) . mix 27 0x94d049bb133111eb . mix 30 0xbf58476d1ce4e5b9 $ fnv
+
+-- the ids that were computed from these keys, or from a key the log names, or were merged
+-- into another album, and that name no album now -> the album each leads to
+formerIds :: AlbumLog -> [AlbumKey] -> Map AlbumKey AlbumKey
+formerIds al held =
+  M.fromList $
+    [(C c, i) | k <- ordNub (held <> logged), let i = idOfKey al k, c <- mine k, C c /= i]
+      <> [(C c, C (followChain (alMerges al) c)) | c <- M.keys (alMerges al)]
+ where
+  logged = M.keys (alMember al) <> M.keys (alAliases al) <> map J (M.keys (alMoves al) <> M.keys (alFirst al))
+  -- (an id the log uses is the log's to explain, not this key's)
+  mine k = take 1 (filter (`S.notMember` alUsed al) (map (computedId k) [0 ..]))
 
 -- the album a line names, by C id or by version key
 resolveName :: AlbumLog -> AlbumKey -> AlbumKey
@@ -238,18 +289,19 @@ kindRank = \case D _ -> 0; T _ -> 1; J _ -> 2; A _ -> 3; Q _ -> 4; C _ -> 5
 -- else by kindRank, records by the date they were added to the collection (the earliest;
 -- no date last), the others by when they became a version.
 leadOf :: Ord d => (AlbumKey -> Maybe d) -> AlbumLog -> AlbumKey -> Maybe AlbumKey
-leadOf = leadAmong (const True)
+leadOf = leadAmong (const True) (const False)
 
 -- the same among the versions clutter holds: a Tidal album that is no favourite, a Qobuz
--- album, a file album gone from the server cannot lead a row (the server's choice)
-leadAmong :: Ord d => (AlbumKey -> Bool) -> (AlbumKey -> Maybe d) -> AlbumLog -> AlbumKey -> Maybe AlbumKey
-leadAmong holds added al name =
+-- album, a file album gone from the server cannot lead a row (the server's choice). One
+-- that is gone from Tidal leads by the rule only when there is nothing else (LATB 12-24).
+leadAmong :: Ord d => (AlbumKey -> Bool) -> (AlbumKey -> Bool) -> (AlbumKey -> Maybe d) -> AlbumLog -> AlbumKey -> Maybe AlbumKey
+leadAmong holds gone added al name =
   let a = resolveName al name
       vs = filter (holds . fst) $ case a of
         C _ -> M.findWithDefault [] a (alAlbums al)
         k -> [(k, 0)]
       named = M.lookup a (alLead al) >>= \k -> find ((== k) . fst) vs
-      order (k, n) = (kindRank k, if kindRank k == 0 then maybe (1 :: Int, Nothing) (\d -> (0, Just d)) (added k) else (0, Nothing), n)
+      order (k, n) = (gone k, kindRank k, if kindRank k == 0 then maybe (1 :: Int, Nothing) (\d -> (0, Just d)) (added k) else (0, Nothing), n)
    in fst <$> (named <|> viaNonEmpty head (sortOn order vs))
 
 -- A play's version: the first of its keys (the one its src names, then the others in the
@@ -264,7 +316,11 @@ foldLog es =
       mv = \case J j -> J (followChain moves j); k -> k
       aliases = foldLinks [(mv a, mv b) | Alias a b <- es]
       merges = foldLinks [(a, b) | Merge a b <- es]
-      base = AlbumLog True moves aliases merges M.empty M.empty M.empty M.empty M.empty M.empty False M.empty
+      base = AlbumLog True moves aliases merges M.empty M.empty M.empty M.empty M.empty M.empty False M.empty used firsts S.empty
+      used = S.fromList (concat [case e of Version c _ -> [c]; Merge a b -> [a, b]; _ -> [] | e <- es])
+      -- a -> b: b's first id is a's, unless b had one or is that first id (moved back)
+      firsts = foldl' (\m (a, b) -> let f = M.findWithDefault a a m in if f == b || M.member b m then m else M.insert b f m) M.empty [(a, b) | Moved a b <- es]
+      apart = foldl' (\s e -> case e of Version _ k -> S.delete (canonical base k) s; Split k -> S.insert (canonical base k) s; _ -> s) S.empty es
       member =
         foldl'
           ( \m (n, e) -> case e of
@@ -277,7 +333,7 @@ foldLog es =
       table =
         M.map (sortOn snd) $
           M.fromListWith (<>) [(C (followChain merges c), [(k, n)]) | (k, (c, n)) <- M.toList member]
-      al0 = base{alFormat = Format `elem` es, alMember = member, alAlbums = table, alRated = any (\case Rate _ _ -> True; _ -> False) es}
+      al0 = base{alFormat = Format `elem` es, alMember = member, alAlbums = table, alApart = apart, alRated = any (\case Rate _ _ -> True; _ -> False) es}
       r = resolveName al0
       -- a stand-in release describes the album it is read as
       standIns = M.fromListWith (<>) [(albumOfKey al0 d, S.singleton (DRelease n)) | d@(D n) <- M.keys aliases]

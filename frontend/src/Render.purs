@@ -493,7 +493,7 @@ render state =
                    [ item (UpdateAlbum a.albumID) "Ask Jellyfin, Tidal and Discogs again about this album's versions: cover, title, quality, gone (seconds)" "Update this album"
                    , item RefreshTracks "Fetch tracks, credits and review again" "Fetch tracks and review again" ]
                    -- an edition of an album with other versions is removed in its row (Versions)
-                   <> (if isTidalAlbum && fromMaybe [] (detail >>= _.xmembers) == []
+                   <> (if isTidalAlbum && not (elem a.albumID (fromMaybe [] (detail >>= _.xmembers)))
                          then [ item (AskDrop true) "Take this stream album out of clutter; saving it again on Tidal brings it back" "Remove from clutter…" ]
                          else [])
                ] ]

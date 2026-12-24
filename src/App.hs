@@ -55,7 +55,7 @@ import Env (
   envUpdateSort,
  )
 import qualified AlbumLayer as AL
-import Collection (appendLead, appendMark, appendMerge, appendNotSame, appendRate, appendRef, parseDiscogsRef, appendSkip, appendSplit, appendTag, appendVersion, collectionFile, readCurated, followMove, newAlbumId, notSame, parseStreamRef, readMoves, reviewedFiles, sameKind)
+import Collection (appendLead, appendMark, appendMerge, appendNotSame, appendRate, appendRef, parseDiscogsRef, appendSkip, appendSplit, appendTag, appendVersion, collectionFile, readCurated, followMove, notSame, parseStreamRef, readMoves, reviewedFiles, sameKind)
 import qualified Data.Text as TX
 import Listened (appendPlay, listenedDir, listenedName, listenedRows, playAlbum, playEvent)
 import Related (AlbumRef (..), Related (..), noRelated, related)
@@ -91,6 +91,8 @@ import Types (
   MenuParams (..),
   PlayEvent (..),
   envGetEnvr,
+  allVersionsOf,
+  heldKey,
   nameOf,
   pLocList,
   parseKey,
@@ -913,9 +915,7 @@ clutterServer sd =
   serveAlbumq :: AlbumKey -> AppM AlbumJ
   serveAlbumq i0 = do
     ly <- asks layerR >>= readIORef
-    let i = case i0 of
-          C _ -> rowOfName ly i0
-          _ -> i0
+    let i = heldKey ly i0
     ma <- envGetAlbum i
     ma' <- case (ma, i) of
       (Nothing, T n) -> do
@@ -946,10 +946,11 @@ clutterServer sd =
       _ -> pure False
 
   serveAlbumrefresh :: AlbumKey -> AppM AlbumJ
-  serveAlbumrefresh i = AlbumJ i <$> envRefreshAlbum i
+  serveAlbumrefresh i0 = keyOf i0 >>= \i -> AlbumJ i <$> envRefreshAlbum i
 
   serveAlbumxq :: AlbumKey -> Maybe Text -> AppM AlbumXJ
-  serveAlbumxq i mplayer = do
+  serveAlbumxq i0 mplayer = do
+    i <- keyOf i0
     am <- asks albumsR >>= readIORef
     ly <- asks layerR >>= readIORef
     facts0 <- asks albumFactsR >>= readIORef
@@ -1023,12 +1024,13 @@ clutterServer sd =
         onceRel r = r{relByArtist = once (relByArtist r), relSimilar = once (relSimilar r)}
         originals = [y | k@(D _) <- ordNub (i : versionsOfKey ly i), Just y <- [afOriginal . facts0 =<< M.lookup k am]]
     pure $ case M.lookup i am of
-      Just a -> AlbumXJ{xyear = viaNonEmpty head (sort originals), xnode = onNode, xid = i, xfacts = facts a, xrelated = onceRel (related am a), xloc = M.lookup i lcs, xlocs = otherLocs, xfiles = map (\f -> case fvKey f of J j -> f{fvQuality = qualityOf j, fvNode = onNodeOf j}; _ -> f) (filesOf ly am a), xcandidates = filter ((`notElem` excl) . cvKey) (candidatesFor ly am a), xstreams = filter isStreamKey others, xof = versionOf, xnotsame = mapMaybe (fmap candV . (`M.lookup` am)) excl, xversions = map versionV others, xlead = rowOf ly i, xleadSet = Set.member (nameOf ly i) (lyLeadSet ly), xmembers = let ms = membersOf ly i in if length ms > 1 then ms else [], xrefs = lyRefs ly i, xquality = case i of J j -> qualityOf j; _ -> Nothing, xname = nameOf ly i, xvinfo = [vinfo k b | k <- others, Just b <- [M.lookup k am]], xfavs = tidalsWith "tidal.collection" a, xgone = tidalsWith "tidal.gone" a}
+      Just a -> AlbumXJ{xyear = viaNonEmpty head (sort originals), xnode = onNode, xid = i, xfacts = facts a, xrelated = onceRel (related am a), xloc = M.lookup i lcs, xlocs = otherLocs, xfiles = map (\f -> case fvKey f of J j -> f{fvQuality = qualityOf j, fvNode = onNodeOf j}; _ -> f) (filesOf ly am a), xcandidates = filter ((`notElem` excl) . cvKey) (candidatesFor ly am a), xstreams = filter isStreamKey others, xof = versionOf, xnotsame = mapMaybe (fmap candV . (`M.lookup` am)) excl, xversions = map versionV others, xlead = rowOf ly i, xleadSet = Set.member (nameOf ly i) (lyLeadSet ly), xmembers = (let ms = membersOf ly i in if length ms > 1 then ms else []) <> lookupsOf ly i, xrefs = lyRefs ly i, xquality = case i of J j -> qualityOf j; _ -> Nothing, xname = nameOf ly i, xvinfo = [vinfo k b | k <- others, Just b <- [M.lookup k am]], xfavs = tidalsWith "tidal.collection" a, xgone = tidalsWith "tidal.gone" a}
       -- not in the collection (an album made up from a play): no details
       Nothing -> AlbumXJ{xyear = Nothing, xnode = False, xid = i, xfacts = AlbumFacts Nothing Nothing Nothing Nothing Nothing Nothing False [] Nothing Nothing [], xrelated = noRelated, xloc = Nothing, xlocs = [], xfiles = [], xcandidates = [], xstreams = [], xof = Nothing, xnotsame = [], xversions = [], xlead = i, xleadSet = False, xmembers = [], xrefs = [], xquality = Nothing, xname = i, xvinfo = [], xfavs = [], xgone = []}
 
   serveAlbumtq :: AlbumKey -> Maybe Text -> Maybe Text -> AppM AlbumTJ
-  serveAlbumtq i mrefresh msource = do
+  serveAlbumtq i0 mrefresh msource = do
+    i <- keyOf i0
     am <- asks albumsR >>= readIORef
     case M.lookup i am of
       Nothing -> pure AlbumTJ{tjId = i, tjTracks = Nothing, tjError = "not in the collection"}
@@ -1043,7 +1045,8 @@ clutterServer sd =
           Left err -> AlbumTJ{tjId = i, tjTracks = Nothing, tjError = err}
 
   serveAlbumdrop :: AlbumKey -> AppM ReqJ
-  serveAlbumdrop i = do
+  serveAlbumdrop i0 = do
+    i <- keyOf i0
     now <- liftIO getZonedTime
     let dtl = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
         answer ok info = ReqJ{reqTime = dtl, reqInfo = info, reqResult = if ok then 1 else 0}
@@ -1101,38 +1104,38 @@ clutterServer sd =
   notAlbumFormat :: Text
   notAlbumFormat = "The collection log is not in the album format yet (scripts/album-layer-migrate.py --write): nothing was linked"
 
-  -- the album a key is a version of, held or not (a stream that is no favourite may be a
-  -- version in the log): its C id, or the key itself
+  -- a request may name an album by its id: then its row's key
+  keyOf :: AlbumKey -> AppM AlbumKey
+  keyOf k = (`heldKey` k) <$> (asks layerR >>= readIORef)
+
+  -- the id of the album a key is a version of, held or not (a stream that is no favourite
+  -- may be a version in the log)
   nameAny :: Layer -> AlbumKey -> AlbumKey
   nameAny ly k
     | M.member k (lyName ly) = nameOf ly k
-    | otherwise = maybe k fst (find ((k `elem`) . snd) (M.toList (lyVersions ly)))
+    | otherwise = lyIdOf ly k
 
   -- The lines that join key o's album to key k's (docs/album-layer-plan.md › Log lines):
-  -- one version line into an album with an id; a new id and two version lines for two
-  -- albums of one version each; a merge (into k's) for two with ids. alone: o leaves an
-  -- album it was a version of (a split) and joins by itself, instead of bringing it along.
+  -- one version line into an album the log has an id for; two version lines for two albums
+  -- of one version each, under k's computed id, which the log has from then on; a merge (into
+  -- k's) for two with ids in the log. So k's album keeps its id, unless only o's is in the
+  -- log. alone: o leaves an album it was a version of and joins by itself (a version line
+  -- moves it), instead of bringing it along.
   joinLines :: ZonedTime -> Layer -> Bool -> AlbumKey -> AlbumKey -> Album -> FilePath -> IO ()
   joinLines now ly alone k o a fn = do
     let nk = nameAny ly k
-        no0 = nameAny ly o
-        isId n = case n of
-          C _ -> True
-          _ -> False
-    no <-
-      if alone && isId no0 && no0 /= nk
-        then appendSplit fn now o a $> o
-        else pure no0
+        no = nameAny ly o
+        logged n = Set.member n (lyIds ly)
+        oStays = logged no && not alone
     case () of
       _
-        | nk == no -> pure ()
-        | isId nk && isId no -> appendMerge fn now no nk a
-        | isId nk -> appendVersion fn now nk no a
-        | isId no -> appendVersion fn now no nk a
-        | otherwise -> do
-            let c = newAlbumId now [nk, no] (lyIds ly <> Set.fromList (M.keys (lyVersions ly)))
-            appendVersion fn now c nk a
-            appendVersion fn now c no a
+       | nk == no -> pure ()
+       | logged nk && oStays -> appendMerge fn now no nk a
+       | logged nk -> appendVersion fn now nk (lyCanon ly o) a
+       | oStays -> appendVersion fn now no (lyCanon ly k) a
+       | otherwise -> do
+           appendVersion fn now nk (lyCanon ly k) a
+           appendVersion fn now nk (lyCanon ly o) a
 
   -- For a file album: the releases and stream albums it may be a version of, by title --
   -- the same, or one title inside the other ("Mind Maps 6" in "FSOLdigital Presents Mind
@@ -1219,7 +1222,8 @@ clutterServer sd =
       sy = Set.fromList y
 
   serveAlbumstream :: AlbumKey -> Maybe Text -> Maybe Text -> AppM ReqJ
-  serveAlbumstream i mref mop = do
+  serveAlbumstream i0 mref mop = do
+    i <- keyOf i0
     now <- liftIO getZonedTime
     let dtl = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
         answer ok info = ReqJ{reqTime = dtl, reqInfo = info, reqResult = if ok then 1 else 0}
@@ -1272,7 +1276,7 @@ clutterServer sd =
             -- album brings that album along: the same stream, the same album.
             let ns = nameAny ly s
                 along = case ns of
-                  C _ | ns /= nameAny ly i -> ", together with the album it was a version of (" <> show (length (filter (/= s) (M.findWithDefault [] ns (lyVersions ly)))) <> " more versions; × in Versions takes one off)"
+                  C _ | ns /= nameAny ly i && any (/= s) (M.findWithDefault [] ns (lyVersions ly)) -> ", together with the album it was a version of (" <> show (length (filter (/= s) (M.findWithDefault [] ns (lyVersions ly)))) <> " more versions; × in Versions takes one off)"
                   _ -> ""
              in logged (joinLines now ly False i s a) $ do
                   envReloadLog
@@ -1288,7 +1292,8 @@ clutterServer sd =
       _ -> pure $ answer False "op must be link or unlink"
 
   serveAlbumlink :: AlbumKey -> Maybe AlbumKey -> Maybe Text -> AppM ReqJ
-  serveAlbumlink i mversion mop = do
+  serveAlbumlink i0 mversion mop = do
+    i <- keyOf i0
     now <- liftIO getZonedTime
     let dtl = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
         answer ok info = ReqJ{reqTime = dtl, reqInfo = info, reqResult = if ok then 1 else 0}
@@ -1352,23 +1357,25 @@ clutterServer sd =
     J _ -> "the file album"
     C _ -> "the album"
 
-  -- the versions of the album a key belongs to, as the page may act on them: for an album
-  -- with an id its versions without the stand-in releases (shown as the row of an album
-  -- none of whose versions clutter holds, but no version); otherwise the key alone
+  -- the versions of the album a key belongs to, as the page may act on them: without the
+  -- stand-in releases (shown as the row of an album none of whose versions clutter holds,
+  -- but no version) and the Apple Music albums of the lookup (lookupsOf)
   membersOf :: Layer -> AlbumKey -> [AlbumKey]
-  membersOf ly k = case nameOf ly k of
-    C _ -> filter (`notElem` concat (M.elems (lyStandIns ly))) (versionsOfKey ly k)
-    _ -> [k]
+  membersOf ly k = filter (`notElem` concat (M.elems (lyStandIns ly))) (versionsOfKey ly k)
 
-  isAlbumId :: AlbumKey -> Bool
-  isAlbumId k = case k of C _ -> True; _ -> False
+  -- the Apple Music albums the album has through the Tidal store's lookup: they can be
+  -- taken off, no more
+  lookupsOf :: Layer -> AlbumKey -> [AlbumKey]
+  lookupsOf ly k = M.findWithDefault [] (nameOf ly k) (lyApple ly)
 
   -- other's album and aid's are one album: other's joins aid's (a version line, a new id
   -- and two version lines, or a merge into aid's: joinLines). Any two albums -- a file
   -- album to anything, a second edition of a stream, a second record; nothing is
   -- replaced (a version that does not belong is taken off with albumsplit).
   serveAlbumjoin :: AlbumKey -> Maybe AlbumKey -> AppM RowJ
-  serveAlbumjoin i mo = do
+  serveAlbumjoin i0 mo0 = do
+    i <- keyOf i0
+    mo <- traverse keyOf mo0
     now <- liftIO getZonedTime
     am <- asks albumsR >>= readIORef
     ly <- asks layerR >>= readIORef
@@ -1392,32 +1399,27 @@ clutterServer sd =
   -- recorded against v's key goes with it (its plays); what was recorded against the
   -- album's id stays with the album.
   serveAlbumsplit :: AlbumKey -> Maybe AlbumKey -> AppM RowJ
-  serveAlbumsplit i mv = do
+  serveAlbumsplit i0 mv = do
+    i <- keyOf i0
     now <- liftIO getZonedTime
     am <- asks albumsR >>= readIORef
     ly <- asks layerR >>= readIORef
     let vs = membersOf ly i
         rest = filter (/= v') vs
         v' = fromMaybe i mv
-        -- the Apple Music album a Tidal version of the album names (store lookup): split
-        -- off, it would be that Tidal album's twin again, the same album (buildLayer)
-        names t n = (albumAMusic =<< M.lookup t am) == Just (show n)
-        twinOfHere = case v' of
-          A n -> any (\k -> case k of T _ -> names k n; _ -> False) rest
-          -- a Tidal album and the Apple album it names, alone: the Apple album would be
-          -- its twin again
-          T _ -> case rest of
-            [A n] -> names v' n
-            _ -> False
-          _ -> False
     case (M.lookup i am, mv) of
       _ | not (lyFormat ly) -> rowAnswer False notAlbumFormat i
       (Nothing, _) -> rowAnswer False "Not in clutter" i
       (_, Nothing) -> rowAnswer False "version is missing: the version to take off" i
       (Just a, Just v)
+        -- from the lookup: the split line keeps it off (Collection.buildLayer)
+        | v `elem` lookupsOf ly i ->
+            layerWrite
+              (\fn -> appendSplit fn now v a)
+              ("Took " <> versionName v <> " off “" <> albumTitle a <> "”")
+              i
         | v `notElem` vs -> rowAnswer False "That is not a version of this album" i
         | length vs < 2 -> rowAnswer False "An album of one version: nothing to take off" i
-        | twinOfHere -> rowAnswer False "The Tidal album names this Apple Music album (store lookup): the two stay one album" i
         -- what was recorded against the album's id (keep mark, lead) stays with the rest:
         -- the rest must be an album clutter shows
         | not (any (`M.member` am) rest) -> rowAnswer False ("The rest of the album is not in clutter's library: take " <> versionName (fromMaybe v (viaNonEmpty head rest)) <> " off instead") i
@@ -1431,7 +1433,8 @@ clutterServer sd =
   -- version v leads aid's album (a lead line): the album's title, cover and row are v's.
   -- Without a version: back to the rule (record, Tidal, files, Apple Music, Qobuz).
   serveAlbumlead :: AlbumKey -> Maybe AlbumKey -> AppM RowJ
-  serveAlbumlead i mv = do
+  serveAlbumlead i0 mv = do
+    i <- keyOf i0
     now <- liftIO getZonedTime
     am <- asks albumsR >>= readIORef
     ly <- asks layerR >>= readIORef
@@ -1440,7 +1443,7 @@ clutterServer sd =
     case (M.lookup i am, mv) of
       _ | not (lyFormat ly) -> rowAnswer False notAlbumFormat i
       (Nothing, _) -> rowAnswer False "Not in clutter" i
-      _ | not (isAlbumId nm) -> rowAnswer False "An album of one version: it leads itself" i
+      _ | length vs < 2 -> rowAnswer False "An album of one version: it leads itself" i
       (Just a, Just v)
         | v `notElem` vs -> rowAnswer False "That is not a version of this album" i
         | not (M.member v am) -> rowAnswer False "clutter does not hold that version, so it cannot be the album's row" i
@@ -1458,10 +1461,11 @@ clutterServer sd =
               "The lead follows the rule again (record, Tidal, files, Apple Music, Qobuz)"
               i
 
-  -- a curated tag (my.*) on aid's album, or taken off; written against the album's C id
-  -- if it has one, else its key, and shown on every version
+  -- a curated tag (my.*) on aid's album, or taken off; written against the album
+  -- (Layer.lyMark), and shown on every version
   serveAlbumtag :: AlbumKey -> Maybe Text -> Maybe Bool -> AppM RowJ
-  serveAlbumtag i mt mv = do
+  serveAlbumtag i0 mt mv = do
+    i <- keyOf i0
     now <- liftIO getZonedTime
     am <- asks albumsR >>= readIORef
     ly <- asks layerR >>= readIORef
@@ -1476,7 +1480,7 @@ clutterServer sd =
         | v == (t `elem` albumTags a) -> rowAnswer False (if v then "The album has " <> t <> " already" else "The album does not have " <> t) i
         | otherwise ->
             layerWrite
-              (\fn -> appendTag fn now (nameOf ly i) t v a)
+              (\fn -> appendTag fn now (lyMark ly i) t v a)
               ((if v then "Tagged " else "Took off ") <> t)
               i
 
@@ -1484,7 +1488,8 @@ clutterServer sd =
   -- (scripts/import-discogs-curation.py --write): the first rate line makes every rating
   -- clutter's, so a lone one would hide all the ratings from Discogs.
   serveAlbumrate :: AlbumKey -> Maybe Int -> AppM RowJ
-  serveAlbumrate i ms = do
+  serveAlbumrate i0 ms = do
+    i <- keyOf i0
     now <- liftIO getZonedTime
     am <- asks albumsR >>= readIORef
     ly <- asks layerR >>= readIORef
@@ -1496,16 +1501,17 @@ clutterServer sd =
         | s < 0 || s > 5 -> rowAnswer False "stars: 0 to 5" i
         | otherwise ->
             layerWrite
-              (\fn -> appendRate fn now (nameOf ly i) s a)
+              (\fn -> appendRate fn now (lyMark ly i) s a)
               (if s == 0 then "Rating taken off" else "Rated " <> show s <> "★")
               i
       (Just _, Nothing) -> rowAnswer False "stars: 0 to 5" i
 
   -- a Discogs release or master that describes aid's album, or taken off; written against
-  -- the album's C id if it has one, else its key. Not for a release that is a record of
+  -- the album (Layer.lyMark). Not for a release that is a record of
   -- the album already (that is a version, not a reference).
   serveAlbumref :: AlbumKey -> Maybe Text -> Maybe Bool -> AppM RowJ
-  serveAlbumref i mref mv = do
+  serveAlbumref i0 mref mv = do
+    i <- keyOf i0
     now <- liftIO getZonedTime
     am <- asks albumsR >>= readIORef
     ly <- asks layerR >>= readIORef
@@ -1521,14 +1527,15 @@ clutterServer sd =
             rowAnswer False (if v then "The album has Discogs " <> AL.refText d <> " already" else "The album does not have Discogs " <> AL.refText d) i
         | otherwise ->
             layerWrite
-              (\fn -> appendRef fn now (nameOf ly i) d v a)
+              (\fn -> appendRef fn now (lyMark ly i) d v a)
               ((if v then "Added Discogs " else "Took off Discogs ") <> AL.refText d)
               i
 
   -- what the album's references say, each fetched from Discogs once and then cached;
   -- refresh=1 fetches them again
   serveAlbumrefq :: AlbumKey -> Maybe Text -> AppM [RefJ]
-  serveAlbumrefq i mrefresh = do
+  serveAlbumrefq i0 mrefresh = do
+    i <- keyOf i0
     ly <- asks layerR >>= readIORef
     let shown r = case AL.parseRef r of
           Just (AL.DRelease n) -> not (isRecordOf ly i (D n))
@@ -1563,7 +1570,8 @@ clutterServer sd =
   -- "Update this album" (Slice 10): the album's versions asked for again, each at its source;
   -- the answer says per source what changed, and names the album's row afterwards
   serveAlbumupdate :: AlbumKey -> AppM RowJ
-  serveAlbumupdate i = do
+  serveAlbumupdate i0 = do
+    i <- keyOf i0
     now <- liftIO getZonedTime
     ly0 <- asks layerR >>= readIORef
     am0 <- asks albumsR >>= readIORef
@@ -1639,7 +1647,8 @@ clutterServer sd =
   -- any album row whose title and artist words begin with all the words asked for (two
   -- letters at least), not aid's own album; at most 20, by title
   serveAlbumfind :: AlbumKey -> Maybe Text -> AppM [CandV]
-  serveAlbumfind i mq = do
+  serveAlbumfind i0 mq = do
+    i <- keyOf i0
     am <- asks albumsR >>= readIORef
     ly <- asks layerR >>= readIORef
     let norm = TX.words . TX.map (\c -> if Ch.isAlphaNum c then Ch.toLower c else ' ')
@@ -1655,7 +1664,8 @@ clutterServer sd =
             [b | b <- M.elems am, rowOf ly (albumID b) == albumID b, hit b, nameAny ly (albumID b) /= me]
 
   serveAlbumkeep :: AlbumKey -> Maybe Text -> AppM ReqJ
-  serveAlbumkeep i mv = do
+  serveAlbumkeep i0 mv = do
+    i <- keyOf i0
     now <- liftIO getZonedTime
     let dtl = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
         answer ok info = ReqJ{reqTime = dtl, reqInfo = info, reqResult = if ok then 1 else 0}
@@ -1670,8 +1680,8 @@ clutterServer sd =
       (Nothing, _) -> pure $ answer False "Not in clutter"
       (_, Nothing) -> pure $ answer False "value must be yes, no or unset"
       (Just a, Just (m, said)) -> do
-        -- against the album: its C id if it has one, else this key
-        wrote <- liftIO . try $ collectionFile >>= \fn -> appendMark fn now (nameOf ly i) a m
+        -- against the album (Layer.lyMark)
+        wrote <- liftIO . try $ collectionFile >>= \fn -> appendMark fn now (lyMark ly i) a m
         case wrote :: Either SomeException () of
           Left _ -> pure $ answer False "Could not write the collection log (nothing changed)"
           Right () -> do
@@ -1696,7 +1706,7 @@ clutterServer sd =
         ly <- asks layerR >>= readIORef
         -- decided: a line for it in the log, or a version of an album with others
         logged <- liftIO $ collectionFile >>= reviewedFiles
-        let decided = logged <> Set.fromList [j | (J j, C _) <- M.toList (lyName ly)]
+        let decided = logged <> Set.fromList [j | (J j, n) <- M.toList (lyName ly), length (M.findWithDefault [] n (lyVersions ly)) > 1]
         -- the inventory has the ids of its day; a folder moved since has a new one
         moves <- liftIO $ collectionFile >>= readMoves
         am <- asks albumsR >>= readIORef
@@ -1768,7 +1778,8 @@ clutterServer sd =
       _ -> pure $ answer False "Only a file album (J…) is skipped"
 
   serveAlbumnotsame :: AlbumKey -> Maybe AlbumKey -> Maybe Text -> AppM ReqJ
-  serveAlbumnotsame i mcand mop = do
+  serveAlbumnotsame i0 mcand mop = do
+    i <- keyOf i0
     now <- liftIO getZonedTime
     let dtl = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
         answer ok info = ReqJ{reqTime = dtl, reqInfo = info, reqResult = if ok then 1 else 0}
@@ -1785,7 +1796,8 @@ clutterServer sd =
 
   -- the keep mark for many albums: those clutter holds and whose mark is not that already
   serveAlbumskeep :: Maybe Text -> [AlbumKey] -> AppM ReqJ
-  serveAlbumskeep mv keys = do
+  serveAlbumskeep mv keys0 = do
+    keys <- mapM keyOf keys0
     now <- liftIO getZonedTime
     let dtl = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
         answer ok info = ReqJ{reqTime = dtl, reqInfo = info, reqResult = if ok then 1 else 0}
@@ -1810,7 +1822,7 @@ clutterServer sd =
         if null todo
           then pure $ answer True ("Nothing to change" <> rest)
           else do
-            wrote <- liftIO . try $ collectionFile >>= \fn -> forM_ todo (\(k, a) -> appendMark fn now k a m)
+            wrote <- liftIO . try $ collectionFile >>= \fn -> forM_ todo (\(_, a) -> appendMark fn now (lyMark ly (albumID a)) a m)
             case wrote :: Either SomeException () of
               -- lines written before the failure are in the log and count at the next start
               Left _ -> pure $ answer False "Could not write the collection log"
@@ -1899,7 +1911,8 @@ clutterServer sd =
   -- the files of an album on the Node: the file album's own title and artist are what the
   -- player has read from the same tags
   serveNodeplayfiles :: AlbumKey -> Maybe Text -> Maybe AlbumKey -> Maybe Text -> AppM ReqJ
-  serveNodeplayfiles i mm mversion mplayer = do
+  serveNodeplayfiles i0 mm mversion mplayer = do
+    i <- keyOf i0
     now <- liftIO getZonedTime
     let dtl = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
         answer ok info = ReqJ{reqTime = dtl, reqInfo = info, reqResult = if ok then 1 else 0}
@@ -2027,7 +2040,8 @@ clutterServer sd =
     pure ReqJ{reqTime = dtl, reqInfo = info, reqResult = if ok then 1 else 0}
 
   serveAlbump :: AlbumKey -> AppM AlbumJ
-  serveAlbump i = do
+  serveAlbump i0 = do
+    i <- keyOf i0
     -- the album as clutter holds it: a play must not depend on Discogs answering. Only one
     -- it does not hold is asked for
     known <- asks albumsR >>= readIORef
@@ -2569,9 +2583,6 @@ instance ToJSON VersionL where
 -- linked (since 12-05: an Apple Music or Qobuz album clutter has no details of is still a
 -- version of the album, album-layer-plan › The model); not the stand-in releases, nor a
 -- file album gone from Jellyfin. [] for an album of one version (the card shows no badge).
-allVersionsOf :: Layer -> AlbumKey -> [AlbumKey]
-allVersionsOf ly k = ordNub (versionsOfKey ly k <> M.findWithDefault [] (nameOf ly k) (lyApple ly))
-
 versionLabels :: Layer -> Map AlbumKey Album -> AlbumKey -> [VersionL]
 versionLabels ly am k =
   let standIns = concat (M.elems (lyStandIns ly))
