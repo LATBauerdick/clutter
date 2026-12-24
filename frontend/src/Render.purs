@@ -369,9 +369,11 @@ render state =
                    Just k | k > 0 -> [ HH.small_ [ HH.text (show k) ] ]
                    _ -> [])
     -- the large cover follows the version on show, where clutter holds that version
-    heroCover = case state.verA of
-      Just v | verOwn && v.albumCover /= "" -> v.albumCover
-      _ -> if a.albumCover /= "" then a.albumCover else fromMaybe "/icons/no-cover.png" refCover
+    -- (the linked Tidal album is on show as "tidal", not by its key)
+    heroCover = case vinfo (if state.version == "tidal" then "T" <> tidalId else state.version), state.verA of
+      Just i, _ | state.version /= "" && i.viCover /= "" -> i.viCover
+      _, Just v | verOwn && v.albumCover /= "" -> v.albumCover
+      _, _ -> if a.albumCover /= "" then a.albumCover else fromMaybe "/icons/no-cover.png" refCover
     pop p = if state.menuOpen == Just p then "pop pop-open" else "pop"
     item act tip label = HH.button [ cls "menuitem", HE.onClick \_ -> act, HP.title tip ] [ HH.text label ]
     hasTag t = elem t a.albumTags
