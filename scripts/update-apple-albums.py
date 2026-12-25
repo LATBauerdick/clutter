@@ -163,10 +163,10 @@ def main():
 
     if a.drop or a.undrop:
         i = plain(a.drop or a.undrop)
-        if a.drop and i in albums:
-            albums[i]["dropped"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if a.drop and i.isdigit():  # (also one Apple never answered for)
+            albums.setdefault(i, {})["dropped"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         elif a.drop or albums.get(i, {}).pop("dropped", None) is None:
-            sys.exit(f"update-apple-albums: album {i} is not {'in the store' if a.drop else 'removed'}")
+            sys.exit(f"update-apple-albums: album {i} is not {'a number' if a.drop else 'removed'}")
         write_store(store)
         return
 

@@ -60,7 +60,7 @@ import Tracks (cachedRefCover)
 import qualified Data.Text as TX
 import Control.Exception (try)
 import qualified AlbumLayer as AL
-import Collection (appleOnly, attachAlbumPlays, attachAlbums, attachCollection, attachCurated, buildLayer, collectionFile, followMove, readAlbumLog, readMoves, settleLookups, shelfIndexTags, spreadAlbumTags)
+import Collection (appleOnly, attachAlbumPlays, attachAlbums, attachAppleGone, attachCollection, attachCurated, buildLayer, collectionFile, followMove, readAlbumLog, readMoves, settleLookups, shelfIndexTags, spreadAlbumTags)
 import FromApple (appleAlbums, appleDropped, readAppleStore)
 import Jellyfin (JellyfinStore (..), jellyfinAlbums, readJellyfinStore)
 import Listened (listenedDir, listenedName, listenedRows, listenedYears, readPlays)
@@ -69,7 +69,8 @@ import Relude
 import System.IO (hPutStrLn)
 import Types (
   Album (..),
-  Facts,
+  AlbumFacts (..),
+  Facts (..),
   AlbumKey (..),
   AppM,
   Discogs (..),
@@ -295,6 +296,7 @@ derive dropped apple alog es wl fa read0 =
           . attachLength ly fa
           . wl
           . attachAlbumPlays ly es
+          . attachAppleGone ly (isJust . afGone . ownFacts fa)
           . attachAlbums ly
           $ base
    in (ly, am, shelfIndexTags ly base am)
@@ -590,7 +592,7 @@ discogsView a =
   , sort (filter own (albumTags a))
   )
  where
-  own t = not (any (`TX.isPrefixOf` t) ["played.", "collection.", "keep.", "length.", "provider.", "storage.", "tidal."])
+  own t = not (any (`TX.isPrefixOf` t) ["played.", "collection.", "keep.", "length.", "provider.", "storage.", "tidal.", "apple."])
 
 -- A Discogs release, fetched again from Discogs, taken in: the album map, all tags, the
 -- Discogs folders and lists (several Discogs calls). Used for a release clutter does not

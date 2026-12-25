@@ -60,6 +60,7 @@ module Collection (
   appleOnly,
   settleLookups,
   attachAlbums,
+  attachAppleGone,
   attachAlbumPlays,
   spreadAlbumTags,
   attachCurated,
@@ -318,7 +319,7 @@ albumLevel t = any (`T.isPrefixOf` t) ["played.", "collection.", "keep.", "lengt
 -- tags a version shows of what else its album is available as (provider.*, storage.*,
 -- and Tidal's own: in the collection, gone)
 borrowed :: Text -> Bool
-borrowed t = any (`T.isPrefixOf` t) ["provider.", "storage.", "tidal."]
+borrowed t = any (`T.isPrefixOf` t) ["provider.", "storage.", "tidal.", "apple."]
 
 -- A Tidal album whose Apple Music album from the lookup is no version of its album (the log
 -- has it in another album or it was taken off, or several albums name it: Layer.lyApple)
@@ -357,6 +358,13 @@ attachAlbums ly am = foldl' putAlbum am (M.elems (lyVersions ly))
                     }
                 other a = a{albumTags = ordNub (albumTags a <> filter borrowed rowTags)}
              in foldl' (\m' a -> M.insert (albumID a) (other a) m') (M.insert l lead m) others
+
+-- The tag apple.gone (LATB 2026-12-25), like tidal.gone: on every version of an album that has
+-- an Apple Music version Apple does not have any more (gone), until it is back or removed.
+-- An Apple Music version is mostly no row, so it cannot carry the tag itself.
+attachAppleGone :: Layer -> (AlbumKey -> Bool) -> Map AlbumKey Album -> Map AlbumKey Album
+attachAppleGone ly gone = M.mapWithKey $ \k a ->
+  if or [gone v | v@(A _) <- allVersionsOf ly k] then a{albumTags = albumTags a <> ["apple.gone"]} else a
 
 -- albumListenedDates and the played.* tags, by album: a play counts for the album its
 -- version belongs to (Layer.lyPlay), and every version of the album shows the album's
