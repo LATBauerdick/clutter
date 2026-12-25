@@ -52,6 +52,7 @@ import Provider (
   arrivalsList,
   readTidalLater,
   serverList,
+  tidalList,
   allList,
   updateAMusicFolderAids,
   updateTidalFolderAids,
@@ -515,6 +516,7 @@ getList' ln = case listenedName ln of
         later <- liftIO readTidalLater
         withLayer (arrivalsList later (toText (formatTime defaultTimeLocale "%Y-%m-%d" (addUTCTime (negate (60 * 86400)) now))))
     | ln == "All" -> withLayer allList
+    | ln == "Tidal" -> withLayer tidalList
     | ln == "Server" -> withLayer (`serverList` Nothing)
     | Just s <- T.stripPrefix "Server " ln -> withLayer (`serverList` Just s)
     | otherwise -> getDiscogsList ln

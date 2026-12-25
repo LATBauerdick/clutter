@@ -25,6 +25,7 @@ module Provider (
   arrivalsList,
   readTidalLater,
   serverList,
+  tidalList,
   allList,
 )
 where
@@ -60,6 +61,7 @@ import Types (
   Discogs (..),
   Env (..),
   Layer,
+  allVersionsOf,
   Release (..),
   TagFolder (..),
   rowOf,
@@ -167,8 +169,8 @@ readDiscogsFolders :: Discogs -> IO (Map Text Int)
 readDiscogsFolders (DiscogsFile fn) = FD.readDiscogsFoldersCache fn
 readDiscogsFolders di = FD.readDiscogsFolders di
 
--- the Tidal list: every album with a Tidal version (every version of it is here; a list
--- shows an album once, as its row: App.decodeListQuery)
+-- the entry "Tidal" among the lists; what the list shows is worked out when it is asked for
+-- (tidalList)
 updateTidalFolderAids :: Map AlbumKey Album -> Map Text (Int, Vector AlbumKey) -> Map Text (Int, Vector AlbumKey)
 updateTidalFolderAids am = M.insert "Tidal" (fromEnum TTidal, allTidal)
  where
@@ -212,6 +214,14 @@ arrivalsList later since ly am =
 -- "All": every album
 allList :: Layer -> Map AlbumKey Album -> Vector AlbumKey
 allList ly am = rowsByAdded ly am (M.keys am)
+
+-- the albums on Tidal: every album with a Tidal version, held or only linked
+tidalList :: Layer -> Map AlbumKey Album -> Vector AlbumKey
+tidalList ly am = rowsByAdded ly am [k | k <- M.keys am, any isTidal (allVersionsOf ly k)]
+ where
+  isTidal = \case
+    T _ -> True
+    _ -> False
 
 -- the albums on the file server: every album with a file version, or with one in a
 -- storage location (tag storage.<name>, on every version of the album)

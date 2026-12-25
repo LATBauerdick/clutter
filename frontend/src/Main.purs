@@ -53,8 +53,8 @@ initialState = do -- should eventually be saved in preferences
   r <- getUrl (apiBaseUrl <> "albumsq/" <> ln)
   let lje = (decodeJson =<< parseJson r) :: Either JsonDecodeError AlbumsJ
   let lss = case lje of
-                      Right { lalbums: ls', lversions: vs } ->
-                        mapWithIndex (\i a -> (fst a) { albumShelf = snd a, albumVersions = vs >>= \v -> index v i }) ls'
+                      Right { lalbums: ls', lrows: rs, lversions: vs } ->
+                        mapWithIndex (\i a -> (fst a) { albumShelf = snd a, albumRow = index rs i, albumVersions = vs >>= \v -> index v i }) ls'
                       Left _ -> []
 
       ls = lss

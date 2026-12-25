@@ -60,6 +60,7 @@ import qualified Data.Text as TX
 import Listened (appendPlay, listenedDir, listenedName, listenedRows, playAlbum, playEvent)
 import Related (AlbumRef (..), Related (..), noRelated, related)
 import NowPlaying (Now (..), QItem (..), albumOfNow, bluosEtag, bluosNow, bluosQueue, lmsNow, lmsQueue, lmsTags)
+import Quality (qualityRank)
 import Refresh (Source (..), missingSnapshots, refreshAfter, refreshGuarded, refreshLoop, laterLoop, sourceName, withStoreLock)
 import Signal (Said (..), listen, listsChanged, showOn)
 import Provider (readTidalDropped)
@@ -90,6 +91,7 @@ import Types (
   Layer (..),
   MenuParams (..),
   PlayEvent (..),
+  SortOrder (..),
   TidalArtist (..),
   envGetEnvr,
   allVersionsOf,
@@ -353,6 +355,7 @@ data VersionJ = VersionJ
   , veSecs :: Maybe Int
   , veSecsFrom :: Maybe Text -- the length is not its own: "on Tidal", "in the files"
   , veQuality :: Maybe Text -- a Tidal album's ("Hi-Res lossless") or the files' ("FLAC 24/96")
+  , veRank :: Int -- how good that is (Quality.qualityRank): 3 Hi-Res, 2 lossless, 1 lossy, 0 not known
   , veLabel :: Maybe Text -- a record's label and catalogue number, a Tidal album's copyright line
   , veKind :: Maybe Text -- "EP", "Single" (Tidal says so)
   , veExplicit :: Bool
@@ -633,21 +636,36 @@ data AlbumsJ = AlbumsJ
   { listName :: Text
   , -- , lalbums :: [Album]
     lalbums :: [(Album, Maybe (Text, Int))]
+  , lrows :: [RowL] -- row by row: which album (or record) it is, and what a click opens
   , lversions :: [[VersionL]] -- row by row: the album's versions, key and label as the Versions block names them ("Vinyl", "Tidal", "Files · imspl"); [] for an album of one
   }
   deriving (Eq, Show, Generic)
 instance ToJSON AlbumsJ
+
+-- A row of a list (slice 13c). An album is named by its id, and a click opens it by the start
+-- rule; in a list of one kind of version (Tidal, Server) a click opens it on the version the
+-- row stands for. A row of a shelf is a record: its own key, both times. A play of an album
+-- clutter does not hold has the key it was logged with.
+data RowL = RowL
+  { rwId :: AlbumKey
+  , rwOpen :: AlbumKey
+  , rwKey :: AlbumKey -- whose title and cover the row shows: the lead version, or the record; not sent (albumID)
+  }
+  deriving (Eq, Show)
+instance ToJSON RowL where
+  toJSON r = object ["id" .= rwId r, "open" .= rwOpen r]
 
 -- AlbumsJ plus, row by row, the time of that play (same JSON keys as AlbumsJ)
 data ListenedJ = ListenedJ
   { ljName :: Text
   , ljAlbums :: [(Album, Maybe (Text, Int))]
   , ljPlayed :: [Text]
+  , ljRows :: [RowL]
   , ljVersions :: [[VersionL]]
   }
   deriving (Eq, Show, Generic)
 instance ToJSON ListenedJ where
-  toJSON l = object ["listName" .= ljName l, "lalbums" .= ljAlbums l, "lplayed" .= ljPlayed l, "lversions" .= ljVersions l]
+  toJSON l = object ["listName" .= ljName l, "lalbums" .= ljAlbums l, "lplayed" .= ljPlayed l, "lrows" .= ljRows l, "lversions" .= ljVersions l]
 
 data ParamsJ = ParamsJ
   { timeStamp :: Text
@@ -776,7 +794,7 @@ clutterServer sd =
     :<|> serveTidaladd
     :<|> serveDirectoryFileServer sd
  where
-  decodeListQuery :: Text -> Maybe Text -> Maybe Text -> [Text] -> AppM (V.Vector AlbumKey)
+  decodeListQuery :: Text -> Maybe Text -> Maybe Text -> [Text] -> AppM (V.Vector RowL)
   decodeListQuery ln msb mso fs = do
     -- listName sortBy sortOrder focusItems
     env <- ask
@@ -813,7 +831,52 @@ clutterServer sd =
     envr <- envUpdateSort msb mso
     let EnvR am _ _ _ _ sn so _ _ _ = envr
     let doSort = getSort env am sn
-    pure . doSort so $ aids
+    case versionKind ln of
+      Nothing -> pure . V.map (\k -> let i = if shelf then k else nameOf ly k in RowL i i k) . doSort so $ aids
+      -- a list of one kind of version: each album on the one it opens on, newest first by
+      -- that version's own date, not the lead's (one that is only linked has none: then the
+      -- lead's); by artist or title as the other lists
+      Just kind -> do
+        picked <- versionsToOpen ly am kind (V.toList aids)
+        let open k = M.lookup k picked
+            date k = fromMaybe "" (mfilter (not . T.null) (albumAdded <$> (open k >>= (`M.lookup` am))) <|> (albumAdded <$> M.lookup k am))
+            newestFirst = V.fromList (sortOn (Down . date) (V.toList aids))
+            sorted
+              | sn `elem` ["Default", "Added"] = case so of Asc -> newestFirst; Desc -> V.reverse newestFirst
+              | otherwise = doSort so aids
+        pure (V.map (\k -> let i = nameOf ly k in RowL i (fromMaybe i (open k)) k) sorted)
+
+  -- the lists of one kind of version, and which versions those are; for one storage
+  -- location of the server its name
+  versionKind :: Text -> Maybe (AlbumKey -> Bool, Maybe Text)
+  versionKind ln
+    | ln == "Tidal" = Just (\case T _ -> True; _ -> False, Nothing)
+    | ln == "Server" = Just (isFileKey, Nothing)
+    | otherwise = (\s -> (isFileKey, Just s)) <$> T.stripPrefix "Server " ln
+
+  -- for each album (by its row's key) the version of that kind to open (LATB 12-24): the best
+  -- quality, a favourite on a tie, one gone from Tidal only if there is no other
+  versionsToOpen :: Layer -> Map AlbumKey Album -> (AlbumKey -> Bool, Maybe Text) -> [AlbumKey] -> AppM (Map AlbumKey AlbumKey)
+  versionsToOpen ly am (ofKind, mstorage) ks = do
+    base <- asks baseR >>= readIORef
+    facts <- asks albumFactsR >>= readIORef
+    qstore <- liftIO readFileQualities
+    let ownTags k = maybe [] albumTags (M.lookup k base)
+        there k = maybe True (\s -> ("storage." <> s) `elem` ownTags k) mstorage
+        rank k = case k of
+          J j -> maybe 0 qualityRank <$> cachedFileQuality qstore j
+          _ -> pure (maybe 0 qualityRank (afQuality . facts =<< M.lookup k base))
+        score k = do
+          q <- rank k
+          let has t = t `elem` ownTags k
+          pure (q * 2 + (if has "tidal.collection" then 1 else 0) + (if has "tidal.gone" then 0 else 20))
+    fmap (M.fromList . catMaybes) . forM ks $ \k ->
+      case [v | v <- allVersionsOf ly k, ofKind v, M.member v am || isStreamKey v, there v] of
+        [] -> pure Nothing
+        [v] -> pure (Just (k, v))
+        vs -> liftIO $ do
+          scored <- mapM (\v -> (v,) <$> score v) vs
+          pure ((k,) . fst <$> viaNonEmpty head (sortOn (Down . snd) scored))
 
   -- narrow a set of album ids by focus items: #tag keeps, -#tag drops
   focusFilter :: [Text] -> Set.Set AlbumKey -> AppM (Set.Set AlbumKey)
@@ -874,6 +937,7 @@ clutterServer sd =
         { ljName = if y == "all" then "Listened" else "Listened " <> y
         , ljAlbums = [(a, albumID a `M.lookup` locs envr) | (_, a) <- ordered]
         , ljPlayed = peTs . fst <$> ordered
+        , ljRows = [let k = albumID a; i = nameOf ly k in RowL i i k | (_, a) <- ordered]
         , ljVersions = [versionLabels ly (albums envr) (albumID a) | (_, a) <- ordered]
         }
 
@@ -884,22 +948,18 @@ clutterServer sd =
     [Text] ->
     AppM AlbumsJ
   serveAlbumsq ln msb mso fs = do
-    aids <- decodeListQuery ln msb mso fs
+    rows <- decodeListQuery ln msb mso fs
     envr <- envGetEnvr
-    -- gl <- asks getList
-    -- aids <- gl ln
-    -- let la = mapMaybe (`M.lookup` albums envr) . V.toList $ aids
-    let la =
-          mapMaybe
-            ( \aid' -> case (aid' `M.lookup` albums envr, aid' `M.lookup` locs envr) of
-                (Nothing, _) -> Nothing
-                (Just a, b) -> Just (a, b)
-            )
-            . V.toList
-            $ aids
     ly <- asks layerR >>= readIORef
-    let asj = AlbumsJ{listName = ln, lalbums = la, lversions = [versionLabels ly (albums envr) (albumID a) | (a, _) <- la]}
-    pure asj
+    let am = albums envr
+        shown = [(r, a) | r <- V.toList rows, Just a <- [M.lookup (rwKey r) am]]
+    pure
+      AlbumsJ
+        { listName = ln
+        , lalbums = [(a, M.lookup (rwKey r) (locs envr)) | (r, a) <- shown]
+        , lrows = map fst shown
+        , lversions = [versionLabels ly am (rwKey r) | (r, _) <- shown]
+        }
 
   -- the album as clutter holds it, at once (slice 18): Discogs is asked afterwards, by
   -- the page, through /api/albumrefresh
@@ -1018,7 +1078,7 @@ clutterServer sd =
           VersionJ
             { veKey = k, veHeld = False, veMember = k `elem` members, veTitle = "", veArtist = ""
             , veFormat = "", veUrl = "", veCover = "", veReleased = "", veAdded = ""
-            , veTracks = Nothing, veSecs = Nothing, veSecsFrom = Nothing, veQuality = Nothing
+            , veTracks = Nothing, veSecs = Nothing, veSecsFrom = Nothing, veQuality = Nothing, veRank = 0
             , veLabel = Nothing, veKind = Nothing, veExplicit = False
             , veFav = False, veGone = False, veGoneSince = Nothing, veLater = False
             , -- a linked Tidal album plays, held or not
@@ -1033,6 +1093,10 @@ clutterServer sd =
                 ownTags = maybe [] albumTags (M.lookup k base)
                 has t = t `elem` ownTags
                 st = if isFileKey k then storageOf b else ""
+                quality = case k of
+                  J j -> join (M.lookup j fq)
+                  T _ -> afQuality f
+                  _ -> Nothing
              in (bare k)
                   { veHeld = True
                   , veTitle = albumTitle b
@@ -1045,10 +1109,8 @@ clutterServer sd =
                   , veTracks = afTracks f
                   , veSecs = secs
                   , veSecsFrom = from
-                  , veQuality = case k of
-                      J j -> join (M.lookup j fq)
-                      T _ -> afQuality f
-                      _ -> Nothing
+                  , veQuality = quality
+                  , veRank = maybe 0 qualityRank quality
                   , veLabel = afLabel f
                   , veKind = afKind f
                   , veExplicit = afExplicit f
@@ -2123,8 +2185,8 @@ clutterServer sd =
     [Text] ->
     AppM RawHtml
   serveAlbums ln msb mso fs = do
-    aids <- decodeListQuery ln msb mso fs
-    html <- renderAlbumsView ln fs aids
+    rows <- decodeListQuery ln msb mso fs
+    html <- renderAlbumsView ln fs (V.map rwKey rows)
     pure . RawHtml $ L.renderBS html
 
 -- the Node's name from /SyncStatus, or why there is none

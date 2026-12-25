@@ -25,7 +25,7 @@ import Web.Event.Event as Event
 
 import Data.Argonaut.Decode (JsonDecodeError, decodeJson, parseJson)
 
-import Types  (Album, NowJ, Player, VersionRef, AlbumJ, AlbumXJ, AlbumTJ, RefJ, CandV, AlbumsJ, ListenedJ, ReviewJ, State, ParamsJ, AlbumList(..), Action(..), SortOrder(..), View(..), pageSize)
+import Types  (Album, NowJ, Player, VersionRef, AlbumJ, AlbumXJ, AlbumTJ, RefJ, CandV, AlbumsJ, ListenedJ, ReviewJ, State, ParamsJ, AlbumList(..), Action(..), SortOrder(..), View(..), RowRef, pageSize)
 import Data.Array (filter, find, head, last, length, mapMaybe, mapWithIndex, null) as A
 import Data.String.CodeUnits (takeWhile) as CU
 import Data.Foldable (any, all, elem, traverse_)
@@ -34,7 +34,7 @@ import Data.Set as Set
 import RenderTopMenu (shownAlbums)
 import GetStuff (confirmBox, getUrl, postStrings, getNow, _encodeURIComponent, initHistory, takeOpenParam, pushHistory, historyBack, historyForward, onPopState, onNearBottom, setProgress, isHidden, focusSel, isClamped, saveView, loadView, saveSetting, loadSetting, listenSignal)
 import Render (render)
-import Quality (bestOfKind, bestVersion)
+import Quality (bestVersion)
 
 aComponent :: forall query input output m. MonadAff m => State -> H.Component query input output m
 aComponent is =
@@ -89,12 +89,6 @@ resolveLink q = case trackLinkId q of
     pure case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String, reqResult :: Int } of
       Right { reqInfo: k, reqResult: 1 } -> k
       _ -> q
-
--- what an album page starts on (autoFrom)
-data Start
-  = StartOwn -- the version it was opened as
-  | StartBest -- the playable version of the best quality
-  | StartKind String String -- the best of a kind: "T"; "J" with a storage location or ""
 
 looksLikeId :: String -> Boolean
 looksLikeId q = case S.take 1 q of
@@ -164,6 +158,9 @@ handleAction = case _ of
   -- going to an album starts on its Tracks tab; a page drawn again after a change to it
   -- (a version added or taken off, a cover chosen) keeps the tab it was on
   ShowAlbum aid -> pushView *> H.modify_ _ { tab = "tracks" } *> showAlbum aid
+  -- from a list: the album by its id, drawn at once, by the start rule or on the version the
+  -- row stands for; a shelf's record by its key
+  ShowRow row -> pushView *> H.modify_ _ { tab = "tracks" } *> showAlbumAt (if row.open == row.id then "" else row.open) row.id
 
   ToggleAbout -> H.modify_ \st -> st { aboutOpen = not st.aboutOpen }
   ShowTab t -> H.modify_ _ { tab = t, menuOpen = Nothing }
@@ -379,7 +376,7 @@ handleAction = case _ of
     when (onInbox st) do
       ls <- fetchAlbumList
       now <- H.get
-      when (onInbox now && same now && not (A.null ls) && map _.albumID ls /= map _.albumID now.albumList) $
+      when (onInbox now && same now && not (A.null ls) && (map _.albumID ls /= map _.albumID now.albumList || map _.albumRow ls /= map _.albumRow now.albumList)) $
         H.modify_ _ { albumList = ls }
   ShowList alist -> do
     pushView
@@ -934,19 +931,6 @@ handleAction = case _ of
       "J" -> "the file album"
       _ -> "this version"
 
-    -- what the page starts on, by the list it was opened from (Slice 9; LATB 12-24):
-    -- the version of the best quality from an album list; from a list of one kind of version
-    -- (the server's file albums, Tidal's) the best one of that kind; else the page's own
-    autoFrom :: AlbumList -> Start
-    autoFrom = case _ of
-      AlbumList (Just n)
-        | n == "Tidal" -> StartKind "T" ""
-        | n == "Server" -> StartKind "J" ""
-        | S.take 7 n == "Server " -> StartKind "J" (S.drop 7 n)
-        | n == "Apple Music" -> StartOwn -- clutter has no tracks of an Apple Music album yet
-        | otherwise -> StartBest
-      _ -> StartOwn
-
     -- the details of the album on show, again (a version was just taken into clutter)
     reloadDetail :: forall output' m'. MonadAff m' => H.HalogenM State Action () output' m' Unit
     reloadDetail = do
@@ -972,7 +956,6 @@ handleAction = case _ of
     -- drawn again); "" lets the page choose (loadDetail)
     showAlbumAt :: forall output' m'. MonadAff m' => String -> String -> H.HalogenM State Action () output' m' Unit
     showAlbumAt at aid = do
-      from <- H.gets _.listName
       H.modify_ _ { album = Nothing, albumX = Nothing, albumT = Nothing, aboutT = Nothing, aboutOpen = false, aboutLong = false, version = "", loading = true, listName = AlbumList Nothing, nodeMsg = Nothing, findQ = "", found = [], streamRef = "" }
       now <- H.liftAff getNow
       api <- H.gets _.apiUrl
@@ -983,32 +966,30 @@ handleAction = case _ of
           ver = maybe "" _.version got
       H.modify_ _ { album = map _.album got, version = ver, now = now, loading = false, result = Just r }
       when (isJust got) (H.liftEffect (saveView ("album\t" <> ver)))
-      -- an album named by its id, from no list: by the rule, as from an album list
-      let start = case autoFrom from of
-            StartOwn | S.take 1 aid == "C" -> StartBest
-            s -> s
-      loadDetail (if at == "" then start else StartOwn) (map _.album got)
+      -- an album named by its id alone starts by the rule (concepts.md 6), one named by a
+      -- version's key on that version
+      loadDetail (at == "" && S.take 1 aid == "C") (map _.album got)
 
     -- the album page's details, once the album itself is there. Tracks are asked for at the
     -- same time (they may take seconds: fetched from Tidal, Discogs or Jellyfin the first
     -- time), and a Discogs release is checked with Discogs last (slice 18).
-    -- start (autoFrom): opened from an album list, the page starts on the playable version of
-    -- the best quality (Quality.bestVersion) once the details say what each version is; the
-    -- tracks wait for that choice. A record's page stays on the record (its Discogs
-    -- tracklist, as decided 11-22); ▶ there plays the best version (Render). Opened from a
-    -- list of one kind of version, it starts on that kind, a record's page too. StartOwn:
-    -- on the version it was opened as; if that is no version of the album any more (it was
-    -- taken off, or removed), on the lead.
-    loadDetail :: forall output' m'. MonadAff m' => Start -> Maybe Album -> H.HalogenM State Action () output' m' Unit
-    loadDetail start am = case am of
+    -- byRule: the page starts on the playable version of the best quality
+    -- (Quality.bestVersion) once the details say what each version is; the tracks wait for
+    -- that choice. An album led by a record stays on the record (its Discogs tracklist, as
+    -- decided 11-22); ▶ there plays the best version (Render). Else on the version it was
+    -- opened as; if that is no version of the album any more (it was taken off, or removed),
+    -- on the lead. A Tidal edition other than the lead may be one that is only linked: its
+    -- tracks wait until the details say so, and it is then taken in first (ShowVersion).
+    loadDetail :: forall output' m'. MonadAff m' => Boolean -> Maybe Album -> H.HalogenM State Action () output' m' Unit
+    loadDetail byRule am = case am of
       Nothing -> pure unit
       Just a -> do
         opened <- H.gets _.version
-        let choose = case start of
-              StartOwn -> false
-              StartBest -> S.take 1 a.albumID /= "D"
-              StartKind _ _ -> true
-        when (not choose) (void (H.fork (loadTracks false)))
+        let choose = byRule && S.take 1 a.albumID /= "D"
+            wait = choose || (S.take 1 opened == "T" && opened /= a.albumID)
+            tracks = void (H.fork (loadTracks false))
+        -- (the page says "Loading tracks…" while they wait)
+        if wait then H.modify_ _ { tracksLoading = true } else tracks
         api <- H.gets _.apiUrl
         pl <- H.gets _.player
         r <- H.liftAff $ getUrl (api <> "albumxq/" <> a.albumID <> "?player=" <> pl)
@@ -1020,16 +1001,15 @@ handleAction = case _ of
           Right x | here && x.xid == a.albumID -> do
             H.modify_ _ { albumX = Just x }
             _ <- H.fork (loadRefs false)
-            let best = case start of
-                  StartKind k storage -> bestOfKind k storage x
-                  _ -> bestVersion x
             when untouched
-              if choose then case best of
+              if choose then case bestVersion x of
                 Just b | b.veKey /= opened -> handleAction (ShowVersion b.veKey)
-                _ -> void (H.fork (loadTracks false))
-              else unless (any (\v -> v.veKey == opened) x.xvers) (handleAction (ShowVersion x.xid))
-          Right _ -> pure unit
-          Left _ -> when (choose && untouched) (void (H.fork (loadTracks false)))
+                _ -> tracks
+              else case A.find (\v -> v.veKey == opened) x.xvers of
+                Nothing -> handleAction (ShowVersion x.xid)
+                Just v | wait -> if v.veHeld then tracks else handleAction (ShowVersion opened)
+                _ -> pure unit
+          _ -> when (wait && untouched) tracks
         when here (refreshFromDiscogs (if S.take 1 opened == "D" then opened else a.albumID))
 
     -- what the album's Discogs references say (docs/album-layer-plan.md › Discogs
@@ -1085,9 +1065,9 @@ handleAction = case _ of
           Right _ -> pure unit -- another version or album was opened meanwhile
           Left _ -> when (cur == key) (H.modify_ _ { tracksLoading = false })
 
-    -- each row's versions, from the answer's lversions (row by row)
-    withVersions :: Maybe (Array (Array VersionRef)) -> Array Album -> Array Album
-    withVersions mvs = A.mapWithIndex (\i a -> a { albumVersions = mvs >>= \vs -> index vs i })
+    -- each row's id and versions, from the answer's lrows and lversions (row by row)
+    withRows :: Array RowRef -> Maybe (Array (Array VersionRef)) -> Array Album -> Array Album
+    withRows rs mvs = A.mapWithIndex (\i a -> a { albumRow = index rs i, albumVersions = mvs >>= \vs -> index vs i })
 
     updateAlbumList :: forall output' m'. MonadAff m' => H.HalogenM State Action () output' m' Unit
     updateAlbumList = do
@@ -1125,8 +1105,8 @@ handleAction = case _ of
           r <- H.liftAff $ getUrl url
           let lje = (decodeJson =<< parseJson r) :: Either JsonDecodeError ListenedJ
           pure case lje of
-            Right { lalbums: ls', lplayed: ps, lversions: vs } ->
-              withVersions vs (zipWith (\a p -> (fst a) { albumShelf = snd a, albumPlayedAt = Just p }) ls' ps)
+            Right { lalbums: ls', lplayed: ps, lrows: rs, lversions: vs } ->
+              withRows rs vs (zipWith (\a p -> (fst a) { albumShelf = snd a, albumPlayedAt = Just p }) ls' ps)
             Left _ -> []
         Nothing -> do
           let url = api <> "albumsq/"
@@ -1137,7 +1117,7 @@ handleAction = case _ of
           r <- H.liftAff $ getUrl url
           let lje = (decodeJson =<< parseJson r) :: Either JsonDecodeError AlbumsJ
           pure case lje of
-            Right { lalbums: ls', lversions: vs } -> withVersions vs (map (\a -> (fst a) { albumShelf = (snd a) } ) ls')
+            Right { lalbums: ls', lrows: rs, lversions: vs } -> withRows rs vs (map (\a -> (fst a) { albumShelf = (snd a) } ) ls')
             Left _ -> []
 
     -- "Listened" -> all years, "Listened 2026" -> 2026

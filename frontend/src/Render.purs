@@ -30,7 +30,7 @@ import Data.String (take, drop, length, contains, stripPrefix, joinWith, toLower
 import Data.String.Common (replaceAll)
 import Data.String.Pattern (Pattern(..), Replacement(..))
 
-import Types (Album, VersionRef, AlbumRef, ReviewJ, Track, State, AlbumList(..), Action(..), SortOrder(..), pLocList)
+import Types (Album, VersionRef, AlbumRef, ReviewJ, Track, State, AlbumList(..), Action(..), SortOrder(..), pLocList, rowRef)
 import RenderPlayer (hasNow, nowLink, renderBar, renderNow)
 import RenderTopMenu (renderSide, renderTop, renderTools, shownAlbums)
 import Quality (bestVersion, kindOf, versionOnShow)
@@ -139,7 +139,7 @@ render state =
   renderAlbumTN a =
     -- in select mode (bulk Keep) a click on the cover selects the album instead of opening it
     HH.div [ tc (if state.selecting && Set.member a.albumID state.selected then "tile album-sel" else "tile") ]
-      [ HH.button [ tc "tile-cover", HE.onClick \_ -> if state.selecting then SelectAlbum a.albumID else ShowAlbum (a.albumID) ]
+      [ HH.button [ tc "tile-cover", HE.onClick \_ -> if state.selecting then SelectAlbum a.albumID else ShowRow (rowRef a) ]
           $ [ HH.img [ HP.src (if a.albumCover == "" then "/icons/no-cover.png" else a.albumCover)
                    , HP.alt "cover image"
                    , tc "tile-img"

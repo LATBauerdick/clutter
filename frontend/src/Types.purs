@@ -3,6 +3,8 @@ module Types  ( Album
               , NowJ
               , QItem
               , VersionRef
+              , RowRef
+              , rowRef
               , ArtistRef
               , VersionX
               , TidalArtist
@@ -37,7 +39,7 @@ module Types  ( Album
 import Prelude (class Eq, class Show, (<<<), ($))
 import Halogen (ForkId)
 import Data.Newtype
-import Data.Maybe (Maybe(..), maybe)
+import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Data.Tuple (Tuple)
 import Data.Set (Set)
 import Data.DateTime (DateTime)
@@ -70,6 +72,10 @@ pLocList (AlbumList xx) = maybe false xxx xx where
   Just "Lost&Found" -> true
   _ -> false
 
+-- a list's row for an album drawn there
+rowRef :: Album -> RowRef
+rowRef a = fromMaybe { id: a.albumID, open: a.albumID } a.albumRow
+
 type Album =      { albumID :: String
                   , albumAMusic :: Maybe String
                   , albumTidal :: Maybe String
@@ -98,7 +104,11 @@ type Album =      { albumID :: String
                   , albumShelf :: Maybe (Tuple String Int)
                   , albumPlayedAt :: Maybe String -- set in the Listened views: the time of this play
                   , albumVersions :: Maybe (Array VersionRef) -- set from the list's lversions: the album's versions, key and label ("Vinyl", "Tidal", "Files · imspl"); none or [] for an album of one
+                  , albumRow :: Maybe RowRef -- set from the list's lrows
                   }
+-- a row of a list: the album's id (on a shelf the record's key), and what a click opens: the
+-- same, or in the Tidal and Server lists the version the row stands for
+type RowRef = { id :: String, open :: String }
 -- one version of an album as the list names it: its key (D…, T…, A…, Q…, J…) and label
 type VersionRef = { k :: String, l :: String }
 type ArtistRef =  { arName :: String -- without the Discogs "(n)" suffix
@@ -148,6 +158,7 @@ type VersionX =   { veKey :: String -- D…, T…, A…, Q…, J…
                   , veSecs :: Maybe Int
                   , veSecsFrom :: Maybe String
                   , veQuality :: Maybe String
+                  , veRank :: Int -- how good: 3 Hi-Res, 2 lossless, 1 lossy, 0 not known
                   , veLabel :: Maybe String
                   , veKind :: Maybe String -- "EP", "Single"
                   , veExplicit :: Boolean
@@ -269,6 +280,7 @@ type AlbumJ =     { aid :: String
 
 type AlbumsJ =    { listName :: String
                   , lalbums :: Array (Tuple Album (Maybe (Tuple String Int)))
+                  , lrows :: Array RowRef -- row by row
                   , lversions :: Maybe (Array (Array VersionRef)) -- row by row (an older backend: none)
                   }
 
@@ -276,6 +288,7 @@ type AlbumsJ =    { listName :: String
 type ListenedJ =  { listName :: String
                   , lalbums :: Array (Tuple Album (Maybe (Tuple String Int)))
                   , lplayed :: Array String
+                  , lrows :: Array RowRef
                   , lversions :: Maybe (Array (Array VersionRef))
                   }
 
@@ -316,7 +329,7 @@ type State =      { apiUrl :: String
                   , review :: Maybe ReviewJ -- the review of the unsure matches is on show
                   , playFiles :: Boolean -- an album with a Tidal version and files: ▶ plays the files (the album page's chooser)
                   , selecting :: Boolean -- a list in select mode: a click on a cover selects it (bulk Keep)
-                  , selected :: Set String -- the album ids selected; emptied whenever the list is loaded
+                  , selected :: Set String -- the albums selected, by their rows' version keys (albumID): after a split elsewhere such a key still finds its own album; emptied whenever the list is loaded
                   , smallCards :: Boolean -- a list's covers small (kept in this browser)
                   , shownMax :: Int -- a long list draws this many cards; more as the page is scrolled down
                   , loading :: Boolean
@@ -366,6 +379,7 @@ data Action = ToggleSortOrder
             | ShowList AlbumList
             | ShowListSort AlbumList String SortOrder
             | ShowAlbum String
+            | ShowRow RowRef -- a click in a list
             | AlbumPlayed String
             | NodePlay String String -- Tidal album id, mode (replace|now|next|last): play it on the Bluesound Node
             | NodePlayFiles String String -- album id, mode: play its files on the Node from the player's own library

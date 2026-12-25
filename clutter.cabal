@@ -40,6 +40,7 @@ library
       NowPlaying
       Parse
       Provider
+      Quality
       Refresh
       Related
       Render
