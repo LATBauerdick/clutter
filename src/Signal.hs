@@ -12,6 +12,7 @@ module Signal (
   listen,
   showOn,
   listsChanged,
+  usedWithin,
 ) where
 
 import qualified Data.Map.Strict as M
@@ -51,6 +52,12 @@ lists = unsafePerformIO (startNumber >>= newTVarIO)
 
 startNumber :: IO Int
 startNumber = round . (* 1000) <$> getPOSIXTime
+
+-- was an open page used in the last so many seconds?
+usedWithin :: Double -> IO Bool
+usedWithin secs = do
+  t <- getCurrentTime
+  any ((< realToFrac secs) . diffUTCTime t . pgUsed) <$> readTVarIO pages
 
 listsChanged :: IO ()
 listsChanged = atomically (modifyTVar' lists (+ 1))

@@ -13,6 +13,7 @@ module Details (
   readDetailStore,
   factsOf,
   attachLength,
+  qualityText,
 ) where
 
 import Data.Aeson (FromJSON (..), Value, eitherDecode, withObject, (.!=), (.:), (.:?))
@@ -46,6 +47,7 @@ data TFacts = TFacts
   , tfKind :: Maybe Text
   , tfExplicit :: Bool
   , tfGone :: Maybe Text
+  , tfUpc :: Maybe Text
   , tfArtists :: [TidalArtist] -- the album's artists with their Tidal ids
   }
 
@@ -147,6 +149,7 @@ parseTidal = withObject "tidal entry" $ \e -> do
           <*> pure (typ >>= kindText)
           <*> o .:? "explicit" .!= False
           <*> pure gone
+          <*> (mfilter (not . T.null) <$> o .:? "upc")
           <*> pure (mapMaybe (parseMaybe artist) (arts :: [Value]))
     )
     a
@@ -333,6 +336,7 @@ factsFor ds k =
     , afExplicit = maybe False tfExplicit tf
     , afStyles = maybe [] dfStyles df
     , afGone = tf >>= tfGone
+    , afUpc = tf >>= tfUpc
     , afOriginal = df >>= dfMaster >>= (`M.lookup` dsMasters ds)
     , afArtists = maybe [] tfArtists tf
     }

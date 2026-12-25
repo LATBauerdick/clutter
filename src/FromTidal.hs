@@ -128,6 +128,7 @@ data TStoreEntry = TStoreEntry
   , seFavorite :: Maybe TFavorite
   , seLater :: Maybe TFavorite -- on Tidal's "Save for later" list: since, until
   , seArrived :: Maybe Text -- opened in clutter by its id or link before clutter had it: when
+  , seAdded :: Maybe Text -- the date added of the gone edition it took the place of
   , seGone :: Maybe Text -- since when the album is known to be off Tidal
   , seDropped :: Maybe Text -- removed from clutter by hand: when
   , seGenre :: Maybe Text
@@ -137,7 +138,7 @@ instance FromJSON TStoreEntry where
   parseJSON = withObject "tidal store entry" $ \o -> do
     apple <- o .:? "apple"
     appleId <- maybe (pure Nothing) (withObject "apple" (.:? "id")) apple
-    TStoreEntry <$> o .:? "album" <*> o .:? "favorite" <*> o .:? "later" <*> o .:? "arrived" <*> o .:? "gone" <*> o .:? "dropped"
+    TStoreEntry <$> o .:? "album" <*> o .:? "favorite" <*> o .:? "later" <*> o .:? "arrived" <*> o .:? "added" <*> o .:? "gone" <*> o .:? "dropped"
       <*> o .:? "genre" <*> pure appleId
 
 data TFavorite = TFavorite {favSince :: Text, favUntil :: Maybe Text}
@@ -191,8 +192,9 @@ readTidalStore fn = do
         , dartistids = (\WTArtist{id = i} -> "ta:" <> show i) <$> tartists
         , dmaster = Nothing
         , dreleased = treleased
-        , -- saved for later and not (any more) a favourite: the date saved, so it is new in the Inbox
-          dadded = fromMaybe "" ((if isLater && not isFav then favSince <$> later else Nothing) <|> (favSince <$> fav) <|> (favSince <$> later) <|> seArrived e)
+        , -- saved for later and not (any more) a favourite: the date saved, so it is new in the Inbox.
+          -- One that took a gone edition's place keeps that one's date, also when it becomes a favourite
+          dadded = fromMaybe "" ((if isLater && not isFav then favSince <$> later else Nothing) <|> seAdded e <|> (favSince <$> fav) <|> (favSince <$> later) <|> seArrived e)
         , dcover = tcover
         , dfolder = fromEnum TTidal
         , dformat = "Streaming"

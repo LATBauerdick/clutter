@@ -303,6 +303,7 @@ data AlbumFacts = AlbumFacts
   , afExplicit :: Bool
   , afStyles :: [Text] -- Discogs styles
   , afGone :: Maybe Text -- since when the album is known to be off Tidal
+  , afUpc :: Maybe Text -- a Tidal album's barcode
   , afOriginal :: Maybe Int -- a record: the year of its Discogs master, the album's first release
   , afArtists :: [TidalArtist] -- the artists of its Tidal album, for the links to their Tidal pages
   }

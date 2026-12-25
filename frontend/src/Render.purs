@@ -790,9 +790,72 @@ render state =
                  , HH.span [ cls "av-ids" ] [ HH.span [ cls "av-id", HP.title "The album's id: type it into the search (loupe) to open it" ] [ HH.text (maybe "" _.xname detail) ] ] ] ]
           <> map versionRow (sortWith order vers)
           <> [ HH.div [ cls "av-sect-head av-add-head" ] [ HH.h2_ [ HH.text "Add a version" ] ]
+             , tidalView
              , HH.div [ cls "av-add" ] [ sameAsView, streamView ]
              ]
       ]
+
+    -- "Find on Tidal" (docs/tidal-search-plan.md): Tidal's catalogue, asked only on the click.
+    -- Each hit has its tracks and length beside those of the version on show. "Replace" where
+    -- the version on show is an edition gone from Tidal, else "+ Add".
+    tidalView =
+      let shownV = find (\v -> v.veKey == state.version) vers
+          gone = case shownV of
+            Just v | v.veGone -> v.veKey
+            _ -> ""
+          num n one = show n <> " " <> one <> (if n == 1 then "" else "s")
+          abs' n = if n < 0 then negate n else n
+          tracksOf h = case shownV >>= _.veTracks of
+            Just n | n == h.thTracks -> { t: num h.thTracks "track", same: true }
+                   | otherwise -> { t: num h.thTracks "track" <> " (here " <> show n <> ")", same: false }
+            Nothing -> { t: num h.thTracks "track", same: false }
+          lengthOf h = case shownV of
+            Just v | v.veSecsFrom == Nothing, Just s <- v.veSecs ->
+              let d = h.thSecs - s
+                  m = (abs' d + 30) / 60
+              in if 200 * abs' d <= 3 * s then { t: minutes h.thSecs Nothing <> ", same length", same: true }
+                 else { t: minutes h.thSecs Nothing <> (if m == 0 then "" else " (" <> (if d < 0 then "−" else "+") <> show m <> " min)"), same: false }
+            _ -> { t: minutes h.thSecs Nothing, same: false }
+          fact f = HH.span [ cls (if f.same then "av-same" else "") ] [ HH.text f.t ]
+          hit h =
+            HH.div [ cls "av-thit" ]
+              [ if h.thCover == "" then HH.span [ cls "av-thit-img" ] [] else HH.img [ HP.src h.thCover, HP.alt "", cls "av-thit-img" ]
+              , HH.div [ cls "av-thit-what" ]
+                  [ HH.a [ HP.href ("https://listen.tidal.com/album/" <> S.drop 1 h.thKey), HP.target "_blank", HP.title "Look at it in Tidal's web player" ] [ HH.text h.thTitle ]
+                  , HH.div_ [ HH.text (dots [ h.thArtist, S.take 4 h.thReleased, h.thQuality, if h.thExplicit then "explicit" else "" ]) ]
+                  , HH.div_ ([ fact (tracksOf h), HH.text " · ", fact (lengthOf h) ]
+                             <> (if h.thKind == "" then [] else [ HH.text " · ", HH.span [ cls "av-kind" ] [ HH.text h.thKind ] ])
+                             <> (if h.thBarcode then [ HH.text " · ", HH.span [ cls "av-same", HP.title "The barcode of the edition that is gone: the same release" ] [ HH.text "same barcode" ] ] else [])
+                             <> (if h.thElse then [ HH.text " · in clutter as another album (they become one)" ] else [])) ]
+              , if h.thHere then HH.span [ cls "av-note" ] [ HH.text "a version already" ]
+                else HH.button [ cls "pill", HP.type_ HP.ButtonButton, HP.disabled state.tidalBusy, HE.onClick \_ -> AddTidal a.albumID h.thKey gone
+                               , HP.title (if gone == "" then "One more version of this album; nothing is changed on Tidal"
+                                           else "Take it in, and the gone edition (" <> gone <> ") out of clutter; its plays stay with the album") ]
+                               [ HH.text (if gone == "" then "+ Add" else "Replace") ]
+              ]
+          box =
+            HH.div [ cls "av-streambox" ]
+              [ HH.input [ HP.value state.tidalQ, HP.placeholder "Other words", HE.onValueInput SetTidalQ
+                         , HE.onKeyDown \e -> if KE.key e == "Enter" && S.trim state.tidalQ /= "" && not state.tidalBusy then FindTidal a.albumID "own" else NowKey
+                         , HP.title "The words asked for first; change them and ask again" ]
+              , HH.button [ cls "pill", HP.type_ HP.ButtonButton, HP.disabled (state.tidalBusy || S.trim state.tidalQ == ""), HE.onClick \_ -> FindTidal a.albumID "own" ] [ HH.text "Ask again" ]
+              ]
+      in
+      HH.div [ cls "av-files av-tfind" ] $ case state.tidalF of
+        Nothing ->
+          [ HH.button [ cls "pill", HP.type_ HP.ButtonButton, HP.disabled state.tidalBusy, HE.onClick \_ -> FindTidal a.albumID ""
+                      , HP.title "Ask Tidal's catalogue for this album" ]
+                      [ HH.text (if state.tidalBusy then "Asking Tidal…" else if gone == "" then "Find on Tidal" else "Find it again on Tidal") ] ]
+        Just f ->
+          [ HH.h3_ [ HH.text (if state.tidalBusy then "On Tidal …" else "On Tidal") ] ]
+          <> (if f.tfError /= "" then [ HH.p [ cls "av-note" ] [ HH.text f.tfError ] ]
+              else if null f.tfHits then [ HH.p [ cls "av-note" ] [ HH.text "Nothing found; try other words." ] ]
+              else map hit (if state.tidalAll then f.tfHits else take 5 f.tfHits))
+          <> (if length f.tfHits > 5 && not state.tidalAll
+                then [ HH.button [ cls "av-linkbtn", HE.onClick \_ -> MoreTidal ] [ HH.text (show (length f.tfHits - 5) <> " more") ] ] else [])
+          <> (if not (null f.tfHits) && not (any (\h -> not h.thBarcode) f.tfHits)
+                then [ HH.p_ [ HH.button [ cls "av-linkbtn", HP.disabled state.tidalBusy, HE.onClick \_ -> FindTidal a.albumID "all", HP.title "Ask with words too: other editions of this album" ] [ HH.text "Other versions on Tidal" ] ] ] else [])
+          <> [ box ]
 
     -- one box for what the album is linked to by hand (kept in clutter's log, nothing is
     -- written to Discogs): any album gets its Tidal / Apple Music / Qobuz
@@ -807,8 +870,6 @@ render state =
             HH.p [ cls "av-src" ] $
               (if any (\v -> kindOf v == "D") vers then [] else
                  [ HH.a [ HP.href ("https://www.discogs.com/search/?q=" <> qry <> "&type=all"), HP.target "_blank" ] [ HH.text "find on Discogs ↗" ], HH.text "  " ])
-              <> (if not (null tidals) then [] else
-                    [ HH.a [ HP.href ("https://listen.tidal.com/search?q=" <> enc (artistNames <> " " <> a.albumTitle)), HP.target "_blank" ] [ HH.text "find on Tidal ↗" ] ])
           refLabel ref = (if S.take 7 ref == "master/" then "Discogs master " <> S.drop 7 ref else "Discogs release " <> S.drop 8 ref)
           oneRef ref =
             HH.p [ cls "av-file" ]

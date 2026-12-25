@@ -86,6 +86,10 @@ initialState = do -- should eventually be saved in preferences
         , refsX: Nothing
         , findQ: ""
         , found: []
+        , tidalQ: ""
+        , tidalF: Nothing
+        , tidalBusy: false
+        , tidalAll: false
         , curated: []
         , views: []
         , pos: 0

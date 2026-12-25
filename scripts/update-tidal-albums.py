@@ -20,6 +20,9 @@
 # --undrop TID takes it back). The server leaves dropped albums out. Saving or favouriting
 # the album again on Tidal after the drop brings it back.
 #
+# added: the date added of the gone edition this one took the place of (--date-from NEW=OLD,
+# "Replace" on the album page, LATB 2026-12-25), so that the album stays where it was in the lists.
+#
 # Run by update-json after it fetched cache/traw.json; also seeds itself from the snapshots
 # in ~/Sync/clutter/tidal-favorites/. Only Tidal albums that were played but are neither a
 # favourite nor linked from a Discogs release are fetched from Tidal (a handful).
@@ -247,6 +250,14 @@ def read_later():
     return out
 
 
+def date_added(e):
+    """the date added as the server reads it (FromTidal.readTidalStore)"""
+    def since(k):
+        return (e.get(k) or {}).get("since")
+    later_only = since("later") and not e["later"].get("until") and not (since("favorite") and not e["favorite"].get("until"))
+    return (since("later") if later_only else None) or e.get("added") or since("favorite") or since("later") or e.get("arrived")
+
+
 def later_changed():
     """"changed" or "same": Tidal's "Save for later" against the store; None if not readable"""
     later = read_later()
@@ -412,6 +423,8 @@ def main():
                     help="only mark a Tidal album as removed from clutter")
     ap.add_argument("--undrop", action="append", type=int, metavar="TID",
                     help="only take a removed Tidal album back")
+    ap.add_argument("--date-from", action="append", default=[], metavar="NEW=OLD",
+                    help="only give edition NEW the date added of OLD, whose place it takes (with or without --drop)")
     ap.add_argument("--check-gone", action="store_true",
                     help="also ask Tidal for every album that is on no list")
     ap.add_argument("--album", action="append", metavar="TID",
@@ -452,7 +465,7 @@ def main():
     if a.apple:
         sys.exit(0 if set_apple(store, a.apple, a.dry_run, today) else 1)
     albums = store["albums"]
-    if a.drop or a.undrop:
+    if a.drop or a.undrop or a.date_from:
         ok = True
         now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         for tid in a.drop or []:
@@ -466,6 +479,16 @@ def main():
             if albums.get(str(tid), {}).pop("dropped", None) is None:
                 print(f"update-tidal-albums: album {tid} is not removed", file=sys.stderr)
                 ok = False
+        for pair in a.date_from:
+            new, _, old = pair.partition("=")
+            if new not in albums or old not in albums:
+                print(f"update-tidal-albums: {pair}: not both in the store", file=sys.stderr)
+                ok = False
+                continue
+            was, now_ = date_added(albums[old]), date_added(albums[new])
+            if was and (not now_ or was < now_):
+                albums[new]["added"] = was
+                print(f"{new}: added {was[:10]}, as {old} was")
         if ok and not a.dry_run:
             write_store(store)
         sys.exit(0 if ok else 1)

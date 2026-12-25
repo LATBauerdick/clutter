@@ -174,15 +174,21 @@ refreshLoop run = do
   usec = 1000000 -- a second
 
 -- Tidal's "Save for later" is the Inbox's way in from the Tidal app (2026-12-23), so it is
--- looked at every two minutes: one small question to Tidal, and the Tidal refresh only when
+-- looked at every two minutes while somebody uses clutter (inUse), else every half hour, and
+-- at once when somebody comes back (LATB 2026-12-25: go easy on Tidal; it was every two
+-- minutes day and night, 720 a day): one small question to Tidal, and the Tidal refresh only when
 -- the list is not the store's. The check says True (changed), False, or Left (not readable:
 -- mostly the token, which lives 4 hours; the refresh renews it). Not readable again right
 -- after a refresh, or a failed refresh: an hour's rest. Never returns.
-laterLoop :: IO (Either Text Bool) -> (Source -> IO (Either Text Text)) -> IO ()
-laterLoop check run = threadDelay (90 * usec) >> go False
+laterLoop :: IO Bool -> IO (Either Text Bool) -> (Source -> IO (Either Text Text)) -> IO ()
+laterLoop inUse check run = threadDelay (90 * usec) >> go False
  where
   usec = 1000000 -- a second
-  pause = threadDelay (120 * usec)
+  -- (asked of the pages only, every ten seconds; Tidal hears nothing of it)
+  pause = threadDelay (120 * usec) >> idle (168 :: Int)
+  idle n = do
+    used <- inUse
+    unless (used || n <= 0) $ threadDelay (10 * usec) >> idle (n - 1)
   rest = threadDelay (3600 * usec)
   go refreshed =
     (check `catch` \(e :: SomeException) -> pure (Left (show e))) >>= \case

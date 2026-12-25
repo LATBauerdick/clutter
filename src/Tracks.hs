@@ -13,7 +13,7 @@
 -- its first artist with one. Tokens come from tok.json in
 -- the working directory, read at fetch time because the Tidal token lives only 4 hours; no
 -- part of a token is ever logged or returned.
-module Tracks (Track (..), Credit (..), AlbumTracks (..), DiscogsRef (..), albumReview, albumTracks, discogsRef, cacheDir, jellyfinItems, fileQuality, cachedFileQuality, cachedLength, readFileQualities, writeFileQualities, fetchFileQuality, cachedRefCover) where
+module Tracks (Track (..), Credit (..), AlbumTracks (..), DiscogsRef (..), albumReview, albumTracks, discogsRef, cacheDir, jellyfinItems, fileQuality, cachedFileQuality, cachedLength, readFileQualities, writeFileQualities, fetchFileQuality, cachedRefCover, TSession, newTidal, tidalGet, tidalGetUrl) where
 
 import Control.Exception (SomeAsyncException, onException, throwIO, try)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecode, encode, withObject, (.!=), (.:), (.:?))
@@ -337,9 +337,19 @@ data TSession = TSession
 notAuthorised :: Either Text a
 notAuthorised = Left "Tidal: not authorised (token refresh failed)"
 
--- GET below https://api.tidal.com/v1/; a 401 refreshes the token and retries once
+-- a session of its own, for a module that asks Tidal for something else (TidalSearch)
+newTidal :: IO TSession
+newTidal = do
+  mgr <- newTlsManagerWith tlsManagerSettings{managerResponseTimeout = responseTimeoutMicro 20000000}
+  TSession mgr <$> (readToken "tdt" >>= newIORef) <*> newIORef False
+
+-- GET below https://api.tidal.com/v1/
 tidalGet :: TSession -> String -> Query -> IO (Either Text (Int, LByteString))
-tidalGet s path q =
+tidalGet s path = tidalGetUrl s ("https://api.tidal.com/v1/" <> path)
+
+-- GET at Tidal; a 401 refreshes the token and retries once
+tidalGetUrl :: TSession -> String -> Query -> IO (Either Text (Int, LByteString))
+tidalGetUrl s url q =
   readIORef (tsToken s) >>= \case
     Nothing -> pure (Left "Tidal: no token in tok.json")
     Just tok ->
@@ -364,7 +374,7 @@ tidalGet s path q =
     httpGet
       (tsMgr s)
       "Tidal"
-      ("https://api.tidal.com/v1/" <> path)
+      url
       q
       [("Authorization", "Bearer " <> encodeUtf8 tok)]
 

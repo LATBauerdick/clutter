@@ -61,8 +61,9 @@ import Related (Related (..), noRelated, related)
 import NowPlaying (Now (..), QItem (..), albumOfNow, bluosEtag, bluosNow, bluosQueue, lmsNow, lmsQueue, lmsTags)
 import Quality (qualityRank)
 import Refresh (Source (..), missingSnapshots, refreshAfter, refreshGuarded, refreshLoop, laterLoop, sourceName, withStoreLock)
-import Signal (Said (..), listen, listsChanged, showOn)
+import Signal (Said (..), listen, listsChanged, showOn, usedWithin)
 import Provider (readTidalDropped)
+import TidalSearch (Hit (..), Kind (..), Want (..), findOnTidal)
 import Tracks (AlbumTracks, DiscogsRef (..), albumReview, albumTracks, cachedFileQuality, cachedLength, discogsRef, fetchFileQuality, readFileQualities, writeFileQualities)
 import Control.Concurrent (forkIO, threadDelay)
 import System.Timeout (timeout)
@@ -84,6 +85,7 @@ import Types (
   AlbumFacts (..),
   Facts (..),
   AlbumKey (..),
+  ArtistRef (..),
   keyText,
   AppM,
   Env (..),
@@ -389,6 +391,7 @@ type API16 =
   "api"
     :> "albumdrop"
     :> Capture "aid" AlbumKey
+    :> QueryParam "for" AlbumKey -- the edition that takes its place, and with it its date added
     :> Get '[JSON] ReqJ
 
 -- give an album a Tidal, Apple Music or Qobuz album by hand
@@ -492,6 +495,42 @@ type API24 =
       :> Capture "aid" AlbumKey
       :> QueryParam "q" Text
       :> Get '[JSON] [CandV]
+    -- "Find on Tidal": Tidal's catalogue asked for this album (src/TidalSearch.hs), with own
+    -- words in q; on = the version on show, whose tracks and length the hits are held against
+    :<|> "api"
+      :> "tidalfind"
+      :> Capture "aid" AlbumKey
+      :> QueryParam "q" Text
+      :> QueryParam "on" AlbumKey
+      :> QueryParam "all" Text -- not only what the barcode finds: the other versions too
+      :> Get '[JSON] TidalFindJ
+
+data TidalFindJ = TidalFindJ
+  { tfWords :: Text -- the words asked for (the first query)
+  , tfHits :: [TidalHitJ]
+  , tfError :: Text -- why there is no answer, "" if there is one
+  }
+  deriving (Show, Generic)
+instance ToJSON TidalFindJ
+
+-- an album at Tidal
+data TidalHitJ = TidalHitJ
+  { thKey :: AlbumKey -- T<id>
+  , thTitle :: Text
+  , thArtist :: Text
+  , thReleased :: Text
+  , thTracks :: Int
+  , thSecs :: Int
+  , thQuality :: Text
+  , thCover :: Text
+  , thExplicit :: Bool
+  , thKind :: Text -- "special edition", "radio edit", "clean version"; "" for the plain album
+  , thBarcode :: Bool -- the barcode of a gone edition of this album
+  , thHere :: Bool -- a version of this album already
+  , thElse :: Bool -- in clutter as another album, or a version of one
+  }
+  deriving (Show, Generic)
+instance ToJSON TidalHitJ
 
 -- curated tags and rating (docs/album-layer-plan.md › Slices, 5):
 --   /api/albumtag/:aid?tag=my.piano&value=true|false   put a curated tag on aid's album, or take it off
@@ -764,7 +803,7 @@ clutterServer sd =
     :<|> (serveAlbumskip :<|> serveAlbumnotsame)
     :<|> serveAlbumskeep
     :<|> serveNodeplayfiles
-    :<|> (serveAlbumjoin :<|> serveAlbumsplit :<|> serveAlbumlead :<|> serveAlbumfind)
+    :<|> (serveAlbumjoin :<|> serveAlbumsplit :<|> serveAlbumlead :<|> serveAlbumfind :<|> serveTidalfind)
     :<|> (serveAlbumtag :<|> serveAlbumrate :<|> serveCurated)
     :<|> (serveAlbumref :<|> serveAlbumrefq)
     :<|> serveAlbumupdate
@@ -1116,8 +1155,8 @@ clutterServer sd =
             pure AlbumTJ{tjId = i, tjTracks = Just t', tjError = ""}
           Left err -> pure AlbumTJ{tjId = i, tjTracks = Nothing, tjError = err}
 
-  serveAlbumdrop :: AlbumKey -> AppM ReqJ
-  serveAlbumdrop i0 = do
+  serveAlbumdrop :: AlbumKey -> Maybe AlbumKey -> AppM ReqJ
+  serveAlbumdrop i0 mfor = do
     i <- keyOf i0
     now <- liftIO getZonedTime
     let dtl = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
@@ -1125,7 +1164,7 @@ clutterServer sd =
     am <- asks albumsR >>= readIORef
     case (i, M.lookup i am) of
       (T n, Just a) -> do
-        ran <- liftIO . try . withStoreLock $ readProcessWithExitCode "python3" ["scripts/update-tidal-albums.py", "--drop", show n] ""
+        ran <- liftIO . try . withStoreLock $ readProcessWithExitCode "python3" (["scripts/update-tidal-albums.py", "--drop", show n] <> concat [["--date-from", show new <> "=" <> show n] | Just (T new) <- [mfor]]) ""
         case ran :: Either SomeException (ExitCode, String, String) of
           Right (ExitSuccess, _, _) -> do
             _ <- envTidalReload
@@ -1702,6 +1741,54 @@ clutterServer sd =
         else
           map candOf . take 20 . sortOn (\b -> (TX.toLower (albumTitle b), TX.toLower (albumArtist b))) $
             [b | b <- M.elems am, rowOf ly (albumID b) == albumID b, hit b, nameAny ly (albumID b) /= me]
+
+  -- the album's title and artist (the lead's), the length and track count of the version on show
+  serveTidalfind :: AlbumKey -> Maybe Text -> Maybe AlbumKey -> Maybe Text -> AppM TidalFindJ
+  serveTidalfind i0 mq mon mall = do
+    i <- keyOf i0
+    am <- asks albumsR >>= readIORef
+    ly <- asks layerR >>= readIORef
+    base <- asks baseR >>= readIORef
+    facts <- asks albumFactsR >>= readIORef
+    case M.lookup (rowOf ly i) am of
+      Nothing -> pure TidalFindJ{tfWords = "", tfHits = [], tfError = "Not in clutter"}
+      Just a -> do
+        let vs = versionsOfKey ly i
+            shown = fromMaybe i (mfilter (`elem` vs) mon)
+            f = ownFacts facts shown
+        counted <- if isRecordKey shown || isFileKey shown then liftIO (cachedLength shown) else pure Nothing
+        let gone k = maybe False (("tidal.gone" `elem`) . albumTags) (M.lookup k base)
+            want =
+              Want
+                { waArtists = case map arName (albumArtists a) of
+                    [] -> TX.splitOn ", " (albumArtist a)
+                    ns -> ns
+                , waTitle = albumTitle a
+                , waTracks = (snd <$> counted) <|> afTracks f
+                , waSecs = (counted >>= fst) <|> afLength f
+                , waBarcodes = [c | k@(T _) <- vs, gone k, Just c <- [afUpc (ownFacts facts k)]]
+                }
+            hitJ (h, coded, kind) =
+              let k = T (hiId h)
+               in TidalHitJ
+                    { thKey = k
+                    , thTitle = hiTitle h
+                    , thArtist = TX.intercalate ", " (hiArtists h)
+                    , thReleased = hiReleased h
+                    , thTracks = hiTracks h
+                    , thSecs = hiSecs h
+                    , thQuality = fromMaybe "" (hiQuality h)
+                    , thCover = maybe "" (\c -> "https://resources.tidal.com/images/" <> TX.replace "-" "/" c <> "/320x320.jpg") (hiCover h)
+                    , thExplicit = hiExplicit h
+                    , thKind = case kind of Plain -> ""; Special -> "special edition"; Edited -> "radio edit"; Clean -> "clean version"
+                    , thBarcode = coded
+                    , thHere = k `elem` vs
+                    , thElse = k `notElem` vs && (M.member k am || length (versionsOfKey ly k) > 1)
+                    }
+        (ws, r) <- liftIO $ findOnTidal (isJust mall) mq want
+        pure $ case r of
+          Left e -> TidalFindJ{tfWords = ws, tfHits = [], tfError = e}
+          Right hs -> TidalFindJ{tfWords = ws, tfHits = map hitJ hs, tfError = ""}
 
   serveAlbumkeep :: AlbumKey -> Maybe Text -> AppM ReqJ
   serveAlbumkeep i0 mv = do
@@ -2889,7 +2976,7 @@ startApp p offline = do
     then hPutStrLn stderr "offline (-o): no refresh at start, no timer; the ⋯ menu still updates"
     else do
       _ <- forkIO $ refreshLoop (runSource env)
-      void . forkIO $ laterLoop laterChanged (runSource env)
+      void . forkIO $ laterLoop (usedWithin 300) laterChanged (runSource env)
   run p (appWith sd env)
 
 -- The refresh of each source, for the timer and the ⋯ menu alike (src/Refresh.hs holds the
