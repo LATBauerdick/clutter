@@ -121,10 +121,11 @@ bluosNow b
   service = tagText "service" b
   fn = tagText "fn" b
 
--- "FLAC 96000/24/2" -> "FLAC 24/96"; without it the quality class the queue shows
+-- "FLAC 96000/24/2" -> "FLAC 24/96"; the Node also sends "FLAC 24/96" itself, which stays
+-- (12-24); without either the quality class the queue shows
 bluosQuality :: Text -> Text -> Text
 bluosQuality fmt q = case words fmt of
-  [codec, r] | (rate : bits : _) <- T.splitOn "/" r, Just hz <- numT rate -> codec <> " " <> bits <> "/" <> kHz hz
+  [codec, r] | (rate : bits : _) <- T.splitOn "/" r, Just hz <- numT rate, hz >= 1000 -> codec <> " " <> bits <> "/" <> kHz hz
   _ -> if not (T.null fmt) then fmt else case q of
     "cd" -> "CD quality"
     "hd" -> "Hi-res"
