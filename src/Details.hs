@@ -25,6 +25,7 @@ import Control.Exception (try)
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
 import System.FilePath ((</>))
 import System.IO (hPutStrLn)
+import FromApple (AppleAlbum (..), readAppleStore)
 import Jellyfin (jellyfinSecs, readJellyfinStore)
 import Tracks (cacheDir)
 import Types (Album (..), AlbumFacts (..), AlbumKey (..), Facts (..), Layer, TidalArtist (..), versionsOfKey)
@@ -58,9 +59,11 @@ data Looked = Looked {lkSecs :: Maybe Int, lkTracks :: Maybe Int, lkTidal :: May
 data DetailStore = DetailStore
   { dsDiscogs :: Map Int DFacts -- by Discogs release id
   , dsTidal :: Map Int TFacts -- by Tidal album id
+  , dsTidalMissing :: Map Int Text -- a linked Tidal album that Tidal did not have when asked for its details (the store's "missing"): when
   , dsCached :: Map Int (Maybe Int, Maybe Int) -- by Discogs release id: seconds, summed from its cached tracks
   , dsLengths :: Map Int Looked -- by Discogs release id (album-lengths.json)
   , dsMasters :: Map Int Int -- by Discogs master id: the year of the first release (master-years.json)
+  , dsApple :: Map Int AppleAlbum -- by Apple Music album id (apple-albums.json)
   , dsJellyfin :: Map Text Int -- by Jellyfin album id: seconds (jellyfin-albums.json)
   }
 
@@ -184,15 +187,16 @@ tidalStorePath =
       home <- fromMaybe "." <$> lookupEnv "HOME"
       pure $ home </> "Sync" </> "clutter" </> "tidal-albums.json"
 
-readTidal :: IO (Map Int TFacts)
+-- (the facts of the albums with a record; when Tidal answered 404 for one without)
+readTidal :: IO (Map Int TFacts, Map Int Text)
 readTidal = do
   fn <- tidalStorePath
   ok <- doesFileExist fn
   if not ok
-    then hPutStrLn stderr ("no Tidal album store at " <> fn <> " -- no Tidal details") $> M.empty
+    then hPutStrLn stderr ("no Tidal album store at " <> fn <> " -- no Tidal details") $> mempty
     else
       eitherDecode <$> readFileLBS fn >>= \case
-        Left err -> hPutStrLn stderr ("Tidal album store " <> fn <> ": " <> err) $> M.empty
+        Left err -> hPutStrLn stderr ("Tidal album store " <> fn <> ": " <> err) $> mempty
         Right (TStore m) -> do
           let facts =
                 M.fromList
@@ -203,12 +207,16 @@ readTidal = do
                   ]
           hPutStrLn stderr $
             "details: tidal " <> show (M.size facts) <> "/" <> show (M.size m)
-          pure facts
+          let missing v = parseMaybe (withObject "tidal entry" (\e -> do
+                code <- e .: "missing"
+                guard (code == (404 :: Int))
+                e .:? "fetched" .!= "")) v
+          pure (facts, M.fromList [(i, d) | (k, v) <- M.toList m, Just i <- [readMaybe (toString k)], M.notMember i facts, Just d <- [missing v]])
 
 -- store and lookup ------------------------------------------------------------------------
 
 readDetailStore :: IO DetailStore
-readDetailStore = DetailStore <$> readDiscogs <*> readTidal <*> readCached <*> readLengths <*> readMasterYears <*> (jellyfinSecs <$> readJellyfinStore)
+readDetailStore = uncurry . DetailStore <$> readDiscogs <*> readTidal <*> readCached <*> readLengths <*> readMasterYears <*> readAppleStore <*> (jellyfinSecs <$> readJellyfinStore)
 
 -- Playing times of the Discogs releases that the Tidal album store does not cover, looked up
 -- by scripts/update-lengths.py: ~/Sync/clutter/album-lengths.json (CLUTTER_ALBUM_LENGTHS
@@ -330,12 +338,12 @@ factsFor ds k =
     { afLength = secs
     , afTracks = tracks
     , afQuality = tf >>= tfQuality
-    , afLabel = (df >>= dfLabel) <|> (tf >>= tfCopyright)
-    , afReleased = tf >>= tfReleased
-    , afKind = tf >>= tfKind
-    , afExplicit = maybe False tfExplicit tf
+    , afLabel = (df >>= dfLabel) <|> (tf >>= tfCopyright) <|> (ap >>= apCopyright)
+    , afReleased = (tf >>= tfReleased) <|> (ap >>= apReleased)
+    , afKind = (tf >>= tfKind) <|> (ap >>= apKind)
+    , afExplicit = maybe False tfExplicit tf || maybe False apExplicit ap
     , afStyles = maybe [] dfStyles df
-    , afGone = tf >>= tfGone
+    , afGone = (tf >>= tfGone) <|> (ap >>= apGone) <|> (case k of T n -> M.lookup n (dsTidalMissing ds); _ -> Nothing)
     , afUpc = tf >>= tfUpc
     , afOriginal = df >>= dfMaster >>= (`M.lookup` dsMasters ds)
     , afArtists = maybe [] tfArtists tf
@@ -343,6 +351,9 @@ factsFor ds k =
  where
   tf = case k of
     T n -> M.lookup n (dsTidal ds)
+    _ -> Nothing
+  ap = case k of
+    A n -> M.lookup n (dsApple ds)
     _ -> Nothing
   df = case k of
     D n -> M.lookup n (dsDiscogs ds)
@@ -354,6 +365,7 @@ factsFor ds k =
        in ((cached >>= fst) <|> (looked >>= lkSecs), (cached >>= snd) <|> (looked >>= lkTracks))
     T _ -> (tf >>= tfLength, tf >>= tfTracks)
     J i -> (M.lookup i (dsJellyfin ds), Nothing)
+    A _ -> (Nothing, ap >>= apTracks) -- (its length: from its tracks, once a page showed them)
     _ -> (Nothing, Nothing)
 
 -- A record or file album with no length of its own: that of one of the album's Tidal editions

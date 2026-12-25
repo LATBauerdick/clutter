@@ -32,6 +32,7 @@ library
       Config
       Details
       Env
+      FromApple
       FromDiscogs
       FromTidal
       Jellyfin

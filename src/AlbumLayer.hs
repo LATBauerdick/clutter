@@ -203,6 +203,7 @@ data AlbumLog = AlbumLog
   , alUsed :: Set Text -- every C id a version or merge line names
   , alFirst :: Map Text Text -- a moved folder's Jellyfin id -> its first one, in the order of the log
   , alApart :: Set AlbumKey -- the keys last taken off an album (a split line)
+  , alLinked :: Set AlbumKey -- the keys a version line ever named
   }
 
 -- the key a version is known by now: moves and aliases followed (a loop stops)
@@ -328,7 +329,7 @@ foldLog es =
       mv = \case J j -> J (followChain moves j); k -> k
       aliases = foldLinks [(mv a, mv b) | Alias a b <- es]
       merges = foldLinks [(a, b) | Merge a b <- es]
-      base = AlbumLog True moves aliases merges M.empty M.empty M.empty M.empty M.empty M.empty False M.empty M.empty used firsts S.empty
+      base = AlbumLog True moves aliases merges M.empty M.empty M.empty M.empty M.empty M.empty False M.empty M.empty used firsts S.empty S.empty
       used = S.fromList (concat [case e of Version c _ -> [c]; Merge a b -> [a, b]; _ -> [] | e <- es])
       -- a -> b: b's first id is a's, unless b had one or is that first id (moved back)
       firsts = foldl' (\m (a, b) -> let f = M.findWithDefault a a m in if f == b || M.member b m then m else M.insert b f m) M.empty [(a, b) | Moved a b <- es]
@@ -345,7 +346,7 @@ foldLog es =
       table =
         M.map (sortOn snd) $
           M.fromListWith (<>) [(C (followChain merges c), [(k, n)]) | (k, (c, n)) <- M.toList member]
-      al0 = base{alFormat = Format `elem` es, alMember = member, alAlbums = table, alApart = apart, alRated = any (\case Rate _ _ -> True; _ -> False) es}
+      al0 = base{alFormat = Format `elem` es, alMember = member, alAlbums = table, alApart = apart, alLinked = S.fromList [canonical base k | Version _ k <- es], alRated = any (\case Rate _ _ -> True; _ -> False) es}
       r = resolveName al0
       -- a stand-in release describes the album it is read as
       standIns = M.fromListWith (<>) [(albumOfKey al0 d, S.singleton (DRelease n)) | d@(D n) <- M.keys aliases]

@@ -57,6 +57,7 @@ module Collection (
   collectionFile,
   readAlbumLog,
   buildLayer,
+  appleOnly,
   settleLookups,
   attachAlbums,
   attachAlbumPlays,
@@ -193,7 +194,7 @@ readAlbumLog fn = do
 --    that stream, docs/album-layer-plan.md › Migration, 6);
 --  - a play counts for the album of the first of its keys clutter holds (the one its src
 --    names, then discogs, tidal, apple, jellyfin), read through moves and aliases.
---  - a Tidal edition removed from clutter (dropped: the store's mark) and not held is no
+--  - a Tidal or Apple Music edition removed from clutter (dropped: the store's mark) and not held is no
 --    version here; the log still has it, so its plays stay with the album (lyPlay).
 buildLayer :: S.Set AlbumKey -> AL.AlbumLog -> Map AlbumKey Album -> Layer
 buildLayer dropped al am =
@@ -261,7 +262,7 @@ buildLayer dropped al am =
       , not (M.member i (AL.alMember al))
       , not (S.member i (AL.alApart al))
       ]
-  apple = M.fromListWith (flip (<>)) [(n, [a]) | (a, n) <- M.toList appleOf]
+  apple = M.fromListWith (flip (<>)) [(n, [a]) | (a, n) <- M.toList appleOf, not (S.member a dropped)]
   leadOfName n = M.lookup n heldOrdered >>= viaNonEmpty head
   ownNames = M.fromList [(k, AL.idOfKey al k) | k <- own]
   -- a key read as another: the album of the key it is read as
@@ -285,6 +286,18 @@ buildLayer dropped al am =
   appleRows = M.fromList [(t, M.findWithDefault k k ownRows) | (t, k) <- twins]
   names = M.map twinName ownNames <> aliased
   rows = ownRows <> aliasRows <> appleRows
+
+-- The Apple Music albums that are all clutter has of an album (LATB 2026-12-25): versions in the
+-- log none of whose album's versions is held (a Tidal edition that is gone, say), and one that
+-- was a version in the log and was taken off by hand: an album of its own, its plays with it
+-- (one that was only the Tidal store's lookup and taken off was a wrong lookup, no album). They are held like the others then (Env.derive); they have no date added.
+appleOnly :: AL.AlbumLog -> Map AlbumKey Album -> Map AlbumKey Album -> Map AlbumKey Album
+appleOnly al apple base = M.filterWithKey (\k _ -> alone k) apple
+ where
+  heldNames = S.fromList [AL.albumOfKey al k | k <- M.keys base]
+  alone k
+    | M.member k (AL.alMember al) = not (S.member (AL.albumOfKey al k) heldNames)
+    | otherwise = S.member k (AL.alApart al) && S.member k (AL.alLinked al)
 
 -- the keys of a play: the one its src names, then the others in the order discogs, tidal,
 -- apple, jellyfin

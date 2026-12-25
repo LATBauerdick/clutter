@@ -437,6 +437,7 @@ handleAction = case _ of
               "D" -> "the record"
               "T" -> "the Tidal version"
               "J" -> "the files"
+              "A" -> "the Apple Music version"
               _ -> "this version"
     ok <- H.liftAff (confirmBox ("Log a play of " <> t <> " now: " <> what <> "?\n\nIt goes into the play log, an Obsidian note and a Day One entry."))
     when ok do
@@ -700,7 +701,9 @@ handleAction = case _ of
   RemoveEdition aid k -> do
     H.modify_ _ { menuOpen = Nothing }
     t <- titleOf aid
-    ok <- H.liftAff (confirmBox ("Remove this Tidal edition (" <> k <> ") of " <> t <> " from clutter?\n\nIts plays stay with the album. Favouriting it again on Tidal brings it back."))
+    let apple = S.take 1 k == "A"
+    ok <- H.liftAff (confirmBox ("Remove this " <> (if apple then "Apple Music" else "Tidal") <> " edition (" <> k <> ") of " <> t <> " from clutter?\n\nIts plays stay with the album. "
+                                 <> (if apple then "Linking it again" else "Favouriting it again on Tidal") <> " brings it back."))
     when ok do
       api <- H.gets _.apiUrl
       name <- H.gets (\st -> maybe aid _.xname st.albumX)

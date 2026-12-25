@@ -74,7 +74,7 @@ instance ToJSON Credit
 instance FromJSON Credit
 
 data AlbumTracks = AlbumTracks
-  { atSource :: Text -- "tidal" | "discogs"
+  { atSource :: Text -- "tidal" | "discogs" | "files" | "Apple Music"
   , atFetched :: Text -- local time of the fetch, "2026-11-22T14:05"
   , atTracks :: [Track]
   , atCredits :: [Credit]
@@ -92,14 +92,15 @@ instance FromJSON AlbumTracks
 -- entry point ---------------------------------------------------------------------------
 
 -- a version shows its own tracks: a record those of its release, from Discogs; a stream
--- Tidal's; a file album its own, from Jellyfin
-data Source = FromTidal Int | FromDiscogs Int | FromJellyfin Text
+-- Tidal's or Apple Music's; a file album its own, from Jellyfin
+data Source = FromTidal Int | FromDiscogs Int | FromJellyfin Text | FromApple Int
 
 sourceOf :: AlbumKey -> Maybe Source
 sourceOf = \case
   T n -> Just (FromTidal n)
   D n -> Just (FromDiscogs n)
   J j -> Just (FromJellyfin j)
+  A n -> Just (FromApple n)
   _ -> Nothing
 
 -- refresh = True skips the cache. Left is a short human-readable reason. Never throws
@@ -134,6 +135,7 @@ albumTracks' refresh editions a = do
               FromTidal _ -> "tidal"
               FromDiscogs _ -> "discogs"
               FromJellyfin _ -> "files"
+              FromApple _ -> "Apple Music"
             -- none of its own: from the album's (other) Tidal editions
             withReview = \case
               Right ((ts, cs, Nothing, _), q) -> do
@@ -144,6 +146,7 @@ albumTracks' refresh editions a = do
           FromTidal n -> fetchTidal mgr n >>= withReview . fmap (,Nothing)
           FromDiscogs n -> fetchDiscogs mgr n >>= withReview . fmap (,Nothing)
           FromJellyfin j -> fetchJellyfin j >>= withReview
+          FromApple n -> fetchApple mgr n >>= withReview . fmap (,Nothing)
         case r of
           Left err -> do
             logLine (key <> ": " <> srcName <> " failed: " <> err)
@@ -417,6 +420,44 @@ fetchTidal mgr n = do
           , fst <$> rv
           , rv >>= snd
           )
+
+-- Apple Music ---------------------------------------------------------------------------
+
+-- An Apple Music album's tracks, from Apple's public lookup (no login; one request, only
+-- when a page shows that version, then cached). It gives no credits and no quality, and at
+-- most 200 tracks: a longer album would show a wrong length, so it is refused.
+fetchApple :: Manager -> Int -> IO (Either Text Fetched)
+fetchApple mgr n =
+  httpGet mgr "Apple Music" "https://itunes.apple.com/lookup" [("id", Just (show n)), ("entity", Just "song"), ("limit", Just "200"), ("country", Just "US")] []
+    <&> \case
+      Left e -> Left e
+      Right (200, b) -> case rightToMaybe (eitherDecode b) >>= appleSongs of
+        Nothing -> Left "Apple Music: unexpected response"
+        Just (Nothing, _) -> Left "Apple Music: album not found"
+        Just (Just _, []) -> Left "Apple Music: no tracks given"
+        Just (Just total, ts)
+          | length ts >= 200 && total > length ts -> Left ("Apple Music: gives only the first 200 of " <> show total <> " tracks")
+          | otherwise -> Right (groupWorks ts, [], Nothing, Nothing)
+      Right (st, _)
+        | st == 403 || st == 429 -> Left "Apple Music: asked too often, try again in a few minutes"
+        | otherwise -> Left ("Apple Music: HTTP " <> show st)
+
+-- (the album's track count if the album is there, its songs by disc and number)
+appleSongs :: Value -> Maybe (Maybe Int, [Track])
+appleSongs = parseMaybe $ withObject "apple lookup" $ \o -> do
+  rs <- o .:? "results" .!= []
+  let kind = fromMaybe "" . parseMaybe (withObject "result" (.: "wrapperType")) :: Value -> Text
+      count = parseMaybe (withObject "album" (\a -> a .:? "trackCount" .!= 0))
+      song = withObject "song" $ \s -> do
+        ty <- s .:? "kind" .!= ("" :: Text)
+        guard (ty == "song")
+        disc <- s .:? "discNumber" .!= 1
+        num <- s .:? "trackNumber" .!= 0
+        title <- s .: "trackName"
+        ms <- s .:? "trackTimeMillis"
+        artist <- s .:? "artistName"
+        pure ((disc, num :: Int), Track disc (if num == 0 then "" else show num) Nothing title ((\m -> ((m :: Int) + 500) `div` 1000) <$> ms) (maybeToList artist))
+  pure (viaNonEmpty head (mapMaybe count (filter ((== "collection") . kind) rs)), map snd (sortOn fst (mapMaybe (parseMaybe song) rs)))
 
 -- Jellyfin ------------------------------------------------------------------------------
 

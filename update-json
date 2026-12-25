@@ -4,7 +4,8 @@
 # ./update-json            everything: --discogs, --tidal (which ends with --links)
 # ./update-json --discogs  Discogs: collection pages, folders, lists
 # ./update-json --tidal    Tidal: token, favourites (cache/traw.json), the album store
-#                          (incl. the Apple Music lookup by UPC), then --links
+#                          (incl. the Apple Music lookup by UPC), the Apple Music album
+#                          store, then --links
 # ./update-json --links    new Wikidata links and playing times (asks only new keys)
 #
 # The clutter server runs these itself (src/Refresh.hs: at start when a snapshot is stale,
@@ -114,6 +115,10 @@ if [ -n "$TIDAL" ]; then
     # non-favourites and the Save for later list
     # its own last line on stderr says why it failed: no line of ours after it
     (cd ./cache && python3 ../scripts/update-tidal-albums.py) || exit 1
+    # what Apple's public lookup says of the Apple Music albums clutter knows
+    # (~/Sync/clutter/apple-albums.json): new ones, and each again once a month. A failure
+    # is a warning: the Tidal store is in
+    (cd ./cache && python3 ../scripts/update-apple-albums.py) || echo "update-json: the Apple Music albums are not all updated (see above); the rest is in" >&2
 fi
 
 if [ -n "$LINKS" ]; then

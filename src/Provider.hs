@@ -21,6 +21,7 @@ module Provider (
   readTidalLater,
   serverList,
   tidalList,
+  appleList,
   allList,
 )
 where
@@ -187,6 +188,15 @@ tidalList ly am = rowsByAdded ly am [k | k <- M.keys am, any isTidal (allVersion
     T _ -> True
     _ -> False
 
+-- the albums on Apple Music: every album with an Apple Music version, linked or from the
+-- Tidal store's lookup
+appleList :: Layer -> Map AlbumKey Album -> Vector AlbumKey
+appleList ly am = rowsByAdded ly am [k | k <- M.keys am, any isApple (allVersionsOf ly k)]
+ where
+  isApple = \case
+    A _ -> True
+    _ -> False
+
 -- the albums on the file server: every album with a file version, or with one in a
 -- storage location (tag storage.<name>, on every version of the album)
 serverList :: Layer -> Maybe Text -> Map AlbumKey Album -> Vector AlbumKey
@@ -226,8 +236,8 @@ readTidalDropped = do
           pure s
 
 -- The Discogs folders as lists, from the folder of each record, and the built-in lists. What
--- "All" and "Tidal" show is worked out when they are asked for (allList, tidalList); here they
--- have only their names. "Apple Music" is empty until there is a store of Apple Music albums.
+-- "All", "Tidal" and "Apple Music" show is worked out when they are asked for (allList,
+-- tidalList, appleList); here they have only their names.
 readFolderAids :: Map Text Int -> Map AlbumKey Album -> Map Text (Int, Vector AlbumKey)
 readFolderAids fm am = fam
  where

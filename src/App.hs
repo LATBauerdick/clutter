@@ -44,6 +44,7 @@ import Env (
   envRefreshPlays,
   envReloadLog,
   envTidalReload,
+  envAppleReload,
   envJellyfinReload,
   envDiscogsReload,
   envLinksReload,
@@ -863,11 +864,12 @@ clutterServer sd =
   versionKind :: Text -> Maybe (AlbumKey -> Bool, Maybe Text)
   versionKind ln
     | ln == "Tidal" = Just (\case T _ -> True; _ -> False, Nothing)
+    | ln == "Apple Music" = Just (isAppleKey, Nothing)
     | ln == "Server" = Just (isFileKey, Nothing)
     | otherwise = (\s -> (isFileKey, Just s)) <$> T.stripPrefix "Server " ln
 
   -- for each album (by its row's key) the version of that kind to open (LATB 12-24): the best
-  -- quality, a favourite on a tie, one gone from Tidal only if there is no other
+  -- quality, a favourite on a tie, one gone from its service only if there is no other
   versionsToOpen :: Layer -> Map AlbumKey Album -> (AlbumKey -> Bool, Maybe Text) -> [AlbumKey] -> AppM (Map AlbumKey AlbumKey)
   versionsToOpen ly am (ofKind, mstorage) ks = do
     base <- asks baseR >>= readIORef
@@ -881,7 +883,7 @@ clutterServer sd =
         score k = do
           q <- rank k
           let has t = t `elem` ownTags k
-          pure (q * 2 + (if has "tidal.collection" then 1 else 0) + (if has "tidal.gone" then 0 else 20))
+          pure (q * 2 + (if has "tidal.collection" then 1 else 0) + (if has "tidal.gone" || isJust (afGone (ownFacts facts k)) then 0 else 20))
     fmap (M.fromList . catMaybes) . forM ks $ \k ->
       case [v | v <- allVersionsOf ly k, ofKind v, M.member v am || isStreamKey v, there v] of
         [] -> pure Nothing
@@ -998,8 +1000,9 @@ clutterServer sd =
       _ -> pass
     ly <- asks layerR >>= readIORef
     am <- asks albumsR >>= readIORef
+    apple <- asks appleR >>= readIORef
     let row = albumRow ly i
-        opened = if M.member i am && i `elem` allVersionsOf ly row then i else row
+        opened = if (M.member i am || M.member i apple) && i `elem` allVersionsOf ly row then i else row
     pure AlbumJ{aid = opened, album = M.lookup row am}
 
   -- the row of the album any key names: its id, a version held or not, an Apple Music album
@@ -1022,6 +1025,32 @@ clutterServer sd =
       Right (ExitSuccess, _, _) -> envTidalReload >> liftIO listsChanged >> pure True
       _ -> pure False
 
+  -- the same for an Apple Music album (scripts/update-apple-albums.py)
+  takeApple :: Int -> AppM ()
+  takeApple n = do
+    ok <- appleScript ["--take", show n]
+    when ok envAppleReload
+
+  appleScript :: [String] -> AppM Bool
+  appleScript args = do
+    ran <- liftIO . try . withStoreLock $ readProcessWithExitCode "python3" ("scripts/update-apple-albums.py" : args) ""
+    case ran :: Either SomeException (ExitCode, String, String) of
+      Right (ExitSuccess, _, _) -> pure True
+      Right (_, _, err) -> liftIO (hPutStrLn stderr ("apple music " <> toString (unwords (map toText args)) <> ": " <> err)) $> False
+      Left _ -> pure False
+
+  -- a version with details: an album clutter holds, or one of the Apple Music store with the
+  -- Wikipedia links of its album's row
+  heldVersion :: AlbumKey -> AppM (Maybe Album)
+  heldVersion k = do
+    am <- asks albumsR >>= readIORef
+    apple <- asks appleR >>= readIORef
+    ly <- asks layerR >>= readIORef
+    let withLinks a = case M.lookup (albumRow ly k) am of
+          Just r -> a{albumWiki = albumWiki r, albumAllMusic = albumAllMusic r, albumArtists = albumArtists r}
+          Nothing -> a
+    pure (M.lookup k am <|> (withLinks <$> M.lookup k apple))
+
   serveAlbumrefresh :: AlbumKey -> AppM AlbumJ
   serveAlbumrefresh i0 = keyOf i0 >>= \i -> AlbumJ i <$> envRefreshAlbum i
 
@@ -1030,6 +1059,7 @@ clutterServer sd =
     am <- asks albumsR >>= readIORef
     ly <- asks layerR >>= readIORef
     facts <- asks albumFactsR >>= readIORef
+    apple <- asks appleR >>= readIORef
     let i = albumRow ly i0
         -- the album's versions, the lead first: those clutter holds, and the streams that are
         -- only linked. Not a file album gone from the server, nor a stand-in release, unless
@@ -1037,9 +1067,9 @@ clutterServer sd =
         standIns = concat (M.elems (lyStandIns ly))
         vs = ordNub (i : [k | k <- allVersionsOf ly i, k `notElem` standIns, M.member k am || isStreamKey k])
         held = [(k, b) | k <- vs, Just b <- [M.lookup k am]]
-    -- the lengths of its records and file albums from the tracks cache, as it is now (the
+    -- the lengths of its records, file and Apple Music albums from the tracks cache, as it is now (the
     -- facts were read at start)
-    counted <- liftIO $ M.fromList . catMaybes <$> mapM (\k -> fmap (k,) <$> cachedLength k) [k | k <- vs, isRecordKey k || isFileKey k]
+    counted <- liftIO $ M.fromList . catMaybes <$> mapM (\k -> fmap (k,) <$> cachedLength k) [k | k <- vs, isRecordKey k || isFileKey k || isAppleKey k]
     lcs <- asks locsR >>= readIORef
     -- the files' quality, from the tracks cache or the quality store, and which of them the
     -- chosen player can play: the Node those in a share it has indexed (asked for at most
@@ -1071,12 +1101,14 @@ clutterServer sd =
             , veFormat = "", veUrl = "", veCover = "", veReleased = "", veAdded = ""
             , veTracks = Nothing, veSecs = Nothing, veSecsFrom = Nothing, veQuality = Nothing, veRank = 0
             , veLabel = Nothing, veKind = Nothing, veExplicit = False
-            , veFav = False, veGone = False, veGoneSince = Nothing, veLater = False
+            , -- one that is only linked: gone if Tidal did not have it when it was asked for
+              veFav = False, veGone = isJust (afGone (ownFacts facts k)), veGoneSince = afGone (ownFacts facts k), veLater = False
             , -- a linked Tidal album plays, held or not
-              vePlays = case k of T _ -> True; _ -> False
+              vePlays = case k of T _ -> isNothing (afGone (ownFacts facts k)); _ -> False
             , vePlace = Nothing, veStorage = ""
             }
-        versionV k = case M.lookup k am of
+        -- (an Apple Music album has its details from the store of its own)
+        versionV k = case M.lookup k am <|> M.lookup k apple of
           Nothing -> bare k
           Just b ->
             let f = factsNow k
@@ -1106,7 +1138,7 @@ clutterServer sd =
                   , veKind = afKind f
                   , veExplicit = afExplicit f
                   , veFav = has "tidal.collection"
-                  , veGone = has "tidal.gone"
+                  , veGone = has "tidal.gone" || (isAppleKey k && isJust (afGone f))
                   , veGoneSince = afGone f
                   , veLater = has "tidal.later"
                   , vePlays = case k of
@@ -1145,7 +1177,8 @@ clutterServer sd =
     i <- keyOf i0
     am <- asks albumsR >>= readIORef
     ly <- asks layerR >>= readIORef
-    case M.lookup i am of
+    ma <- heldVersion i
+    case ma of
       Nothing -> pure AlbumTJ{tjId = i, tjTracks = Nothing, tjError = "not in the collection"}
       Just a -> do
         r <- liftIO $ albumTracks (isJust mrefresh) (tidalEditions ly am i) a
@@ -1162,7 +1195,9 @@ clutterServer sd =
     let dtl = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
         answer ok info = ReqJ{reqTime = dtl, reqInfo = info, reqResult = if ok then 1 else 0}
     am <- asks albumsR >>= readIORef
-    case (i, M.lookup i am) of
+    ly <- asks layerR >>= readIORef
+    case (i, M.lookup i am <|> M.lookup (albumRow ly i) am) of
+      -- (held, or only linked and not at Tidal any more: the store has an entry for it)
       (T n, Just a) -> do
         ran <- liftIO . try . withStoreLock $ readProcessWithExitCode "python3" (["scripts/update-tidal-albums.py", "--drop", show n] <> concat [["--date-from", show new <> "=" <> show n] | Just (T new) <- [mfor]]) ""
         case ran :: Either SomeException (ExitCode, String, String) of
@@ -1171,6 +1206,16 @@ clutterServer sd =
             liftIO $ hPutStrLn stderr ("removed from clutter: " <> show i)
             pure $ answer True ("Removed “" <> albumTitle a <> "” from clutter")
           _ -> pure $ answer False "Could not remove the album (the store was not changed)"
+      -- (it is no row: its album is another version's)
+      (A n, _) -> do
+        name <- maybe (show i) albumTitle <$> heldVersion i
+        ok <- appleScript ["--drop", show n]
+        if ok
+          then do
+            envAppleReload
+            liftIO $ hPutStrLn stderr ("removed from clutter: " <> show i)
+            pure $ answer True ("Removed “" <> name <> "” from clutter")
+          else pure $ answer False "Could not remove the album (the store was not changed)"
       (T _, Nothing) -> pure $ answer False "Not in clutter"
       -- a Discogs release leaves clutter when it leaves the Discogs collection
       _ -> pure $ answer False "Only a stream album can be removed here"
@@ -1183,6 +1228,11 @@ clutterServer sd =
   isFileKey :: AlbumKey -> Bool
   isFileKey k = case k of
     J _ -> True
+    _ -> False
+
+  isAppleKey :: AlbumKey -> Bool
+  isAppleKey k = case k of
+    A _ -> True
     _ -> False
 
   isStreamKey :: AlbumKey -> Bool
@@ -1334,7 +1384,7 @@ clutterServer sd =
     -- and a Tidal-only album takes its Apple Music album like any other.
     let mine = filter isStreamKey (versionsOfKey ly i)
         selfKind s = isStreamKey i && sameKind s i
-        -- a Tidal album that is linked is taken into clutter at once (12-22): its row in
+        -- a Tidal or Apple Music album that is linked is taken into clutter at once (12-22): its row in
         -- Versions has its cover, quality and tracks, and it can be shown and played
         -- One that was removed from clutter comes back: linking it by hand says so (only
         -- opening it by its id does not)
@@ -1342,6 +1392,12 @@ clutterServer sd =
           T n | M.notMember s am -> do
             removed <- liftIO readTidalDropped
             if Set.member s removed then untakeTidal n else void (takeTidal False n)
+          A n -> do
+            removed <- asks appleDroppedR >>= readIORef
+            there <- M.member s <$> (asks appleR >>= readIORef)
+            if Set.member s removed
+              then appleScript ["--undrop", show n] >>= (`when` envAppleReload)
+              else unless there (takeApple n)
           _ -> pass
         untakeTidal n = do
           ran <- liftIO . try . withStoreLock $ readProcessWithExitCode "python3" ["scripts/update-tidal-albums.py", "--undrop", show n] ""
@@ -1665,7 +1721,7 @@ clutterServer sd =
         js = [j | J j <- keys]
         ts = [n | T n <- keys]
         ds = [k | k@(D _) <- keys]
-        as = [k | k@(A _) <- keys]
+        as = ordNub [n | A n <- keys <> lookupsOf ly0 i]
         lastLine = viaNonEmpty last . filter (not . TX.null) . TX.lines . toText
         script args = liftIO . try . withStoreLock $ readProcessWithExitCode "python3" args ""
         -- what a script said: its lines but the summary, else why it failed
@@ -1707,7 +1763,12 @@ clutterServer sd =
     let dNotes = map snd dAnswers
         dOk = all fst dAnswers
         qOk = all isNothing qNotes
-    aNotes <- liftIO (updateAppleVersions as)
+    -- Apple Music albums: Apple asked for them again, in one request
+    (aOk, aNotes) <-
+      if null as then pure (True, []) else do
+        r <- script ("scripts/update-apple-albums.py" : concatMap (\n -> ["--album", show n]) as)
+        envAppleReload
+        pure (said "Apple Music" r)
     ly <- asks layerR >>= readIORef
     am2 <- asks albumsR >>= readIORef
     let -- a version as the Versions block names it: "Files · imspl", "Tidal", "CD"
@@ -1715,13 +1776,14 @@ clutterServer sd =
           (J _, Just a) -> "Files" <> maybe "" (" · " <>) (viaNonEmpty head (mapMaybe (T.stripPrefix "storage.") (albumTags a)))
           (J _, Nothing) -> "Files"
           (T _, _) -> if length ts > 1 then "Tidal " <> keyText k else "Tidal"
+          (A _, _) -> if length as > 1 then "Apple Music " <> keyText k else "Apple Music"
           (D _, Just a) -> T.strip (fromMaybe (albumFormat a) (viaNonEmpty head (TX.splitOn "," (albumFormat a))))
           _ -> keyText k
-        relabel t = fromMaybe t (viaNonEmpty head [labelOf k <> ":" <> rest | k <- keys, Just rest <- [T.stripPrefix (keyText k <> ":") t]])
-        notes = map relabel (jNotes <> catMaybes qNotes <> tNotes <> dNotes) <> aNotes
+        relabel t = fromMaybe t (viaNonEmpty head [labelOf k <> ":" <> rest | k <- ordNub (keys <> map A as), Just rest <- [T.stripPrefix (keyText k <> ":") t]])
+        notes = map relabel (jNotes <> catMaybes qNotes <> tNotes <> dNotes <> aNotes)
         info = "Updated this album" <> (if null notes then "" else ": " <> TX.intercalate "; " notes)
     liftIO $ hPutStrLn stderr (toString info)
-    pure RowJ{rjTime = dtl, rjInfo = info, rjResult = if jOk && tOk && qOk && dOk then 1 else 0, rjRow = rowOf ly i}
+    pure RowJ{rjTime = dtl, rjInfo = info, rjResult = if jOk && tOk && qOk && dOk && aOk then 1 else 0, rjRow = rowOf ly i}
 
   -- any album row whose title and artist words begin with all the words asked for (two
   -- letters at least), not aid's own album; at most 20, by title
@@ -2163,8 +2225,8 @@ clutterServer sd =
     i <- keyOf i0
     -- the album as clutter holds it: a play must not depend on Discogs answering. Only one
     -- it does not hold is asked for
-    known <- asks albumsR >>= readIORef
-    ma <- maybe (envUpdateAlbum i) (pure . Just) (M.lookup i known)
+    known <- heldVersion i
+    ma <- maybe (envUpdateAlbum i) (pure . Just) known
     logged <- maybe (False <$ liftIO (hPutStrLn stderr ("ERROR played: no album " <> show i <> ", nothing logged"))) updateAlbumsPlayed ma
     -- the album again, now with this play in its dates; none if the play is not in the log
     ma' <- case ma of
@@ -2704,15 +2766,6 @@ versionLabels ly am k =
         (Q _, _) -> "Qobuz"
         _ -> keyText v
   in if length vs < 2 then [] else map (\v -> VersionL v (label v)) (sortOn rank vs)
-
--- "Update this album" for its Apple Music versions: NOT DONE YET (Slice 10). clutter holds no
--- Apple album -- the 819 Apple versions are links only -- and library access broke with the
--- expired developer credential (docs/backlog.md › Apple Music). Once an Apple catalogue
--- store exists, ask the catalogue for each album here (title, artwork, Hi-Res/Lossless,
--- gone) and take the store in again, as for Tidal. Until then the page is told so.
-updateAppleVersions :: [AlbumKey] -> IO [Text]
-updateAppleVersions as =
-  pure ["Apple Music not updated yet (no Apple store; backlog › Apple Music)" | not (null as)]
 
 {-# NOINLINE fillRunning #-}
 fillRunning :: IORef Bool

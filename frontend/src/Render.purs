@@ -363,9 +363,11 @@ render state =
                 ([ HH.text label ] <> case n of
                    Just k | k > 0 -> [ HH.small_ [ HH.text (show k) ] ]
                    _ -> [])
-    -- Tidal's covers are held at 320 px for the lists; the large one is asked for at 1280
-    largeCover u = if S.contains (Pattern "//resources.tidal.com/images/") u
-                     then replaceAll (Pattern "/320x320.jpg") (Replacement "/1280x1280.jpg") u else u
+    -- Tidal's and Apple's covers are held at 320 px for the lists; the large one is asked for at 1280
+    largeCover u
+      | S.contains (Pattern "//resources.tidal.com/images/") u = replaceAll (Pattern "/320x320.jpg") (Replacement "/1280x1280.jpg") u
+      | S.contains (Pattern ".mzstatic.com/") u = replaceAll (Pattern "/320x320bb.") (Replacement "/1280x1280bb.") u
+      | otherwise = u
     -- the large cover follows the version on show, where clutter holds that version
     heroCover = if shown.veCover /= "" then shown.veCover
                 else if a.albumCover /= "" then a.albumCover else fromMaybe "/icons/no-cover.png" refCover
@@ -396,6 +398,7 @@ render state =
       "T" -> "Tidal"
       "J" -> "Files"
       "D" -> firstFormat shown.veFormat
+      "A" -> "Apple Music"
       _ -> "this version"
     yearNum d = case fromString (S.take 4 d) of
       Just y | y > 0 -> Just y
@@ -468,11 +471,11 @@ render state =
            , HH.span [ cls "pop-anchor" ]
                [ HH.button [ cls "av-round", HE.onClick \_ -> TogglePop "album", HP.title "More" ] [ HH.text "⋯" ]
                , HH.div [ cls (pop "album") ] $
-                   [ item (UpdateAlbum a.albumID) "Ask Jellyfin, Tidal and Discogs again about this album's versions: cover, title, quality, gone (seconds)" "Update this album"
+                   [ item (UpdateAlbum a.albumID) "Ask Jellyfin, Tidal, Apple Music and Discogs again about this album's versions: cover, title, quality, gone (seconds)" "Update this album"
                    , item RefreshTracks "Fetch tracks, credits and review again" "Fetch tracks and review again" ]
                    -- an edition of an album with other versions is removed in its row (Versions)
                    <> (if loneTidal
-                         then [ item (AskDrop true) "Take this stream album out of clutter; saving it again on Tidal brings it back" "Remove from clutter…" ]
+                         then [ item (AskDrop true) "Take this stream album out of clutter; saving it again on Tidal, or linking it again, brings it back" "Remove from clutter…" ]
                          else [])
                ] ]
         -- what ▶ plays; a click goes to Versions, where another can be chosen
@@ -554,9 +557,9 @@ render state =
                ]
         else HH.text ""
     starts pre s = S.take (S.length pre) s == pre
-    -- a Tidal album that is its album's only version (an edition of an album with others is
+    -- a Tidal or Apple Music album that is its album's only version (an edition of an album with others is
     -- removed in its row in Versions)
-    loneTidal = S.take 1 a.albumID == "T" && detail /= Nothing && not (versionOnShow a detail a.albumID).veMember
+    loneTidal = elem (S.take 1 a.albumID) [ "T", "A" ] && detail /= Nothing && not (versionOnShow a detail a.albumID).veMember
     -- genres as chips; a click shows that genre from all albums
     genres = mapMaybe (S.stripPrefix (Pattern "genre.")) a.albumTags
     -- then the curated tags (my.*) in their own colour: × takes one off, "+ tag" puts one on
@@ -685,7 +688,7 @@ render state =
       let on = v.veKey == state.version
           kind = kindOf v
           -- one that clutter holds, and a Tidal edition also if it is only linked: showing it takes it in
-          pickable = kind == "T" || (v.veHeld && (kind == "D" || kind == "J")) || v.veKey == a.albumID
+          pickable = (kind == "T" && (v.veHeld || not v.veGone)) || (v.veHeld && (kind == "D" || kind == "J" || kind == "A")) || v.veKey == a.albumID
           vk = { k: v.veKey, l: if kind == "D" then firstFormat v.veFormat else v.veFormat }
           line t = if t == "" then [] else [ HH.text t ]
           small t = if t == "" then [] else [ HH.small_ [ HH.text t ] ]
@@ -696,7 +699,7 @@ render state =
             "D" -> [ firstFormat v.veFormat, year ]
             "T" -> [ "Tidal", year, if v.veGone then "gone from Tidal" else "" ]
             "J" -> [ "Files", v.veStorage ]
-            "A" -> [ "Apple Music", year ]
+            "A" -> [ "Apple Music", year, if v.veGone then "gone from Apple Music" else "" ]
             "Q" -> [ "Qobuz", year ]
             _ -> [ v.veFormat ]
           tip | v.veHeld = v.veTitle <> " — " <> v.veArtist <> " · " <> v.veKey
@@ -707,6 +710,7 @@ render state =
                                 , if v.veTitle /= a.albumTitle then v.veTitle else ""
                                 , if v.veAdded == "" then "" else "added " <> S.take 10 v.veAdded
                                 , if v.veLater then "saved for later on Tidal" else "" ]
+              | kind == "T" && v.veGone = "Tidal does not have it any more; clutter has no details of it"
               | kind == "T" = "no details yet — click the name to fetch them from Tidal"
               | otherwise = "linked only: no tracks or quality here"
           qual = dots [ if kind == "D" then S.joinWith ", " (map S.trim (drop 1 (S.split (Pattern ",") v.veFormat))) else fromMaybe "" v.veQuality
@@ -755,7 +759,7 @@ render state =
     --    cover, year and date added the album's card shows. The rule picks it (record,
     --    Tidal, files, Apple Music, Qobuz); "Use as album cover" on another version
     --    clutter holds chooses it instead, and the rule can be had back;
-    --  - a Tidal edition clutter holds can be removed: it leaves clutter, its plays stay
+    --  - a Tidal or Apple Music edition clutter holds can be removed: it leaves clutter, its plays stay
     --    with the album;
     --  - a version that is not this album is taken off: an album of its own again, its
     --    plays with it.
@@ -766,7 +770,8 @@ render state =
             | k == a.albumID =
                 [ HH.p [ cls "pop-note av-pop-head" ] [ HH.text ("✓ The album's card shows this version" <> (if leadSet then ", chosen by hand" else "")) ] ]
                 <> (if leadSet then [ item (LeadVersion a.albumID "") "Back to the rule: record, Tidal, files, Apple Music, Qobuz" "Let the rule choose the cover" ] else [])
-            | v.veHeld = [ item (LeadVersion a.albumID k) "Show this version's title and cover on the album's card in the lists" "Use as album cover" ]
+            -- (an Apple Music album has details but is no row, so it cannot be the face)
+            | v.veHeld && kindOf v /= "A" = [ item (LeadVersion a.albumID k) "Show this version's title and cover on the album's card in the lists" "Use as album cover" ]
             | otherwise = []
       in
       if not v.veMember then [] else
@@ -774,7 +779,7 @@ render state =
             [ HH.button [ cls "av-vrow-x", HE.onClick \_ -> TogglePop ("x:" <> k), HP.title "This version: album cover, remove, not this album" ] [ HH.text "⋯" ]
             , HH.div [ cls (pop ("x:" <> k) <> " pop-right") ] $
                 cover
-                <> (if v.veHeld && kindOf v == "T" then [ item (RemoveEdition a.albumID k) "This edition leaves clutter; its plays stay with the album" "Remove this edition" ] else [])
+                <> (if (v.veHeld && (kindOf v == "T" || kindOf v == "A")) || (kindOf v == "T" && v.veGone) then [ item (RemoveEdition a.albumID k) "This edition leaves clutter; its plays stay with the album" "Remove this edition" ] else [])
                 <> [ item (SplitVersion a.albumID k) "Not this album: an album of its own again; its plays go with it" "Not this album" ]
             ] ]
     versionsPane =

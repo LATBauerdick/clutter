@@ -10,6 +10,7 @@ module Env (
   envGetAlbum,
   envRefreshAlbum,
   envTidalReload,
+  envAppleReload,
   envJellyfinReload,
   envDiscogsReload,
   envLinksReload,
@@ -49,6 +50,7 @@ import Provider (
   readTidalLater,
   serverList,
   tidalList,
+  appleList,
   allList,
  )
 
@@ -58,7 +60,8 @@ import Tracks (cachedRefCover)
 import qualified Data.Text as TX
 import Control.Exception (try)
 import qualified AlbumLayer as AL
-import Collection (attachAlbumPlays, attachAlbums, attachCollection, attachCurated, buildLayer, collectionFile, followMove, readAlbumLog, readMoves, settleLookups, shelfIndexTags, spreadAlbumTags)
+import Collection (appleOnly, attachAlbumPlays, attachAlbums, attachCollection, attachCurated, buildLayer, collectionFile, followMove, readAlbumLog, readMoves, settleLookups, shelfIndexTags, spreadAlbumTags)
+import FromApple (appleAlbums, appleDropped, readAppleStore)
 import Jellyfin (JellyfinStore (..), jellyfinAlbums, readJellyfinStore)
 import Listened (listenedDir, listenedName, listenedRows, listenedYears, readPlays)
 import Data.Time (addUTCTime, defaultTimeLocale, formatTime, getCurrentTime)
@@ -148,6 +151,7 @@ envTidalReload = do
   vta <- liftIO readTidalAlbums
   liftIO readWikiStore >>= writeIORef (wikiLinksR env) . attachWiki
   liftIO readDetailStore >>= writeIORef (albumFactsR env) . factsOf
+  readApple
   let tidalAlbums = M.fromList $ (\a -> (albumID a, a)) <$> V.toList vta
   -- an album removed from clutter is in the store, marked, and no longer among its albums
   dropped <- liftIO readTidalDropped
@@ -156,6 +160,22 @@ envTidalReload = do
     (tidalAlbums <> foldr M.delete oldAlbums (toList dropped), M.size (tidalAlbums `M.difference` oldAlbums))
   rebuild
   pure new
+
+-- the Apple Music album store read again (update-json --tidal brings it up to date too)
+readApple :: AppM ()
+readApple = do
+  env <- ask
+  st <- liftIO readAppleStore
+  writeIORef (appleR env) (appleAlbums st)
+  writeIORef (appleDroppedR env) (appleDropped st)
+
+-- the same with the facts, after scripts/update-apple-albums.py changed a few of its albums
+envAppleReload :: AppM ()
+envAppleReload = do
+  env <- ask
+  readApple
+  liftIO readDetailStore >>= writeIORef (albumFactsR env) . factsOf
+  rebuild
 
 -- Take clutter's Jellyfin album store in again (after scripts/update-jellyfin-albums.py),
 -- without a restart: the file albums are replaced by the store's; those no longer in it
@@ -257,14 +277,16 @@ buildTagsWith over am = M.map (ordNub . reverse) $ M.fromListWith (<>) [(t, [k])
 -- that lead an album, as they are matched in a shelf list.
 derive ::
   Set AlbumKey ->
+  Map AlbumKey Album -> -- the Apple Music albums of the store
   AL.AlbumLog ->
   [PlayEvent] ->
   (Map AlbumKey Album -> Map AlbumKey Album) ->
   Facts ->
   Map AlbumKey Album ->
   (Layer, Map AlbumKey Album, Map AlbumKey [Text])
-derive dropped alog es wl fa base0 =
-  let ly = buildLayer dropped alog base0
+derive dropped apple alog es wl fa read0 =
+  let base0 = read0 <> appleOnly alog apple read0
+      ly = buildLayer dropped alog base0
       base = settleLookups ly base0
       am =
         attachCollection ly base
@@ -288,8 +310,9 @@ rebuild = do
   es <- readIORef (playsR env)
   wl <- readIORef (wikiLinksR env)
   fa <- readIORef (albumFactsR env)
-  dropped <- liftIO readTidalDropped
-  let (ly, am0, shelf) = derive dropped alog es wl fa base
+  dropped <- (<>) <$> liftIO readTidalDropped <*> readIORef (appleDroppedR env)
+  apple <- readIORef (appleR env)
+  let (ly, am0, shelf) = derive dropped apple alog es wl fa base
   -- no cover of its own (a file album Jellyfin has no image for): the image of the album's
   -- first Discogs reference that has one, from the cached entries (album-layer slice 11).
   -- A cover of its own always wins, so a Jellyfin image found later takes over.
@@ -363,8 +386,9 @@ envInit = do
     hPutStrLn stderr $
       "WARNING: " <> cfn <> " has no format line: it is not in the album format yet "
         <> "(scripts/album-layer-migrate.py --write), so no album here has two versions"
-  dropped <- readTidalDropped
-  let (layer', albums', shelfTags') = derive dropped alog plays0 (attachWiki wstore) (factsOf dstore) albums''
+  apple <- readAppleStore
+  dropped <- (<> appleDropped apple) <$> readTidalDropped
+  let (layer', albums', shelfTags') = derive dropped (appleAlbums apple) alog plays0 (attachWiki wstore) (factsOf dstore) albums''
   hPutStrLn stderr $ "album layer: " <> show (M.size (lyVersions layer')) <> " albums, " <> show (M.size (lyRow layer')) <> " versions under another row"
 
   -- create the Tags index
@@ -390,6 +414,8 @@ envInit = do
   wlr <- newIORef (attachWiki wstore)
   afr <- newIORef (factsOf dstore)
   bsr <- newIORef albums''
+  apr <- newIORef (appleAlbums apple)
+  apd <- newIORef (appleDropped apple)
   lyr <- newIORef layer'
   str <- newIORef (buildTagsWith shelfTags' albums')
   -- define sort functions and map to names
@@ -443,6 +469,8 @@ envInit = do
       , albumFactsR = afr
       , jellyfinWeb = jweb
       , baseR = bsr
+      , appleR = apr
+      , appleDroppedR = apd
       , layerR = lyr
       , shelfTagsR = str
       }
@@ -469,7 +497,7 @@ getList' ln = case listenedName ln of
         withLayer (arrivalsList later (toText (formatTime defaultTimeLocale "%Y-%m-%d" (addUTCTime (negate (60 * 86400)) now))))
     | ln == "All" -> withLayer allList
     | ln == "Tidal" -> withLayer tidalList
-    | ln == "Apple Music" -> pure V.empty -- (not a Discogs list to be fetched: Provider.readFolderAids)
+    | ln == "Apple Music" -> withLayer appleList
     | ln == "Server" -> withLayer (`serverList` Nothing)
     | Just s <- T.stripPrefix "Server " ln -> withLayer (`serverList` Just s)
     | otherwise -> getDiscogsList ln

@@ -141,6 +141,9 @@ data Env = Env
     -- the album layer, the plays and the stores are put on: albumsR is computed from these
     -- (Env.rebuild), so a version that leaves an album leaves nothing behind
     baseR :: IORef (Map AlbumKey Album)
+  , -- the Apple Music albums of the store (FromApple): versions with details, rows only where clutter holds nothing else of the album (Collection.appleOnly)
+    appleR :: IORef (Map AlbumKey Album)
+  , appleDroppedR :: IORef (Set AlbumKey) -- those removed from clutter by hand
   , layerR :: IORef Layer -- the album layer as the collection log and the albums held leave it
   , shelfTagsR :: IORef (Map Text [AlbumKey]) -- the tags index for a record's row in a shelf list (tagsR: an album's row)
   }
@@ -302,7 +305,7 @@ data AlbumFacts = AlbumFacts
   , afKind :: Maybe Text -- "EP", "Single"; Nothing for an album
   , afExplicit :: Bool
   , afStyles :: [Text] -- Discogs styles
-  , afGone :: Maybe Text -- since when the album is known to be off Tidal
+  , afGone :: Maybe Text -- since when the album is known to be off Tidal, or Apple Music
   , afUpc :: Maybe Text -- a Tidal album's barcode
   , afOriginal :: Maybe Int -- a record: the year of its Discogs master, the album's first release
   , afArtists :: [TidalArtist] -- the artists of its Tidal album, for the links to their Tidal pages
