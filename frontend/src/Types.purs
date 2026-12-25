@@ -4,15 +4,13 @@ module Types  ( Album
               , QItem
               , VersionRef
               , ArtistRef
-              , AlbumFacts
+              , VersionX
               , TidalArtist
-              , VInfo
               , AlbumRef
               , Related
               , AlbumXJ
               , RefJ
               , DiscogsRefJ
-              , FileV
               , CandV
               , Curated
               , ReviewRow
@@ -133,20 +131,34 @@ type QItem = { qiTitle :: String, qiArtist :: String, qiAlbum :: String, qiSecs 
 -- plDac: the DAC it is a source of ("Mojo"); /api/dac says which source has it
 type Player = { plId :: String, plName :: String, plKind :: String, plWeb :: Maybe String, plDac :: Maybe String }
 
--- /api/albumxq: the album page's details (backend Details.hs, Related.hs)
-type AlbumFacts = { afLength :: Maybe Int -- seconds
-                  , afTracks :: Maybe Int
-                  , afQuality :: Maybe String
-                  , afLabel :: Maybe String
-                  , afReleased :: Maybe String -- the full date
-                  , afKind :: Maybe String -- "EP", "Single"
-                  , afExplicit :: Boolean
-                  , afStyles :: Array String
-                  , afGone :: Maybe String -- since when the album is known to be off Tidal
-                  , afArtists :: Maybe (Array TidalArtist) -- the artists of its Tidal album; an older backend has none
+-- /api/albumxq: the album with every version it has (backend App.hs, Details.hs, Related.hs).
+-- One version, held or only linked: every fact is its own; a length that stands in for a
+-- missing one says whose it is (veSecsFrom: "on Tidal")
+type VersionX =   { veKey :: String -- D…, T…, A…, Q…, J…
+                  , veHeld :: Boolean -- clutter has details of it; false: a stream that is only linked
+                  , veMember :: Boolean -- it can be taken off the album
+                  , veTitle :: String
+                  , veArtist :: String
+                  , veFormat :: String
+                  , veUrl :: String
+                  , veCover :: String
+                  , veReleased :: String -- the full date where known
+                  , veAdded :: String
+                  , veTracks :: Maybe Int
+                  , veSecs :: Maybe Int
+                  , veSecsFrom :: Maybe String
+                  , veQuality :: Maybe String
+                  , veLabel :: Maybe String
+                  , veKind :: Maybe String -- "EP", "Single"
+                  , veExplicit :: Boolean
+                  , veFav :: Boolean -- a Tidal favourite
+                  , veGone :: Boolean -- off Tidal
+                  , veGoneSince :: Maybe String
+                  , veLater :: Boolean -- on Tidal's "Save for later" list
+                  , vePlays :: Boolean -- the chosen player can play it
+                  , vePlace :: Maybe (Tuple String Int) -- a record's shelf or box and its position there
+                  , veStorage :: String -- a file album's storage location, "" if none
                   }
--- a version of the album, for its row in the Versions tab
-type VInfo = { viKey :: String, viCover :: String, viTracks :: Maybe Int, viSecs :: Maybe Int, viQuality :: Maybe String, viLabel :: Maybe String, viAdded :: String, viFav :: Maybe Boolean, viGone :: Maybe Boolean }
 -- a name with its Tidal artist id
 type TidalArtist = { taName :: String, taId :: Int }
 type AlbumRef =   { rId :: String
@@ -162,28 +174,17 @@ type Related =    { relVersions :: Array AlbumRef
                   , relSimilar :: Array AlbumRef
                   , relSimilarName :: String
                   }
-type AlbumXJ =    { xid :: String
-                  , xfacts :: AlbumFacts
-                  , xrelated :: Related
-                  , xloc :: Maybe (Tuple String Int) -- location list and position in it
-                  , xlocs :: Maybe (Array (Tuple String (Tuple String Int))) -- the album's other records: key, location list and position
-                  , xstreams :: Maybe (Array String) -- Tidal / Apple albums linked to this release in clutter's log (T…, A…)
-                  , xcandidates :: Maybe (Array CandV) -- for a file album: albums it may be a version of
-                  , xfiles :: Maybe (Array FileV) -- file albums on the server that are versions of this album
-                  , xnode :: Maybe Boolean -- the album's files are in a share the Node has indexed (▶ can play them)
-                  , xof :: Maybe CandV -- a version that is not its album's lead: the album's row
-                  , xnotsame :: Maybe (Array CandV) -- suggestions marked "not the same album" (×)
-                  , xversions :: Maybe (Array CandV) -- every other version of the album (a stream clutter does not hold: key only, cvTitle "")
-                  , xlead :: Maybe String -- the album's lead version (its row)
-                  , xleadSet :: Maybe Boolean -- a lead line chose it, not the rule
-                  , xmembers :: Maybe (Array String) -- the versions the page may take off or let lead; none for an album of one version
-                  , xrefs :: Maybe (Array String) -- Discogs entries that describe the album, not owned: "master/…", "release/…"
-                  , xquality :: Maybe String -- a file album: its files' quality, once its tracks are in the cache ("FLAC 24/96")
+type AlbumXJ =    { xid :: String -- the album's row: its lead version
+                  , xname :: String -- the album's id, C…
+                  , xvers :: Array VersionX -- every version, the lead first
+                  , xleadSet :: Boolean -- a lead line chose the lead, not the rule
                   , xyear :: Maybe Int -- the album's original year (Discogs master of its records); none if not known
-                  , xname :: Maybe String -- the album's name: its C id, or the key itself for an album of one version
-                  , xfavs :: Maybe (Array String) -- the Tidal albums of the page (its own, its versions) that are Tidal favourites, each by its own state
-                  , xgone :: Maybe (Array String) -- those that are gone from Tidal, each by its own state; an older backend has none
-                  , xvinfo :: Maybe (Array VInfo) -- what clutter holds of each other version (the Versions tab); an older backend has none
+                  , xstyles :: Array String -- the Discogs styles of its records
+                  , xartists :: Array TidalArtist -- the artists of its Tidal editions
+                  , xrelated :: Related
+                  , xcandidates :: Array CandV -- albums it may be the same as
+                  , xnotsame :: Array CandV -- suggestions marked "not the same album" (×)
+                  , xrefs :: Array String -- Discogs entries that describe the album, not owned: "master/…", "release/…"
                   }
 -- /api/albumrefq: one Discogs reference with what Discogs says (Nothing: rfError says why)
 type RefJ =       { rfRef :: String
@@ -235,18 +236,6 @@ type ReviewRow =  { rrKey :: String
 type ReviewJ =    { rvRows :: Array ReviewRow
                   , rvDone :: Int -- already decided
                   , rvError :: String
-                  }
--- a file album (Jellyfin) as a version of another album
-type FileV =      { fvKey :: String
-                  , fvTitle :: String
-                  , fvArtist :: String
-                  , fvStorage :: String
-                  , fvUrl :: String
-                  , fvLogged :: Boolean -- linked in clutter's log (× takes it off); false: named in the Discogs Location field
-                  , fvOwner :: Maybe String -- another release of this album holds the link (same Discogs master)
-                  , fvOwnerFormat :: Maybe String
-                  , fvQuality :: Maybe String -- its files' quality, once its tracks are in the cache
-                  , fvNode :: Maybe Boolean -- the player has its folder (▶ can play it); an older backend does not say
                   }
 -- /api/albumtq: tracks, credits and review, fetched on demand and cached per album (backend Tracks.hs)
 type Track =      { tkDisc :: Int
@@ -316,10 +305,9 @@ type State =      { apiUrl :: String
                   , album :: Maybe Album
                   , albumX :: Maybe AlbumXJ -- details of that album, loaded after it
                   , albumT :: Maybe AlbumTJ -- its tracks, credits and review, loaded last (may take a moment)
+                  , aboutT :: Maybe AlbumTracks -- the last of them that came with a review: the album's, so it stays while another version's tracks load or cannot be had
                   , tracksLoading :: Boolean
-                  , version :: String -- the album page's version (Versions block): "" the album itself, "tidal" its Tidal album (a Discogs release), "J…" one of its file albums; the facts, tracks and ▶ follow it; back to "" with each album
-                  , verX :: Maybe AlbumXJ -- a file-album version's details (/api/albumxq/J…)
-                  , verA :: Maybe Album -- a file-album version itself (/api/albumq/J…)
+                  , version :: String -- the album page's version on show, always by its key (D…, T…, J…); the facts, tracks, ▶ and ♪ follow it; "" only while no album is there
                   , aboutLong :: Boolean -- the review is longer than the lines shown, so "more" is offered
                   , aboutOpen :: Boolean -- the review is shown in full; folded again with each album
                   , tab :: String -- the album page's tab: tracks | credits | versions | plays; back to tracks with each album
@@ -364,7 +352,7 @@ type ParamsJ =    { timeStamp :: String
                   }
 
 -- a view to go back to: an album, or a list with its focus and sort, or the review
-data View = VAlbum String String -- album, the version on show ("": the album's own)
+data View = VAlbum String String -- album, the version on show
           | VList AlbumList String (Array (Tuple String Boolean)) String SortOrder
           | VReview
 
@@ -400,7 +388,6 @@ data Action = ToggleSortOrder
             | DropRef String String -- album id, reference ("release/…"): take it off
             | RefreshRefs -- fetch what the album's references say again
             | LinkStreamTo String String -- release id, stream key (T…, A…): from the stream album's page
-            | UnlinkStream String String -- release id, stream key (T…, A…)
             | LinkFile String String -- album id (D…, T…), file album id (J…): the files are a version of that album
             | UnlinkFile String String -- album id, file album id (J…): these files are not this album
             | KeepAlbum String String -- album id; yes | no | unset: the keep mark (docs/jellyfin-plan.md)
@@ -438,7 +425,7 @@ data Action = ToggleSortOrder
             | SetFindQ String
             | FindAlbums String -- album: search any album for "Same album as…"
             | ShowTab String -- the album page's tab: tracks | credits | versions | plays
-            | ShowVersion String -- the album page shows this version: "" the album, "tidal", "J…" (see version)
+            | ShowVersion String -- the album page shows this version of the album (its key)
             | RefreshTracks -- fetch the tracks, credits and review of the album again
             | TogglePop String -- open or close a menu: focus | sort | more
             | ClosePops -- a click beside the menus: close them and the drawer

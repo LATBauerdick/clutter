@@ -33,7 +33,7 @@ import Data.String.Pattern (Pattern(..), Replacement(..))
 import Types (Album, VersionRef, AlbumRef, ReviewJ, Track, State, AlbumList(..), Action(..), SortOrder(..), pLocList)
 import RenderPlayer (hasNow, nowLink, renderBar, renderNow)
 import RenderTopMenu (renderSide, renderTop, renderTools, shownAlbums)
-import Quality (bestVersion, tidalGone)
+import Quality (bestVersion, kindOf, versionOnShow)
 
 render :: forall m0. State -> H.ComponentHTML Action () m0
 render state =
@@ -327,7 +327,7 @@ render state =
   renderAlbumView a now =
     HH.div [ cls "album-view av" ]
       [ HH.div [ cls "av-hero" ]
-        [ HH.a [ HP.href a.albumURL, cls "av-cover" ]
+        [ HH.a [ HP.href (if shown.veUrl /= "" then shown.veUrl else a.albumURL), cls "av-cover" ]
             [ HH.img [ HP.src (largeCover heroCover), HP.alt "cover image" ] ]
         , HH.div [ cls "av-head" ]
           [ HH.p [ cls "av-date" ] [ HH.text (S.joinWith " · " (filter (_ /= "") [ headDate, shownEP ])) ]
@@ -349,7 +349,7 @@ render state =
       , HH.div [ cls "av-tabs" ]
           [ tabBtn "tracks" "Tracks" Nothing
           , tabBtn "credits" "Credits" (map (length <<< _.atCredits) tracks)
-          , tabBtn "versions" "Versions" (Just versionsData.count)
+          , tabBtn "versions" "Versions" (map (\x -> length x.xvers) detail)
           , tabBtn "plays" "Plays" (Just np)
           ]
       , HH.div [ cls "av-pane" ] $ case state.tab of
@@ -362,7 +362,14 @@ render state =
     where
     cls :: forall r i. String -> HP.IProp ( class :: String | r ) i
     cls = HP.class_ <<< HH.ClassName
-    isDiscogs = S.take 1 a.albumID == "D"
+    -- the album's details, once they are there; its versions; the one on show
+    detail = case state.albumX of
+      Just x | x.xid == a.albumID -> Just x
+      _ -> Nothing
+    vers = maybe [] _.xvers detail
+    shown = versionOnShow a detail state.version
+    shownKind = kindOf shown
+    tidals = filter (\v -> kindOf v == "T") vers
     tabBtn key label n =
       HH.button [ cls (if state.tab == key || (key == "tracks" && not (elem state.tab [ "credits", "versions", "plays" ])) then "av-tab av-tab-on" else "av-tab")
                 , HE.onClick \_ -> ShowTab key ]
@@ -373,18 +380,15 @@ render state =
     largeCover u = if S.contains (Pattern "//resources.tidal.com/images/") u
                      then replaceAll (Pattern "/320x320.jpg") (Replacement "/1280x1280.jpg") u else u
     -- the large cover follows the version on show, where clutter holds that version
-    -- (the linked Tidal album is on show as "tidal", not by its key)
-    heroCover = case vinfo (if state.version == "tidal" then "T" <> tidalId else state.version), state.verA of
-      Just i, _ | state.version /= "" && i.viCover /= "" -> i.viCover
-      _, Just v | verOwn && v.albumCover /= "" -> v.albumCover
-      _, _ -> if a.albumCover /= "" then a.albumCover else fromMaybe "/icons/no-cover.png" refCover
+    heroCover = if shown.veCover /= "" then shown.veCover
+                else if a.albumCover /= "" then a.albumCover else fromMaybe "/icons/no-cover.png" refCover
     pop p = if state.menuOpen == Just p then "pop pop-open" else "pop"
     item act tip label = HH.button [ cls "menuitem", HE.onClick \_ -> act, HP.title tip ] [ HH.text label ]
     hasTag t = elem t a.albumTags
     -- Tidal's artist id of a name: from the album's Tidal artists (the store), the album's
     -- own artist keys ("ta:<id>"), or the credits where Tidal gave them
     tidalIds =
-      map (\t -> Tuple (S.toLower t.taName) t.taId) (fromMaybe [] (facts >>= _.afArtists))
+      map (\t -> Tuple (S.toLower t.taName) t.taId) (maybe [] _.xartists detail)
       <> mapMaybe (\r -> (S.stripPrefix (Pattern "ta:") r.arKey >>= fromString) <#> Tuple (S.toLower r.arName)) (fromMaybe [] a.albumArtists)
       <> concat (map (\c -> mapMaybe (\(Tuple n mi) -> Tuple (S.toLower n) <$> mi) (zip c.crNames (fromMaybe [] c.crIds))) (maybe [] _.atCredits tracks))
     -- a name as a way into Tidal (LATB, 12-22: browse there, come back with ?open=): the
@@ -395,41 +399,28 @@ render state =
                       , HP.title ("Search Tidal for " <> name <> " (web player; clutter has no Tidal id for this name)") ] [ HH.text name ]
     commaSep xs = concat (mapWithIndex (\i x -> (if i == 0 then [] else [ HH.text ", " ]) <> [ x ]) xs)
     firstFormat f = S.trim (fromMaybe f (head (S.split (Pattern ",") f)))
-    -- the album, or the Tidal album of this release, is off Tidal
-    isGone = tidalGone a detail (fromMaybe "" a.albumTidal)
-    -- the details from /api/albumxq, once they are there and belong to this album
-    detail = case state.albumX of
-      Just x | x.xid == a.albumID -> Just x
-      _ -> Nothing
-    facts = _.xfacts <$> detail
     -- the Discogs styles, without those that are a genre chip already
-    styles = filter (\st -> not (elem (S.toLower st) genres)) (nub (maybe [] _.afStyles facts))
+    styles = filter (\st -> not (elem (S.toLower st) genres)) (maybe [] _.xstyles detail)
     artistNames = artistOf a
     -- The header's date (concepts.md, 9): the album's original year -- its Discogs master's,
     -- else the earliest of its versions' -- then the version on show with its own where that
     -- is another year: "1986 · Tidal 2015".
-    shownKind = S.take 1 (if state.version == "" then a.albumID else if state.version == "tidal" then "T" else state.version)
-    shownFacts = if state.version == "" || state.version == "tidal" then facts else verFacts
-    shownDate = case shownKind of
-      "T" -> fromMaybe (if state.version == "" then a.albumReleased else "") (shownFacts >>= _.afReleased)
-      _ | state.version == "" -> a.albumReleased
-      _ -> maybe "" _.cvReleased (find (\v -> v.cvKey == state.version) (fromMaybe [] (detail >>= _.xversions)))
     shownLabel = case shownKind of
       "T" -> "Tidal"
       "J" -> "Files"
-      "D" -> firstFormat (if state.version == "" then a.albumFormat else maybe "" _.albumFormat state.verA)
+      "D" -> firstFormat shown.veFormat
       _ -> "this version"
     yearNum d = case fromString (S.take 4 d) of
       Just y | y > 0 -> Just y
       _ -> Nothing
-    originalYear = (detail >>= _.xyear)
-      <|> minimum (mapMaybe yearNum ([ a.albumReleased, shownDate ] <> map _.cvReleased (fromMaybe [] (detail >>= _.xversions))))
+    originalYear = (detail >>= _.xyear) <|> minimum (mapMaybe yearNum ([ a.albumReleased ] <> map _.veReleased vers))
+    shownDate = shown.veReleased
     headDate = case originalYear, yearNum shownDate of
       Just o, Just y | o /= y -> show o <> " · " <> shownLabel <> " " <> monthYear shownDate
       Just _, Just _ -> monthYear shownDate
       Just o, Nothing -> show o
       Nothing, _ -> monthYear shownDate
-    shownEP = if shownKind == "T" then fromMaybe "" (shownFacts >>= _.afKind) else ""
+    shownEP = fromMaybe "" shown.veKind
     -- the year; with the month for this and last year's releases. The day says little, and
     -- the first of January is mostly a stand-in for "some time that year" (LATB 12-24)
     monthYear d = case yearNum d, fromString (S.take 2 (S.drop 5 d)) of
@@ -440,51 +431,51 @@ render state =
     months = [ "January", "February", "March", "April", "May", "June", "July"
              , "August", "September", "October", "November", "December" ]
 
-    -- where the physical album is: its location list and position there (from the details),
-    -- or the CD box number from the Discogs Location field; a click shows that shelf
-    whereIs = case detail >>= _.xloc of
-      Just l -> Just l
-      Nothing -> case a.albumLocation of
-        Just loc | S.contains (Pattern "Box CDs") (S.take 7 loc) -> Just (Tuple "Box CDs" (fromMaybe 0 a.albumLocIdx))
-        _ -> a.albumShelf
+    -- where the record on show is: its location list and position there, or its CD box; with
+    -- another version on show, the album's first record that has a place. A click shows that shelf
+    whereIs = if isPhysical shown && detail /= Nothing then shown.vePlace
+              else head (mapMaybe _.vePlace vers) <|> a.albumShelf
     whereView = case whereIs of
       Just (Tuple shelf i) ->
         HH.button [ cls "av-loc", HE.onClick \_ -> ShowListSort (AlbumList (Just shelf)) "Default" Asc
                   , HP.title ("Show " <> shelf) ]
                   [ HH.span_ [ HH.text "Location" ], HH.text (shelf <> " · #" <> show i) ]
       -- a physical album in no location list; said only once the details are there
-      Nothing | isPhysical && detail /= Nothing ->
+      Nothing | isPhysical shown && detail /= Nothing ->
         HH.div [ cls "av-loc av-loc-none", HP.title "In none of the location lists (Shelf, Cube, Box, …)" ]
                [ HH.span_ [ HH.text "Location" ], HH.text "not filed" ]
       Nothing -> HH.text ""
     -- a Discogs release that is not a download or a stream
-    isPhysical = isDiscogs && a.albumFormat /= "Streaming" && not (S.contains (Pattern "File") a.albumFormat)
+    isPhysical v = kindOf v == "D" && v.veFormat /= "Streaming" && not (S.contains (Pattern "File") v.veFormat)
 
     -- ▶ Play on <player> with a ▾ menu of the backend's four modes; then the collection
     -- mark, Album Played and ⋯ as round buttons. ▶ plays the version on show (Versions tab).
-    -- A record on show does not play: its place is above, and here one small button per
-    -- version that does play (Tidal, each file album), as a shortcut.
-    shownIsRecord = (state.version == "" && isPhysical) || verIsRecord
+    -- One on show that does not play -- a record, an edition gone from Tidal, files the player
+    -- does not have -- has one small button per version that does instead (Tidal, each file
+    -- album), and ▾ for the best of them.
+    playV = if shown.vePlays then Just shown else detail >>= bestVersion
+    -- its Tidal edition on show is off Tidal; with another version on show: all it has are
+    goneNow = if shownKind == "T" then (if shown.veGone then Just shown else Nothing)
+              else if all' _.veGone tidals then head tidals else Nothing
+    all' f xs = not (null xs) && not (any (not <<< f) xs)
     actionsView =
       HH.div [ cls "av-actions" ] $
-        -- its Tidal album is off Tidal: say so; the files, if any, still play
-        ( if hasTidal && isGone
-            then
+        ( case goneNow of
+            Just g ->
               [ HH.span [ cls "av-gone" ]
-                  [ HH.text ("No longer on Tidal" <> maybe "" (\d -> " (noticed " <> S.take 10 d <> ")") (facts >>= _.afGone) <> " · ")
+                  [ HH.text ("No longer on Tidal" <> maybe "" (\d -> " (noticed " <> S.take 10 d <> ")") g.veGoneSince <> " · ")
                   , HH.a [ HP.href ("https://listen.tidal.com/search?q=" <> enc (artistNames <> " " <> a.albumTitle)), HP.target "_blank" ]
                          [ HH.text "look for another edition" ]
                   ]
               ]
-            else [] )
-        <> ( if shownIsRecord then shortcuts
-             else if not canPlay then []
+            Nothing -> [] )
+        <> ( if not shown.vePlays then shortcuts
              else [ HH.span [ cls "av-play pop-anchor" ]
-                      [ HH.button [ cls "av-btn av-primary", HE.onClick \_ -> play "replace"
-                                  , HP.title ("Play " <> what <> " on " <> state.nodeName <> ", replacing its queue") ]
+                      [ HH.button [ cls "av-btn av-primary", HE.onClick \_ -> play shown "replace"
+                                  , HP.title ("Play " <> what shown <> " on " <> state.nodeName <> ", replacing its queue") ]
                                   [ HH.text ("▶ Play on " <> state.nodeName) ]
                       , HH.button [ cls "av-btn av-primary av-caret", HE.onClick \_ -> TogglePop "play", HP.title "Other ways to play" ] [ HH.text "▾" ]
-                      , modesMenu ] ] )
+                      , modesMenu shown ] ] )
         <> keepBtn
         <> [ HH.button [ cls "av-round", HE.onClick \_ -> AlbumPlayed a.albumID, HP.title "Album Played: log a play now" ] [ HH.text "♪" ]
            , HH.span [ cls "pop-anchor" ]
@@ -493,14 +484,14 @@ render state =
                    [ item (UpdateAlbum a.albumID) "Ask Jellyfin, Tidal and Discogs again about this album's versions: cover, title, quality, gone (seconds)" "Update this album"
                    , item RefreshTracks "Fetch tracks, credits and review again" "Fetch tracks and review again" ]
                    -- an edition of an album with other versions is removed in its row (Versions)
-                   <> (if isTidalAlbum && not (elem a.albumID (fromMaybe [] (detail >>= _.xmembers)))
+                   <> (if loneTidal
                          then [ item (AskDrop true) "Take this stream album out of clutter; saving it again on Tidal brings it back" "Remove from clutter…" ]
                          else [])
                ] ]
         -- what ▶ plays; a click goes to Versions, where another can be chosen
-        <> ( if canPlay && not shownIsRecord
-               then [ HH.button [ cls "av-plays-what", HE.onClick \_ -> ShowTab "versions", HP.title ("▶ plays " <> what <> " — choose another in Versions") ]
-                                [ HH.text ("plays " <> playsWhat) ] ]
+        <> ( if shown.vePlays
+               then [ HH.button [ cls "av-plays-what", HE.onClick \_ -> ShowTab "versions", HP.title ("▶ plays " <> what shown <> " — choose another in Versions") ]
+                                [ HH.text ("plays " <> playsWhat shown) ] ]
                else [] )
         <> case state.nodeMsg of
              -- "<player>: playing" opens Now Playing, as the player's name in the top bar does;
@@ -510,43 +501,30 @@ render state =
                                then nowLink state "av-msg-link" ("Now playing on " <> state.nodeName) [ HH.text m ]
                                else HH.text m ] ]
              Nothing -> []
-    playsWhat =
-      if useFiles
-        then S.joinWith " · " (filter (_ /= "") [ "Files", maybe "" _.fvStorage playFile, fromMaybe "" (playFile >>= _.fvQuality) ])
-        else S.joinWith " · " (filter (_ /= "") [ "Tidal", fromMaybe "" (if verIsTidal then verFacts >>= _.afQuality
-                                                                          else if state.version == "" && recordTidal then vinfo recordBest >>= _.viQuality
-                                                                          else facts >>= _.afQuality) ])
-    -- what clutter holds of another version (the backend's xvinfo)
-    vinfo k = find (\i -> i.viKey == k) (fromMaybe [] (detail >>= _.xvinfo))
-    modesMenu =
+    dots parts = S.joinWith " · " (filter (_ /= "") parts)
+    playsWhat v = dots [ if kindOf v == "T" then "Tidal" else "Files", v.veStorage, fromMaybe "" v.veQuality ]
+    what v = if kindOf v == "T" then "the Tidal album" else "the files, from the player's own library,"
+    play v mode = if kindOf v == "T" then NodePlay (S.drop 1 v.veKey) mode else NodePlayFiles v.veKey mode
+    modesMenu v =
       HH.div [ cls (pop "play") ]
-        [ item (play "replace") "Replaces the queue" "Play now"
-        , item (play "now") "What was queued after the song that was playing follows this album" "Play now, keep the queue"
-        , item (play "next") "After the song that is playing" "Queue next"
-        , item (play "last") "At the end of the queue" "Queue last"
+        [ item (play v "replace") "Replaces the queue" "Play now"
+        , item (play v "now") "What was queued after the song that was playing follows this album" "Play now, keep the queue"
+        , item (play v "next") "After the song that is playing" "Queue next"
+        , item (play v "last") "At the end of the queue" "Queue last"
         ]
-    -- the versions that play, for a record's page: Tidal, then each file album the player has
-    playable =
-      (if tidalPlays
-         then [ { label: "the Tidal album", icon: "tidal-is.png", act: NodePlay tidalId "replace" } ]
-         else [])
-      <> map (\f -> { label: S.joinWith " · " (filter (_ /= "") [ "the files", f.fvStorage, fromMaybe "" f.fvQuality ])
-                    , icon: "files-icon.svg", act: NodePlayFiles f.fvKey "replace" })
-             (filter (\f -> fromMaybe true f.fvNode) files)
-      -- other Tidal editions of the album
-      <> map (\i -> { label: S.joinWith " · " (filter (_ /= "") [ "the Tidal album", fromMaybe "" i.viQuality ]), icon: "tidal-is.png"
-                    , act: NodePlay (S.drop 1 i.viKey) "replace" })
-             (filter (\i -> S.take 1 i.viKey == "T" && i.viKey /= "T" <> tidalId) (fromMaybe [] (detail >>= _.xvinfo)))
+    -- the versions that play: Tidal, then each file album the player has
     shortcuts =
-      map (\p -> HH.button [ cls "av-round av-short", HE.onClick \_ -> p.act
-                           , HP.title ("Play " <> p.label <> " on " <> state.nodeName <> ", replacing its queue") ]
-                           [ HH.img [ HP.src ("/icons/" <> p.icon), HP.alt p.label ] ]) playable
-      <> (if canPlay
-            then [ HH.span [ cls "pop-anchor" ]
-                     [ HH.button [ cls "av-round av-short", HE.onClick \_ -> TogglePop "play"
-                                 , HP.title ("Other ways to play " <> what <> " (" <> playsWhat <> ")") ] [ HH.text "▾" ]
-                     , modesMenu ] ]
-            else [])
+      map (\v -> let label = dots [ if kindOf v == "T" then "the Tidal album" else "the files", v.veStorage, fromMaybe "" v.veQuality ] in
+                 HH.button [ cls "av-round av-short", HE.onClick \_ -> play v "replace"
+                           , HP.title ("Play " <> label <> " on " <> state.nodeName <> ", replacing its queue") ]
+                           [ HH.img [ HP.src (if kindOf v == "T" then "/icons/tidal-is.png" else "/icons/files-icon.svg"), HP.alt label ] ])
+          (sortWith (\v -> if kindOf v == "T" then 0 else 1) (filter _.vePlays vers))
+      <> (case playV of
+            Just v -> [ HH.span [ cls "pop-anchor" ]
+                          [ HH.button [ cls "av-round av-short", HE.onClick \_ -> TogglePop "play"
+                                      , HP.title ("Other ways to play " <> what v <> " (" <> playsWhat v <> ")") ] [ HH.text "▾" ]
+                          , modesMenu v ] ]
+            Nothing -> [])
     -- in the collection or not, why, and the keep mark (docs/jellyfin-plan.md, "Membership"):
     -- a record on a shelf and anything played is in; "Keep" puts an album in, "Not for me"
     -- takes it out. The round button says which; its menu sets or takes off the mark.
@@ -558,7 +536,7 @@ render state =
           status
             | refused = "Not in the collection — marked “not for me”"
             | inC =
-                "In the collection — " <> (if kept then "kept" else if isPhysical then "on the shelf" else if played then "played" else "a record")
+                "In the collection — " <> (if kept then "kept" else if isPhysical (versionOnShow a detail a.albumID) || any isPhysical vers then "on the shelf" else if played then "played" else "a record")
                 <> (if kept && played then ", played" else "")
             | hasTag "collection.inbox" = "In the inbox — not judged yet"
             | otherwise = ""
@@ -581,7 +559,7 @@ render state =
             ] ]
     -- a stream album can be removed from clutter (⋯): asked once more, then marked in the store
     dropAsk =
-      if isTidalAlbum && state.confirmDrop
+      if loneTidal && state.confirmDrop
         then HH.div [ cls "av-remove" ]
                [ HH.span_ [ HH.text "Remove this album from clutter? Its plays stay in the log." ]
                , HH.button [ cls "av-tag av-danger", HE.onClick \_ -> DropAlbum a.albumID ] [ HH.text "Remove" ]
@@ -589,59 +567,9 @@ render state =
                ]
         else HH.text ""
     starts pre s = S.take (S.length pre) s == pre
-    tidalId = fromMaybe "" a.albumTidal
-    hasTidal = tidalId /= ""
-    tidalPlays = hasTidal && not isGone
-    -- a file album, or an album with file versions -- where the player has their folder in
-    -- one of its shares (the backend asks the player; an older backend does not say, and
-    -- then the files are offered and the player answers)
-    hasFiles = (S.take 1 a.albumID == "J" || (case a.albumJellyfin of
-      Just j -> j /= ""
-      Nothing -> false)) && (case detail of
-      Just d -> fromMaybe true d.xnode
-      Nothing -> false)
-    -- the version chosen in Versions decides what ▶ plays: the Tidal album, a file album
-    -- (where the player has its folder), or for the album itself its Tidal album where
-    -- there is one, else its files
-    verIsFile = S.take 1 state.version == "J"
-    -- another record of the album, picked in Versions: its own facts and tracklist; a
-    -- record does not play, so ▶ stays as for the album itself
-    verIsRecord = S.take 1 state.version == "D"
-    -- another Tidal edition of the album (T…), picked in Versions: its tracks, and ▶ plays it
-    verIsTidal = S.take 1 state.version == "T"
-    verOwn = verIsFile || verIsRecord || verIsTidal
-    playVer = if verIsRecord then "" else state.version
-    verDetail = case state.verX of
-      Just x | x.xid == state.version -> Just x
-      _ -> Nothing
-    verNode = verIsFile && maybe false (\x -> fromMaybe true x.xnode) verDetail
-    -- the album itself: a release or a Tidal album plays Tidal where it can; a file album
-    -- plays its own files (its Tidal album is a version of its own)
-    -- A record's page stays on the record; its ▶ plays the version of the best quality
-    -- (Slice 9: Quality.bestVersion, its Tidal album on a tie)
-    recordBest = if isDiscogs then maybe "" (bestVersion a) detail else ""
-    recordFile = S.take 1 recordBest == "J"
-    recordTidal = S.take 1 recordBest == "T" -- another Tidal edition is the best
-    useTidal = case playVer of
-      "tidal" -> tidalPlays
-      "" -> (tidalPlays && not isFile && not recordFile) || recordTidal
-      _ -> verIsTidal && not (tidalGone a detail (S.drop 1 state.version))
-    useFiles = case playVer of
-      "tidal" -> false
-      "" -> if recordFile then maybe false (\f -> fromMaybe true f.fvNode) playFile else not useTidal && hasFiles
-      _ -> verNode
-    canPlay = useTidal || useFiles
-    -- the file album ▶ plays: the chosen one, a record's best, else the album's first
-    playKey = if verIsFile then state.version else if recordFile then recordBest else "J" <> fromMaybe "" a.albumJellyfin
-    playFile = find (\f -> f.fvKey == playKey) files
-    what = if useFiles then "the files, from the player's own library," else "the Tidal album"
-    play mode
-      | verIsFile = NodePlayFiles state.version mode
-      | verIsTidal = NodePlay (S.drop 1 state.version) mode
-      | state.version == "" && recordTidal = NodePlay (S.drop 1 recordBest) mode
-      | useTidal = NodePlay tidalId mode
-      | recordFile = NodePlayFiles recordBest mode
-      | otherwise = NodePlayFiles a.albumID mode
+    -- a Tidal album that is its album's only version (an edition of an album with others is
+    -- removed in its row in Versions)
+    loneTidal = S.take 1 a.albumID == "T" && detail /= Nothing && not (versionOnShow a detail a.albumID).veMember
     -- genres as chips; a click shows that genre from all albums
     genres = mapMaybe (S.stripPrefix (Pattern "genre.")) a.albumTags
     -- then the curated tags (my.*) in their own colour: × takes one off, "+ tag" puts one on
@@ -663,6 +591,7 @@ render state =
                    <> map (\c -> HH.option [ HP.value c.ctTag ] [ HH.text c.ctName ]) tagChoices) ])
 
     -- the facts column
+    minutes s from = show ((s + 30) / 60) <> " min" <> maybe "" (" " <> _) from
     row k v = [ HH.span [ cls "av-k" ] [ HH.text k ], HH.span [ cls "av-v" ] v ]
     np = length a.albumListenedDates
     early = a.albumPlays > np -- the Discogs "Plays" mark also holds plays from before the log
@@ -674,26 +603,20 @@ render state =
     ownCount = case tracks <#> _.atTracks of
       Just ts | not (null ts) -> Just (length ts)
       _ -> Nothing
-    -- the version's facts (Length, Format, Quality, Label, Added) follow the Versions
-    -- choice; rating, plays, Tidal status and tags are the album's
-    verFacts = _.xfacts <$> verDetail
-    lengthRow s n = row "Length" [ HH.text (show ((s + 30) / 60) <> " min" <> maybe "" (\k -> " · " <> show k <> " tracks") n) ]
+    -- the length is the version's: the sum of its tracks, else as clutter has it on record
+    -- (not where the tracklist on show has another number of tracks); one that stands in for
+    -- a missing length says whose it is
     factsView =
       HH.div [ cls "av-facts" ] $ concat
-        [ case state.version of
-            -- the album's own version: its own tracks too, once they are here
-            "" -> case ownCount of
-                    Just n -> case tracksSecs <|> (if (facts >>= _.afTracks) == Just n then facts >>= _.afLength else Nothing) of
-                      Just s -> lengthRow s (Just n)
-                      Nothing -> row "Length" [ HH.text (show n <> " tracks") ]
-                    Nothing -> case facts >>= _.afLength of
-                      Just s -> lengthRow s (facts >>= _.afTracks)
-                      Nothing -> []
-            "tidal" -> maybe [] (\s -> lengthRow s (length <$> (tracks <#> _.atTracks))) tracksSecs
-            -- another version on show: its own tracks say how long it is
-            _ -> case tracksSecs <|> (verFacts >>= _.afLength) of
-                    Just s -> lengthRow s (length <$> (tracks <#> _.atTracks))
-                    Nothing -> []
+        [ let n = ownCount <|> shown.veTracks
+              onRecord = if ownCount == Nothing || shown.veTracks == ownCount then shown.veSecs else Nothing
+          in case dots [ case tracksSecs, onRecord of
+                           Just s, _ -> minutes s Nothing
+                           Nothing, Just s -> minutes s shown.veSecsFrom
+                           _, _ -> ""
+                       , maybe "" (\k -> show k <> " tracks") n ] of
+            "" -> []
+            t -> row "Length" [ HH.text t ]
         -- the plays are the album's, whatever version was played; the dates are in the Plays tab
         , row "Plays" [ HH.button [ cls "av-linkbtn", HE.onClick \_ -> ShowTab "plays", HP.title ("Show the play history" <> (if early && np > 0 then " (also played before the log began)" else "")) ] [ HH.text playsText ] ]
         -- the album's rating (its rated.* tags: clutter's own once seeded from Discogs);
@@ -713,22 +636,16 @@ render state =
       | np == 0 = if early then "before the log began" else "not played yet"
       | otherwise = show np <> " · last " <> S.take 10 (fromMaybe "" (head a.albumListenedDates))
 
-    -- a Tidal album's row: "♥ Tidal" for a favourite (a click takes it off the favourites, also
-    -- one that is gone from Tidal), "+ Tidal" for one that is none
-    -- (a heart, filled for a favourite: LATB 12-22). Each edition by its own state (the
-    -- backend's xfavs): the album's tags are those of all its versions together.
-    tidalBtn tid gone
-      | isFav tid = [ HH.button [ cls "av-heart av-heart-on", HE.onClick \_ -> TidalUnfav a.albumID tid
-                                , HP.title ("A Tidal favourite. Click: take it off your Tidal favourites · T" <> tid) ] [ HH.text "♥" ] ]
-      | gone = []
-      | otherwise = [ HH.button [ cls "av-heart", HE.onClick \_ -> TidalAdd a.albumID tid
-                                , HP.title ("Not a Tidal favourite. Click: add it to your Tidal favourites · T" <> tid) ] [ HH.text "♡" ] ]
-    isFav tid = case detail >>= _.xfavs of
-      Just fs -> elem ("T" <> tid) fs
-      Nothing -> tid == tidalId && elem "tidal.collection" a.albumTags -- an older backend
-    ownTidalBtn = if tidalId == "" then [] else tidalBtn tidalId isGone
-    -- the hearts after the rating stars (LATB 12-24): in front the edition on show's (on a
-    -- record's page the one ▶ plays), a click sets it or takes it off; behind it, staggered,
+    -- a Tidal edition's heart, filled for a favourite (LATB 12-22): a click takes it off the
+    -- favourites (also one that is gone from Tidal), or puts it on. Each edition by its own state.
+    tidalBtn v
+      | v.veFav = [ HH.button [ cls "av-heart av-heart-on", HE.onClick \_ -> TidalUnfav a.albumID (S.drop 1 v.veKey)
+                              , HP.title ("A Tidal favourite. Click: take it off your Tidal favourites · " <> v.veKey) ] [ HH.text "♥" ] ]
+      | v.veGone = []
+      | otherwise = [ HH.button [ cls "av-heart", HE.onClick \_ -> TidalAdd a.albumID (S.drop 1 v.veKey)
+                                , HP.title ("Not a Tidal favourite. Click: add it to your Tidal favourites · " <> v.veKey) ] [ HH.text "♡" ] ]
+    -- the hearts after the rating stars (LATB 12-24): in front the edition on show's (with a
+    -- record on show the one ▶ plays), a click sets it or takes it off; behind it, staggered,
     -- a second one where another edition of the album is a favourite, whatever version is on
     -- show: a click opens Versions, where each edition has its own. No Tidal edition on
     -- show: the second one alone. None before the details say which editions are favourites
@@ -737,26 +654,12 @@ render state =
       | otherwise = shownTidalBtn <> (if null otherFavs then [] else
           [ HH.button [ cls (if null shownTidalBtn then "av-heart av-heart-on" else "av-heart av-heart-on av-heart-behind"), HE.onClick \_ -> ShowTab "versions"
                       , HP.title ((if length otherFavs == 1 then "Another edition is a Tidal favourite: " else "Other editions are Tidal favourites: ") <> S.joinWith ", " otherFavs <> ". Click: the versions, each with its own heart") ] [ HH.text "♥" ] ])
-    otherFavs = filter (_ /= shownEdition) favs
-    favs = fromMaybe [] (detail >>= _.xfavs)
-    shownEdition = case state.version of
-      "" | isTidalAlbum -> a.albumID
-         | recordTidal -> recordBest
-         | useTidal -> "T" <> tidalId
-         | otherwise -> ""
-      "tidal" -> "T" <> tidalId
-      v | verIsTidal -> v
-        | otherwise -> ""
-    shownTidalBtn
-      | shownEdition == "" = []
-      | shownEdition == "T" <> tidalId = ownTidalBtn
-      | otherwise = editionBtn shownEdition
-    editionBtn k = tidalBtn (S.drop 1 k) (fromMaybe false (vinfo k >>= _.viGone))
-    -- a shelf or box is shown under the artist (whereView); here only a location that is a link
-    locLink = case a.albumLocation of
-      Just loc | loc /= "" && whereIs == Nothing -> [ HH.a [ HP.href loc ] [ HH.text loc ] ]
-      _ -> []
-
+    heartOf = case shownKind of
+      "T" -> Just shown
+      "D" -> head (filter (\v -> kindOf v == "T") (fromMaybe [] (map (\v -> [ v ]) playV)))
+      _ -> Nothing
+    shownTidalBtn = maybe [] tidalBtn heartOf
+    otherFavs = filter (\k -> Just k /= map _.veKey heartOf) (map _.veKey (filter _.veFav tidals))
     -- Wikipedia and AllMusic for the album and each artist (docs/wikidata-plan.md, phase 4);
     -- where Wikidata had nothing, a dimmed search link instead
     readMoreView =
@@ -787,247 +690,118 @@ render state =
         <<< replaceAll (Pattern "+") (Replacement "%2B")
         <<< replaceAll (Pattern "%") (Replacement "%25")
 
-    -- the file albums on the server that are versions of this album (docs/jellyfin-plan.md)
-    files = fromMaybe [] (detail >>= _.xfiles)
-    ownStorage = head (mapMaybe (S.stripPrefix (Pattern "storage.")) a.albumTags)
-
-    -- Versions (the tab, after Roon's): one row per version of the album -- the one the page
-    -- was opened as, its Tidal album, its file albums, and the rest (other records, Apple
-    -- Music, Qobuz). A click on a row's cover or name shows that version: its tracks, its
-    -- length, and ▶ plays it. Each row has the version's own links (its place, Discogs,
-    -- Tidal, Jellyfin, its own page) and what can be done with it: its cover on the album's
-    -- card, + Tidal, × for a version that does not belong.
-    versionsData =
-      let vrow r =
-            let on = r.key == Just state.version
-                pickable = r.key /= Nothing
-                sel = ShowVersion (fromMaybe "" r.key)
-                pic = if r.cover /= ""
-                        then HH.img [ HP.src r.cover, HP.alt "", cls "av-vrow-img" ]
-                        else HH.span [ cls "av-vrow-img av-vrow-ph" ]
-                               [ HH.img [ HP.src ("/icons/" <> fromMaybe "record-icon.svg" (versionIcon r.vk)), HP.alt "" ] ]
-            in
-            -- a click anywhere on a row that can be shown chooses it: one button lies under
-            -- the whole row, the row's own controls (links, heart, ⋯, the id) above it
-            HH.div [ cls ((if on then "av-vrow av-vrow-on" else "av-vrow") <> (if pickable && not on then " av-vrow-pick" else "")) ] $
-              (if pickable then [ HH.button [ cls "av-vrow-hit", HE.onClick \_ -> sel, HP.title r.tip ] [] ] else [])
-              <>
-              [ HH.span [ cls "av-vrow-cover" ] [ pic ]
-              , HH.div [ cls "av-vrow-what" ] $
-                  (if on then [ HH.div [ cls "av-vrow-showing" ] [ HH.text "Showing" ] ] else [])
-                  <> [ HH.span [ cls "av-vrow-name", HP.title r.tip ] [ HH.text r.name ] ]
-                  <> (if null r.sub then [] else [ HH.div [ cls "av-vrow-sub" ] r.sub ])
-                  <> [ HH.div [ cls "av-ids" ]
-                         [ HH.span [ cls "av-id", HP.title "Click to select; type it into the search (loupe) to open it" ] [ HH.text r.vk.k ] ] ]
-              , HH.div [ cls "av-vrow-q" ] r.qual
-              , HH.div [ cls "av-vrow-links" ] r.links
-              , HH.div [ cls "av-vrow-acts" ] r.acts
-              ]
-          dots parts = S.joinWith " · " (filter (_ /= "") parts)
-          line parts = if dots parts == "" then [] else [ HH.text (dots parts) ]
+    -- Versions (the tab, after Roon's): one row per version of the album. A click on a row
+    -- shows that version: its tracks, its length, and ▶ plays it. Each row has the version's
+    -- own links (its place, Discogs, Tidal, Jellyfin) and what can be done with it: the heart
+    -- of a Tidal edition, and ⋯.
+    versionRow v =
+      let on = v.veKey == state.version
+          kind = kindOf v
+          -- one that clutter holds, and a Tidal edition also if it is only linked: showing it takes it in
+          pickable = kind == "T" || (v.veHeld && (kind == "D" || kind == "J")) || v.veKey == a.albumID
+          vk = { k: v.veKey, l: if kind == "D" then firstFormat v.veFormat else v.veFormat }
+          line t = if t == "" then [] else [ HH.text t ]
           small t = if t == "" then [] else [ HH.small_ [ HH.text t ] ]
-          lenText ms mn = dots [ maybe "" (\n -> show n <> " tracks") mn, maybe "" (\sec -> show ((sec + 30) / 60) <> " min") ms ]
-          -- Discogs gives year 0 where it has none
-          yearOf d = let y = S.take 4 d in if y == "0" || y == "0000" then "" else y
-          ext url label tip = HH.a [ HP.href url, HP.target "_blank", HP.title tip ] [ HH.text (label <> " ↗") ]
-          appl url label tip = HH.a [ HP.href url, HP.title tip ] [ HH.text (label <> " ↗") ]
-          page k = HH.a [ HP.href "#", HE.onClick \_ -> ShowAlbum k, HP.title "Open this version's own page" ] [ HH.text "its page" ]
-          tidalLinks t = [ appl ("tidal://album/" <> t) "Tidal app" "Open in the Tidal app"
-                         , ext ("https://listen.tidal.com/album/" <> t) "Tidal web" "Open in Tidal's web player" ]
-          openLink vk label = case versionOpen vk of
+          year = let y = S.take 4 v.veReleased in if y == "0" || y == "0000" then "" else y -- Discogs gives 0 where it has none
+          ext url label hint = HH.a [ HP.href url, HP.target "_blank", HP.title hint ] [ HH.text (label <> " ↗") ]
+          appl url label hint = HH.a [ HP.href url, HP.title hint ] [ HH.text (label <> " ↗") ]
+          name = dots case kind of
+            "D" -> [ firstFormat v.veFormat, year ]
+            "T" -> [ "Tidal", year, if v.veGone then "gone from Tidal" else "" ]
+            "J" -> [ "Files", v.veStorage ]
+            "A" -> [ "Apple Music", year ]
+            "Q" -> [ "Qobuz", year ]
+            _ -> [ v.veFormat ]
+          tip | v.veHeld = v.veTitle <> " — " <> v.veArtist <> " · " <> v.veKey
+              | otherwise = v.veKey <> ": linked; clutter has no details of it"
+          -- under the name: the label or copyright line (which tells the editions apart), a
+          -- title other than the album's, the date added
+          sub | v.veHeld = dots [ if kind == "J" then year else "", fromMaybe "" v.veLabel
+                                , if v.veTitle /= a.albumTitle then v.veTitle else ""
+                                , if v.veAdded == "" then "" else "added " <> S.take 10 v.veAdded
+                                , if v.veLater then "saved for later on Tidal" else "" ]
+              | kind == "T" = "no details yet — click the name to fetch them from Tidal"
+              | otherwise = "linked only: no tracks or quality here"
+          qual = dots [ if kind == "D" then S.joinWith ", " (map S.trim (drop 1 (S.split (Pattern ",") v.veFormat))) else fromMaybe "" v.veQuality
+                      , if v.veExplicit then "explicit" else "" ]
+          len = dots [ maybe "" (\n -> show n <> " tracks") v.veTracks, maybe "" (\s -> minutes s v.veSecsFrom) v.veSecs ]
+          place = case v.vePlace of
+            Just (Tuple shelf n) ->
+              [ HH.button [ cls "av-linkbtn", HE.onClick \_ -> ShowListSort (AlbumList (Just shelf)) "Default" Asc, HP.title ("Show " <> shelf) ]
+                          [ HH.text (shelf <> " · #" <> show n) ] ]
+            Nothing -> []
+          storage = if v.veStorage == "" then [] else
+            [ HH.button [ cls "av-linkbtn", HE.onClick \_ -> ShowList (AlbumList (Just ("Server " <> v.veStorage))), HP.title ("All albums stored in " <> v.veStorage) ]
+                        [ HH.text ("Storage " <> v.veStorage) ] ]
+          open label = case versionOpen vk of
             Just o -> [ (if o.app then appl else ext) o.href label o.title ]
             Nothing -> []
-          storageBtn st = if st == "" then [] else
-            [ HH.button [ cls "av-linkbtn", HE.onClick \_ -> ShowList (AlbumList (Just ("Server " <> st))), HP.title ("All albums stored in " <> st) ]
-                        [ HH.text ("Storage " <> st) ] ]
-          placeBtn (Tuple shelf n) =
-            HH.button [ cls "av-linkbtn", HE.onClick \_ -> ShowListSort (AlbumList (Just shelf)) "Default" Asc, HP.title ("Show " <> shelf) ]
-                      [ HH.text (shelf <> " · #" <> show n) ]
-          -- the album layer by hand (slice 3): every version of an album of two or more
-          -- can be taken off (×), and one that clutter holds can lead the album
-          -- (the server's list: not a stand-in release, nor the page of an Apple twin)
-          albumKeys = fromMaybe [] (detail >>= _.xmembers)
-          inAlbum k = elem k albumKeys
-          leadKey = fromMaybe a.albumID (detail >>= _.xlead)
-          leadSet = fromMaybe false (detail >>= _.xleadSet)
-          -- one menu per row (⋯) for what is rarely done to a version:
-          --  - the album's face in the lists (Slice 9; was "lead"): the version whose title,
-          --    cover, year and date added the album's card shows. The rule picks it (record,
-          --    Tidal, files, Apple Music, Qobuz); "Use as album cover" on another version
-          --    clutter holds chooses it instead, and the rule can be had back;
-          --  - a Tidal edition clutter holds can be removed: it leaves clutter, its plays stay
-          --    with the album;
-          --  - a version that is not this album is taken off: an album of its own again, its
-          --    plays with it.
-          rowMenu k held heldTidal =
-            let cover
-                  | k == leadKey =
-                      [ HH.p [ cls "pop-note av-pop-head" ] [ HH.text ("✓ The album's card shows this version" <> (if leadSet then ", chosen by hand" else "")) ] ]
-                      <> (if leadSet then [ item (LeadVersion a.albumID "") "Back to the rule: record, Tidal, files, Apple Music, Qobuz" "Let the rule choose the cover" ] else [])
-                  | held = [ item (LeadVersion a.albumID k) "Show this version's title and cover on the album's card in the lists" "Use as album cover" ]
-                  | otherwise = []
-            in
-            if not (inAlbum k) then [] else
-              [ HH.span [ cls "pop-anchor" ]
-                  [ HH.button [ cls "av-vrow-x", HE.onClick \_ -> TogglePop ("x:" <> k), HP.title "This version: album cover, remove, not this album" ] [ HH.text "⋯" ]
-                  , HH.div [ cls (pop ("x:" <> k) <> " pop-right") ] $
-                      cover
-                      <> (if heldTidal then [ item (RemoveEdition a.albumID k) "This edition leaves clutter; its plays stay with the album" "Remove this edition" ] else [])
-                      <> [ item (SplitVersion a.albumID k) "Not this album: an album of its own again; its plays go with it" "Not this album" ]
-                  ] ]
-          allVersions = fromMaybe [] (detail >>= _.xversions)
-          verYear k = maybe "" (\v -> yearOf v.cvReleased) (find (\v -> v.cvKey == k) allVersions)
-          -- the cover of a version other than the page's own: known once it is on show
-          shownCover k = case vinfo k of
-            Just i | i.viCover /= "" -> i.viCover
-            _ -> if state.version == k then maybe "" _.albumCover state.verA else ""
-          -- tracks and length, and the date added, of a version other than the page's own
-          lenOf k = lenText (vinfo k >>= _.viSecs) (vinfo k >>= _.viTracks)
-          addedOf k = maybe "" (\i -> if i.viAdded == "" then "" else "added " <> S.take 10 i.viAdded) (vinfo k)
-          -- a Tidal row, like a record's: "Tidal · 1971", under it the copyright line (which
-          -- tells the editions apart) and the date added. Favourite or not is the heart's to
-          -- say (LATB 12-23); gone from Tidal is in the name.
-          tidalName year gone = dots [ "Tidal", year, if gone then "gone from Tidal" else "" ]
-          tidalSub tid label title added =
-            line [ fromMaybe "" label, if title /= "" && title /= a.albumTitle then title else "", added
-                 , if tid == tidalId && elem "tidal.later" a.albumTags then "saved for later on Tidal" else "" ]
-          labelOf k = vinfo k >>= _.viLabel
-          titleOfVer k = maybe "" _.cvTitle (find (\v -> v.cvKey == k) allVersions)
-          explicit = if maybe false _.afExplicit facts then "explicit" else ""
-          ownActs = rowMenu a.albumID true isTidalAlbum
-          ownBase = { vk: { k: a.albumID, l: a.albumFormat }, key: Just "", cover: a.albumCover
-                    , tip: "The album as it was opened · " <> a.albumID }
-          ownRow
-            | isDiscogs =
-                vrow { vk: ownBase.vk, key: ownBase.key, cover: ownBase.cover, tip: ownBase.tip
-                     , name: dots [ firstFormat a.albumFormat, yearOf a.albumReleased ]
-                     , sub: line [ fromMaybe "" (facts >>= _.afLabel), maybe "" (\d -> if d == "" then "" else "added " <> S.take 10 d) a.albumAdded ]
-                     , qual: line [ S.joinWith ", " (map S.trim (drop 1 (S.split (Pattern ",") a.albumFormat))) ]
-                             <> small (lenText (facts >>= _.afLength) (facts >>= _.afTracks))
-                     , links: maybe [] (\w -> [ placeBtn w ]) whereIs <> locLink <> [ ext a.albumURL "Discogs" "Open on Discogs" ]
-                     , acts: ownActs }
-            | isTidalAlbum =
-                vrow { vk: ownBase.vk, key: ownBase.key, cover: ownBase.cover, tip: ownBase.tip
-                     , name: tidalName (yearOf a.albumReleased) isGone
-                     , sub: tidalSub tidalId (facts >>= _.afLabel) "" (maybe "" (\d -> if d == "" then "" else "added " <> S.take 10 d) a.albumAdded)
-                     , qual: line [ fromMaybe "" (facts >>= _.afQuality), explicit ]
-                             <> small (lenText (facts >>= _.afLength) (facts >>= _.afTracks))
-                     , links: tidalLinks tidalId
-                     , acts: ownTidalBtn <> ownActs }
-            | isFile =
-                vrow { vk: ownBase.vk, key: ownBase.key, cover: ownBase.cover, tip: ownBase.tip
-                     , name: dots [ "Files", fromMaybe "" ownStorage ]
-                     , sub: line [ yearOf a.albumReleased, maybe "" (\d -> if d == "" then "" else "added " <> S.take 10 d) a.albumAdded ]
-                     , qual: line [ fromMaybe "" (detail >>= _.xquality) ]
-                             <> small (lenText (facts >>= _.afLength) (facts >>= _.afTracks))
-                     , links: storageBtn (fromMaybe "" ownStorage) <> openLink ownBase.vk "Jellyfin"
-                     , acts: ownActs }
-            | otherwise =
-                vrow { vk: ownBase.vk, key: ownBase.key, cover: ownBase.cover, tip: ownBase.tip
-                     , name: a.albumFormat, sub: [], qual: []
-                     , links: openLink ownBase.vk "Open", acts: ownActs }
-          -- a Tidal album that is no favourite is a version, but clutter does not hold it
-          -- (xversions: key alone, no title), so it cannot lead
-          tKey = "T" <> tidalId
-          tidalHeld = maybe true (\v -> v.cvTitle /= "") (find (\v -> v.cvKey == tKey) allVersions)
-          tidalRow =
-            -- a release's or a file album's Tidal album (a Tidal album is its own row)
-            if not isTidalAlbum && hasTidal
-              then [ vrow { vk: { k: tKey, l: "Tidal" }, key: Just "tidal", cover: shownCover tKey
-                          , tip: "The Tidal album: its tracks, quality and ▶ · " <> tKey
-                          , name: tidalName (verYear tKey) isGone
-                          , sub: tidalSub tidalId (labelOf tKey) (titleOfVer tKey) (addedOf tKey)
-                          , qual: line [ fromMaybe "" (facts >>= _.afQuality) ] <> small (lenOf tKey)
-                          , links: tidalLinks tidalId <> [ page tKey ]
-                          , acts: ownTidalBtn <> rowMenu tKey tidalHeld tidalHeld } ]
-              else []
-          fileRow f =
-            vrow { vk: { k: f.fvKey, l: "Files" }, key: Just f.fvKey, cover: shownCover f.fvKey
-                 , tip: f.fvTitle <> " — " <> f.fvArtist <> ": its tracks, quality and ▶ · " <> f.fvKey
-                 , name: dots [ "Files", f.fvStorage ]
-                 -- a different title, or linked to another release of this album: say so
-                 , sub: line [ verYear f.fvKey, if f.fvTitle /= a.albumTitle then f.fvTitle else "", addedOf f.fvKey ]
-                        <> (case f.fvOwner of
-                              Just o -> [ HH.text " · linked to the "
-                                        , HH.a [ HP.href "#", HE.onClick \_ -> ShowAlbum o, HP.title "The release these files are linked to" ]
-                                               [ HH.text (fromMaybe "other release" f.fvOwnerFormat) ] ]
-                              Nothing -> [])
-                 , qual: line [ fromMaybe "" f.fvQuality ] <> small (lenOf f.fvKey)
-                 , links: storageBtn f.fvStorage
-                          <> (if f.fvUrl == "" then [] else [ ext f.fvUrl "Jellyfin" "Open in Jellyfin" ])
-                          <> [ page f.fvKey ]
-                 , acts: rowMenu f.fvKey true false }
-          -- the album's other versions not shown above (album layer): other records, more
-          -- editions of a stream, Apple Music, Qobuz
-          shownKeys = [ a.albumID ] <> map _.fvKey files <> (if hasTidal then [ tKey ] else [])
-          otherRow v =
-            let letter = S.take 1 v.cvKey
-                kind = case letter of
-                  "D" -> firstFormat v.cvFormat
-                  "T" -> "Tidal"
-                  "A" -> "Apple Music"
-                  "Q" -> "Qobuz"
-                  "J" -> if v.cvFormat == "" then "Files" else v.cvFormat -- "Files · 1001"
-                  _ -> "Version"
-                linkName = case letter of
-                  "D" -> "Discogs"
-                  "T" -> "Tidal app"
-                  "J" -> "Jellyfin"
-                  _ -> kind
-                held = v.cvTitle /= ""
-                vk = { k: v.cvKey, l: kind }
-                -- a record's place, so that every copy can be found (a click shows that shelf)
-                place = case find (\(Tuple k _) -> k == v.cvKey) (fromMaybe [] (detail >>= _.xlocs)) of
-                  Just (Tuple _ w) -> [ placeBtn w ]
-                  Nothing -> []
-            in
-            -- another record of the album that clutter holds is picked like the other
-            -- versions (its facts and tracklist); the rest are named only
-            -- so is another Tidal edition, held or not: picking it takes it in
-            vrow { vk, key: if (held && letter == "D") || letter == "T" then Just v.cvKey else Nothing, cover: shownCover v.cvKey
-                 , tip: if held then v.cvTitle <> " — " <> v.cvArtist <> " · " <> v.cvKey else v.cvKey <> ": linked; clutter has no details of it"
-                 , name: if letter == "T" then tidalName (if held then yearOf v.cvReleased else "") (tidalGone a detail (S.drop 1 v.cvKey))
-                         else dots [ kind, if held then yearOf v.cvReleased else "" ]
-                 , sub: if held && letter == "T" then tidalSub (S.drop 1 v.cvKey) (labelOf v.cvKey) v.cvTitle (addedOf v.cvKey) else
-                        line [ if held then (if v.cvTitle /= a.albumTitle then v.cvTitle else "")
-                               else if letter == "T" then "no details yet — click the name to fetch them from Tidal"
-                               else "linked only: no tracks or quality here"
-                             , addedOf v.cvKey ]
-                 , qual: line [ fromMaybe "" (vinfo v.cvKey >>= _.viQuality) ] <> small (lenOf v.cvKey)
-                 , links: place <> (if letter == "T" then tidalLinks (S.drop 1 v.cvKey) else openLink vk linkName) <> (if held then [ page v.cvKey ] else [])
-                 , acts: (if letter == "T" then maybe [] (\i -> tidalBtn (S.drop 1 v.cvKey) (fromMaybe false i.viGone)) (vinfo v.cvKey) else [])
-                         <> rowMenu v.cvKey held (held && letter == "T") }
-          -- every version is listed (since 12-05), also one clutter has no details of (an Apple
-          -- Music or Qobuz album only linked). A Tidal album held or not (its tracks are
-          -- fetched and it plays on the Node).
-          others = filter (\v -> not (elem v.cvKey shownKeys) && (v.cvTitle /= "" || elem (S.take 1 v.cvKey) [ "T", "A", "Q" ])) allVersions
-          keyed = [ Tuple a.albumID ownRow ]
-                  <> map (Tuple tKey) tidalRow
-                  <> map (\f -> Tuple f.fvKey (fileRow f)) files
-                  <> map (\v -> Tuple v.cvKey (otherRow v)) others
-          kindRank k = versionRank { k, l: "" }
+          links = place <> storage <> case kind of
+            "D" -> open "Discogs"
+            "T" -> open "Tidal app" <> [ ext ("https://listen.tidal.com/album/" <> S.drop 1 v.veKey) "Tidal web" "Open in Tidal's web player" ]
+            "J" -> open "Jellyfin"
+            "A" -> open "Apple Music"
+            _ -> open "Qobuz"
+      in
+      -- a click anywhere on a row that can be shown chooses it: one button lies under
+      -- the whole row, the row's own controls (links, heart, ⋯, the id) above it
+      HH.div [ cls ((if on then "av-vrow av-vrow-on" else "av-vrow") <> (if pickable && not on then " av-vrow-pick" else "")) ] $
+        (if pickable then [ HH.button [ cls "av-vrow-hit", HE.onClick \_ -> ShowVersion v.veKey, HP.title tip ] [] ] else [])
+        <>
+        [ HH.span [ cls "av-vrow-cover" ]
+            [ if v.veCover /= ""
+                then HH.img [ HP.src v.veCover, HP.alt "", cls "av-vrow-img" ]
+                else HH.span [ cls "av-vrow-img av-vrow-ph" ]
+                       [ HH.img [ HP.src ("/icons/" <> fromMaybe "record-icon.svg" (versionIcon vk)), HP.alt "" ] ] ]
+        , HH.div [ cls "av-vrow-what" ] $
+            (if on then [ HH.div [ cls "av-vrow-showing" ] [ HH.text "Showing" ] ] else [])
+            <> [ HH.span [ cls "av-vrow-name", HP.title tip ] [ HH.text name ] ]
+            <> (if sub == "" then [] else [ HH.div [ cls "av-vrow-sub" ] [ HH.text sub ] ])
+            <> [ HH.div [ cls "av-ids" ]
+                   [ HH.span [ cls "av-id", HP.title "Click to select; type it into the search (loupe) to open it" ] [ HH.text v.veKey ] ] ]
+        , HH.div [ cls "av-vrow-q" ] (line qual <> small len)
+        , HH.div [ cls "av-vrow-links" ] links
+        , HH.div [ cls "av-vrow-acts" ] ((if kind == "T" then tidalBtn v else []) <> rowMenu v)
+        ]
+    -- one menu per row (⋯) for what is rarely done to a version:
+    --  - the album's face in the lists (Slice 9; was "lead"): the version whose title,
+    --    cover, year and date added the album's card shows. The rule picks it (record,
+    --    Tidal, files, Apple Music, Qobuz); "Use as album cover" on another version
+    --    clutter holds chooses it instead, and the rule can be had back;
+    --  - a Tidal edition clutter holds can be removed: it leaves clutter, its plays stay
+    --    with the album;
+    --  - a version that is not this album is taken off: an album of its own again, its
+    --    plays with it.
+    rowMenu v =
+      let k = v.veKey
+          leadSet = maybe false _.xleadSet detail
+          cover
+            | k == a.albumID =
+                [ HH.p [ cls "pop-note av-pop-head" ] [ HH.text ("✓ The album's card shows this version" <> (if leadSet then ", chosen by hand" else "")) ] ]
+                <> (if leadSet then [ item (LeadVersion a.albumID "") "Back to the rule: record, Tidal, files, Apple Music, Qobuz" "Let the rule choose the cover" ] else [])
+            | v.veHeld = [ item (LeadVersion a.albumID k) "Show this version's title and cover on the album's card in the lists" "Use as album cover" ]
+            | otherwise = []
+      in
+      if not v.veMember then [] else
+        [ HH.span [ cls "pop-anchor" ]
+            [ HH.button [ cls "av-vrow-x", HE.onClick \_ -> TogglePop ("x:" <> k), HP.title "This version: album cover, remove, not this album" ] [ HH.text "⋯" ]
+            , HH.div [ cls (pop ("x:" <> k) <> " pop-right") ] $
+                cover
+                <> (if v.veHeld && kindOf v == "T" then [ item (RemoveEdition a.albumID k) "This edition leaves clutter; its plays stay with the album" "Remove this edition" ] else [])
+                <> [ item (SplitVersion a.albumID k) "Not this album: an album of its own again; its plays go with it" "Not this album" ]
+            ] ]
+    versionsPane =
+      let n = length vers
           -- a fixed order (LATB, 12-22): by kind (records, files, Tidal, Apple Music, Qobuz),
           -- then by id, the older one first -- not by which is the cover, a favourite, or held
-          rows = map (\r -> r.row) $ sortWith (\r -> r.order) $
-                   map (\(Tuple k rw) -> { order: Tuple (kindRank k) (Tuple (S.length k) k), row: rw }) keyed
-          -- a version that is not its album's lead: the album, with all its versions, one click away
-          ofRow = case detail >>= _.xof of
-            Just o -> [ HH.p [ cls "av-ver-of" ]
-                          [ HH.text "Version of "
-                          , HH.a [ HP.href "#", HE.onClick \_ -> ShowAlbum o.cvKey, HP.title (o.cvArtist <> " — " <> o.cvTitle <> ": the album and all its versions") ]
-                                 [ HH.text (firstFormat o.cvFormat <> " · " <> o.cvTitle) ] ] ]
-            Nothing -> []
-      in { rows, ofRow, count: length keyed }
-    versionsPane =
-      let n = versionsData.count
-          name = fromMaybe a.albumID (detail >>= _.xname)
+          order v = Tuple (versionRank { k: v.veKey, l: "" }) (Tuple (S.length v.veKey) v.veKey)
       in
+      if detail == Nothing then [ HH.p [ cls "av-note" ] [ HH.text "Loading…" ] ] else
       [ HH.div [ cls "av-versions" ] $
-          versionsData.ofRow
-          <> [ HH.div [ cls "av-sect-head" ]
+          [ HH.div [ cls "av-sect-head" ]
                  [ HH.h2_ [ HH.text (show n <> (if n == 1 then " version" else " versions") <> " of this album") ]
-                 , HH.span [ cls "av-ids" ] (if name == a.albumID then [] else [ HH.span [ cls "av-id", HP.title "The album's id: type it into the search (loupe) to open it" ] [ HH.text name ] ]) ] ]
-          <> versionsData.rows
+                 , HH.span [ cls "av-ids" ] [ HH.span [ cls "av-id", HP.title "The album's id: type it into the search (loupe) to open it" ] [ HH.text (maybe "" _.xname detail) ] ] ] ]
+          <> map versionRow (sortWith order vers)
           <> [ HH.div [ cls "av-sect-head av-add-head" ] [ HH.h2_ [ HH.text "Add a version" ] ]
              , HH.div [ cls "av-add" ] [ sameAsView, streamView ]
              ]
@@ -1039,31 +813,15 @@ render state =
     -- that describes it without being owned (D<id>, a discogs.com address;
     -- docs/album-layer-plan.md › Discogs references). Each can be taken off (×).
     streamView =
-      let linked = fromMaybe [] (detail >>= _.xstreams)
-          refs = fromMaybe [] (detail >>= _.xrefs)
-          -- any album takes a stream (since 12-05; a Tidal-only album its Apple Music album, say)
-          streams = true
-          -- a linked stream that is a row above has its × there
-          members = fromMaybe [] (detail >>= _.xmembers)
-          loose = filter (\k -> not (elem k members)) linked
+      let refs = maybe [] _.xrefs detail
           -- where to look for one
           qry = enc (a.albumArtist <> " - " <> a.albumTitle)
           lookFor =
             HH.p [ cls "av-src" ] $
-              (if isDiscogs then [] else
+              (if any (\v -> kindOf v == "D") vers then [] else
                  [ HH.a [ HP.href ("https://www.discogs.com/search/?q=" <> qry <> "&type=all"), HP.target "_blank" ] [ HH.text "find on Discogs ↗" ], HH.text "  " ])
-              <> (if hasTidal || isTidalAlbum then [] else
+              <> (if not (null tidals) then [] else
                     [ HH.a [ HP.href ("https://listen.tidal.com/search?q=" <> enc (artistNames <> " " <> a.albumTitle)), HP.target "_blank" ] [ HH.text "find on Tidal ↗" ] ])
-          label s = (case S.take 1 s of
-                       "T" -> "Tidal "
-                       "A" -> "Apple Music "
-                       "Q" -> "Qobuz "
-                       _ -> "") <> S.drop 1 s
-          one s =
-            HH.p [ cls "av-file" ]
-              [ HH.text (label s)
-              , HH.button [ cls "av-tag av-unlink", HE.onClick \_ -> UnlinkStream a.albumID s
-                          , HP.title "Not this album's stream: take it off" ] [ HH.text "×" ] ]
           refLabel ref = (if S.take 7 ref == "master/" then "Discogs master " <> S.drop 7 ref else "Discogs release " <> S.drop 8 ref)
           oneRef ref =
             HH.p [ cls "av-file" ]
@@ -1073,11 +831,11 @@ render state =
           box =
             HH.div [ cls "av-streambox" ]
               [ HH.input [ HP.value state.streamRef
-                         , HP.placeholder (if streams then "T<id>, A<id>, Q<id>, [r<id>] or a link" else "[r<id>], D<id> or a discogs.com link")
+                         , HP.placeholder "T<id>, A<id>, Q<id>, [r<id>] or a link"
                          , HE.onValueInput SetStreamRef
                          -- Return links, as the button does
                          , HE.onKeyDown \e -> if KE.key e == "Enter" && S.trim state.streamRef /= "" then LinkStream a.albumID else NowKey
-                         , HP.title ((if streams then "A Tidal, Apple Music or Qobuz album (another edition is added beside the ones it has), or " else "")
+                         , HP.title ("A Tidal, Apple Music or Qobuz album (another edition is added beside the ones it has), or "
                                      <> "a Discogs release or master that describes this album: credits, label, year. Nothing is added to the Discogs collection.") ]
               , HH.button [ cls "pill", HP.type_ HP.ButtonButton, HE.onClick \_ -> LinkStream a.albumID, HP.disabled (S.trim state.streamRef == "") ]
                           [ HH.text "Link" ]
@@ -1085,8 +843,8 @@ render state =
       in
       if detail == Nothing then HH.text "" else
         HH.div [ cls "av-files" ] $
-          [ HH.h3_ [ HH.text (if streams then "A stream or a Discogs release" else "A Discogs release") ] ]
-          <> (if streams then map one loose else []) <> map oneRef refs <> [ box, lookFor ]
+          [ HH.h3_ [ HH.text "A stream or a Discogs release" ] ]
+          <> map oneRef refs <> [ box, lookFor ]
 
     -- on a file album's page: the albums it may be a version of (same or similar title);
     -- a click links the files to that album and shows it; the name opens it first
@@ -1094,7 +852,7 @@ render state =
     -- the same as, and a search for any other; Join makes the two one album (nothing is
     -- replaced: a version that does not belong is taken off with × in Versions)
     sameAsView =
-      let cands = fromMaybe [] (detail >>= _.xcandidates)
+      let cands = maybe [] _.xcandidates detail
           joinBtn c =
             HH.button [ cls "pill", HE.onClick \_ -> JoinAlbum c.cvKey a.albumID
                       , HP.title "The same album: join them (every version of both)" ] [ HH.text "+ Add" ]
@@ -1112,9 +870,6 @@ render state =
                           , HP.title "Not the same album: don't suggest it again" ] [ HH.text "×" ]
               ]
           hit c = HH.p [ cls "av-file" ] ([ joinBtn c ] <> name c)
-          isRow = case detail of
-            Just x -> x.xof == Nothing
-            Nothing -> false
           box =
             HH.div [ cls "av-streambox" ]
               [ HH.input [ HP.value state.findQ, HP.placeholder "Find another album: title, artist", HE.onValueInput SetFindQ
@@ -1124,14 +879,14 @@ render state =
                           [ HH.text "Find" ]
               ]
           -- those marked × , small, each with ↺ to suggest it again
-          notSame = fromMaybe [] (detail >>= _.xnotsame)
+          notSame = maybe [] _.xnotsame detail
           gone c =
             HH.p [ cls "av-file av-notsame" ]
               [ HH.text ("not " <> c.cvTitle <> " — " <> c.cvArtist <> " ")
               , HH.button [ cls "av-tag", HE.onClick \_ -> NotSame a.albumID c.cvKey false
                           , HP.title "Suggest it again" ] [ HH.text "↺" ] ]
       in
-      if not isRow then HH.text "" else
+      if detail == Nothing then HH.text "" else
         HH.div [ cls "av-files" ] ([ HH.h3_ [ HH.text "An album clutter has" ] ] <> map one cands <> map gone notSame <> [ box ] <> map hit state.found)
 
     -- no cover of its own: the image of its first Discogs reference that has one, as soon as
@@ -1143,12 +898,14 @@ render state =
 
     -- tracks, credits and review from /api/albumtq, once they are there and belong to this album
     tj = case state.albumT of
-      Just t | t.tjId == (if verOwn then state.version else a.albumID) -> Just t
+      Just t | t.tjId == state.version -> Just t
       _ -> Nothing
     tracks = tj >>= _.tjTracks
 
+    review = state.aboutT
+
     -- the review: its first four lines, all of it after "more"; folded again with each album
-    aboutView = case tracks >>= _.atReview of
+    aboutView = case review >>= _.atReview of
       Just txt | txt /= "" ->
         [ HH.div [ cls "av-about" ]
             [ HH.div [ cls (if state.aboutOpen then "av-about-text" else "av-about-text av-clamp") ] [ HH.text txt ]
@@ -1157,16 +914,16 @@ render state =
                 then HH.button [ cls "av-expand", HE.onClick \_ -> ToggleAbout, HP.title (if state.aboutOpen then "Fold the text" else "Show the whole text") ]
                                [ HH.text (if state.aboutOpen then "⌃" else "⌄") ]
                 else HH.text ""
-            , case tracks >>= _.atReviewUrl of
+            , case review >>= _.atReviewUrl of
                 -- a Wikipedia lead (CC BY-SA): say whom it is about, and link the article
                 Just url ->
                   HH.p [ cls "av-src" ]
-                    [ HH.text (maybe "From " (\n -> "About " <> n <> ", from ") (tracks >>= _.atReviewAbout))
+                    [ HH.text (maybe "From " (\n -> "About " <> n <> ", from ") (review >>= _.atReviewAbout))
                     , HH.a [ HP.href url, HP.target "_blank", HP.rel "noopener" ] [ HH.text "Wikipedia" ]
                     , HH.text " (CC BY-SA)"
                     ]
                 Nothing ->
-                  HH.p [ cls "av-src" ] [ HH.text (fromMaybe "Review" (tracks >>= _.atReviewSource) <> ", via Tidal") ]
+                  HH.p [ cls "av-src" ] [ HH.text (fromMaybe "Review" (review >>= _.atReviewSource) <> ", via Tidal") ]
             , readMoreView
             ]
         ]
@@ -1189,17 +946,10 @@ render state =
                  Nothing | state.tracksLoading -> [ HH.p [ cls "av-note" ] [ HH.text "Loading tracks…" ] ]
                          | otherwise -> [ HH.p [ cls "av-note" ] [ HH.text (maybe "No tracks." (\t -> "No tracks: " <> t.tjError) tj) ] ]
       ]
-    isFile = S.take 1 a.albumID == "J"
-    shownName = case state.version of
-      "" | isDiscogs -> firstFormat a.albumFormat
-         | isFile -> "Files" <> maybe "" (" · " <> _) ownStorage
-         | isTidalAlbum -> "Tidal"
-         | otherwise -> a.albumFormat
-      "tidal" -> "Tidal"
-      _ | verIsRecord -> maybe "Record" (firstFormat <<< _.albumFormat) state.verA
-        | verIsTidal -> "Tidal"
-        | otherwise -> "Files" <> maybe "" (\f -> if f.fvStorage == "" then "" else " · " <> f.fvStorage) playFile
-    isTidalAlbum = S.take 1 a.albumID == "T"
+    shownName = case shownKind of
+      "D" -> firstFormat shown.veFormat
+      "J" -> dots [ "Files", shown.veStorage ]
+      _ -> shownLabel
     trackRows :: Array Track -> Array (H.ComponentHTML Action () m)
     trackRows ts =
       let discs = nub (map _.tkDisc ts)
@@ -1301,7 +1051,7 @@ render state =
     card :: AlbumRef -> H.ComponentHTML Action () m
     card r =
       let fmt = fromMaybe "" (head (S.split (Pattern ",") r.rFormat)) in
-      HH.button [ cls (if r.rId == a.albumID || elem r.rId (fromMaybe [] (detail >>= _.xmembers)) then "av-card av-card-this" else "av-card"), HE.onClick \_ -> ShowAlbum r.rId, HP.title (r.rArtist <> " – " <> r.rTitle) ] $
+      HH.button [ cls (if r.rId == a.albumID || elem r.rId (map _.veKey vers) then "av-card av-card-this" else "av-card"), HE.onClick \_ -> ShowAlbum r.rId, HP.title (r.rArtist <> " – " <> r.rTitle) ] $
         [ HH.img [ HP.src (if r.rCover == "" then "/icons/no-cover.png" else r.rCover), HP.alt "" ]
         , HH.span [ cls "av-card-y" ] [ HH.text (S.joinWith " · " (filter (_ /= "") [ r.rYear, fmt ])) ]
         , HH.span [ cls "av-card-t" ] [ HH.text r.rTitle ]

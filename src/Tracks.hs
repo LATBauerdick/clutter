@@ -13,7 +13,7 @@
 -- its first artist with one. Tokens come from tok.json in
 -- the working directory, read at fetch time because the Tidal token lives only 4 hours; no
 -- part of a token is ever logged or returned.
-module Tracks (Track (..), Credit (..), AlbumTracks (..), Want (..), DiscogsRef (..), albumTracks, discogsRef, cacheDir, jellyfinItems, fileQuality, cachedFileQuality, cachedLength, readFileQualities, writeFileQualities, fetchFileQuality, cachedRefCover) where
+module Tracks (Track (..), Credit (..), AlbumTracks (..), Want (..), DiscogsRef (..), albumReview, albumTracks, discogsRef, cacheDir, jellyfinItems, fileQuality, cachedFileQuality, cachedLength, readFileQualities, writeFileQualities, fetchFileQuality, cachedRefCover) where
 
 import Control.Exception (SomeAsyncException, onException, throwIO, try)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecode, encode, withObject, (.!=), (.:), (.:?))
@@ -203,6 +203,22 @@ cachedFileQuality store j = do
   dir <- cacheDir
   at <- readCache (dir </> (toString (keyText (J j)) <> ".json"))
   pure ((at >>= atQuality) <|> mfilter (not . T.null) (M.lookup j store))
+
+-- The review is the album's, not the version's (concepts.md 2): of what the tracks cache has
+-- for its versions (the lead first), a review of the album (Tidal's) before a Wikipedia article
+-- about it before one about an artist. t: the version on show, whose own review stays where the
+-- others have none.
+albumReview :: [AlbumKey] -> AlbumTracks -> IO AlbumTracks
+albumReview ks t = do
+  dir <- cacheDir
+  ats <- catMaybes <$> mapM (\k -> readCache (dir </> (toString (keyText k) <> ".json"))) ks
+  let rank at
+        | atReviewSource at /= Just "Wikipedia" = 0 :: Int
+        | isNothing (atReviewAbout at) = 1
+        | otherwise = 2
+  pure $ case sortOn rank (filter (isJust . atReview) (ats <> [t])) of
+    r : _ -> t{atReview = atReview r, atReviewSource = atReviewSource r, atReviewUrl = atReviewUrl r, atReviewAbout = atReviewAbout r}
+    [] -> t
 
 -- the length (if every track has one) and the number of tracks of a record or file album, once
 -- its tracks are in the cache: known from then on, without a restart

@@ -63,7 +63,7 @@ import NowPlaying (Now (..), QItem (..), albumOfNow, bluosEtag, bluosNow, bluosQ
 import Refresh (Source (..), missingSnapshots, refreshAfter, refreshGuarded, refreshLoop, laterLoop, sourceName, withStoreLock)
 import Signal (Said (..), listen, listsChanged, showOn)
 import Provider (readTidalDropped)
-import Tracks (AlbumTracks, DiscogsRef (..), Want (..), albumTracks, cachedFileQuality, cachedLength, discogsRef, fetchFileQuality, readFileQualities, writeFileQualities)
+import Tracks (AlbumTracks, DiscogsRef (..), Want (..), albumReview, albumTracks, cachedFileQuality, cachedLength, discogsRef, fetchFileQuality, readFileQualities, writeFileQualities)
 import Control.Concurrent (forkIO, threadDelay)
 import System.Timeout (timeout)
 import Control.Exception (finally)
@@ -90,6 +90,7 @@ import Types (
   Layer (..),
   MenuParams (..),
   PlayEvent (..),
+  TidalArtist (..),
   envGetEnvr,
   allVersionsOf,
   heldKey,
@@ -316,47 +317,55 @@ type API14 =
     :> QueryParam "player" Text
     :> Get '[JSON] AlbumXJ
 
+-- The album (slice 13b): whichever of its keys was asked for, the answer is the whole album
+-- with every version it has, each with its own facts.
 data AlbumXJ = AlbumXJ
-  { xid :: AlbumKey
-  , xfacts :: AlbumFacts
-  , xrelated :: Related
-  , xloc :: Maybe (Text, Int) -- where the physical album is: location list and position in it
-  , xlocs :: [(AlbumKey, (Text, Int))] -- the same for the album's other records (12-05: every record's place shows in Versions)
-  , xfiles :: [FileV] -- the file albums on the server that are versions of this album
-  , xcandidates :: [CandV] -- for a file album: the albums it may be a version of, best first
-  , xstreams :: [AlbumKey] -- the Tidal / Apple albums this release has from the collection log (they can be taken off here)
-  , xnode :: Bool -- the album's files (its own, or its first file version's) are in a share the Node has indexed
-  , xof :: Maybe CandV -- a version that is not its album's lead: the album's row (its lead version)
-  , xnotsame :: [CandV] -- suggestions marked "not the same album" (×), which ↺ can bring back
-  , xversions :: [CandV] -- every other version of the album, lead first (a stream clutter does not hold: its key alone)
-  , xlead :: AlbumKey -- the album's lead version (its row)
-  , xleadSet :: Bool -- a lead line chose it, not the rule
-  , xmembers :: [AlbumKey] -- the versions the page may take off or let lead (membersOf): none for an album of one version
-  , xrefs :: [Text] -- the Discogs entries that describe the album ("master/…", "release/…"), not owned
-  , xquality :: Maybe Text -- a file album: its files' quality, once its tracks are in the cache ("FLAC 24/96")
+  { xid :: AlbumKey -- the album's row: its lead version's key
+  , xname :: AlbumKey -- the album's id (C…)
+  , xvers :: [VersionJ] -- every version of the album, the lead first
+  , xleadSet :: Bool -- a lead line chose the lead, not the rule
   , xyear :: Maybe Int -- the album's original year: of the Discogs master of its records (the earliest), if known
-  , xname :: AlbumKey -- the album's name: its C id, or the key itself for an album of one version
-  , xvinfo :: [VInfo] -- what clutter holds of each other version: for its row in the Versions tab
-  , xfavs :: [AlbumKey] -- the Tidal albums among the page's own and its versions that are Tidal favourites, each by its own state
-  , xgone :: [AlbumKey] -- those that are gone from Tidal, each by its own state (the album's tags are those of all its versions)
+  , xstyles :: [Text] -- the Discogs styles of its records
+  , xartists :: [TidalArtist] -- the artists of its Tidal editions, for the links to their Tidal pages
+  , xrelated :: Related
+  , xcandidates :: [CandV] -- the albums it may be the same as, best first
+  , xnotsame :: [CandV] -- suggestions marked "not the same album" (×), which ↺ can bring back
+  , xrefs :: [Text] -- the Discogs entries that describe the album ("master/…", "release/…"), not owned
   }
   deriving (Show, Generic)
 instance ToJSON AlbumXJ
 
--- a version of the album as its row in the Versions tab shows it (12-22)
-data VInfo = VInfo
-  { viKey :: AlbumKey
-  , viCover :: Text
-  , viTracks :: Maybe Int
-  , viSecs :: Maybe Int
-  , viQuality :: Maybe Text -- a Tidal album's ("Hi-Res lossless") or the files' ("FLAC 24/96")
-  , viLabel :: Maybe Text -- a Tidal album's copyright line, "© 2012 UMG Recordings, Inc."
-  , viAdded :: Text
-  , viFav :: Bool -- a Tidal album among the Tidal favourites
-  , viGone :: Bool -- a Tidal album that is off Tidal
+-- One version of an album. Every fact is its own (docs/concepts.md 2: a version never shows
+-- another version's fact as its own); a length that stands in for a missing one says whose
+-- it is (veSecsFrom).
+data VersionJ = VersionJ
+  { veKey :: AlbumKey
+  , veHeld :: Bool -- clutter has details of it; False: a stream that is only linked
+  , veMember :: Bool -- it can be taken off the album ("Not this album")
+  , veTitle :: Text
+  , veArtist :: Text
+  , veFormat :: Text -- a record's Discogs format, "Tidal", "Files · 1001"
+  , veUrl :: Text
+  , veCover :: Text
+  , veReleased :: Text -- the full date where known
+  , veAdded :: Text
+  , veTracks :: Maybe Int
+  , veSecs :: Maybe Int
+  , veSecsFrom :: Maybe Text -- the length is not its own: "on Tidal", "in the files"
+  , veQuality :: Maybe Text -- a Tidal album's ("Hi-Res lossless") or the files' ("FLAC 24/96")
+  , veLabel :: Maybe Text -- a record's label and catalogue number, a Tidal album's copyright line
+  , veKind :: Maybe Text -- "EP", "Single" (Tidal says so)
+  , veExplicit :: Bool
+  , veFav :: Bool -- a Tidal favourite
+  , veGone :: Bool -- off Tidal
+  , veGoneSince :: Maybe Text
+  , veLater :: Bool -- on Tidal's "Save for later" list
+  , vePlays :: Bool -- the chosen player can play it: a Tidal album not gone, files in a folder it has
+  , vePlace :: Maybe (Text, Int) -- a record's shelf or box and its position there
+  , veStorage :: Text -- a file album's storage location, "" if none
   }
   deriving (Show, Generic)
-instance ToJSON VInfo
+instance ToJSON VersionJ
 
 -- an album a file album may be a version of (docs/jellyfin-plan.md, linking by hand)
 data CandV = CandV
@@ -371,30 +380,15 @@ data CandV = CandV
 instance ToJSON CandV
 
 -- a file album as a version of another album (docs/jellyfin-plan.md)
-data FileV = FileV
-  { fvKey :: AlbumKey
-  , fvTitle :: Text
-  , fvArtist :: Text
-  , fvStorage :: Text -- storage location, "" if none
-  , fvUrl :: Text -- the album in Jellyfin, "" if Jellyfin's address is not known
-  , fvLogged :: Bool -- linked in the collection log (can be taken off here); False: named in the Discogs Location field
-  , fvOwner :: Maybe AlbumKey -- the other release of this album that holds the link (same Discogs master); Nothing: this one
-  , fvOwnerFormat :: Text -- that release's format, "Vinyl"
-  , fvQuality :: Maybe Text -- its files' quality, once its tracks are in the cache ("FLAC 24/96")
-  , fvNode :: Bool -- the player has its folder in one of its shares (▶ can play it)
-  }
-  deriving (Show, Generic)
-instance ToJSON FileV
-
 -- tracks, credits and review of an album (docs/album-page-plan.md, phase 2): fetched from
 -- Discogs (a physical release) or Tidal (a stream) when first asked for, then from the
--- per-album cache; refresh=1 refetches, source=tidal asks for a release's Tidal version
+-- per-album cache; refresh=1 refetches. The tracks and credits are the version's, the review
+-- is the album's (Tracks.albumReview)
 type API15 =
   "api"
     :> "albumtq"
     :> Capture "aid" AlbumKey
     :> QueryParam "refresh" Text
-    :> QueryParam "source" Text -- "tidal": the Tidal version of a Discogs release
     :> Get '[JSON] AlbumTJ
 
 data AlbumTJ = AlbumTJ
@@ -909,28 +903,39 @@ clutterServer sd =
 
   -- the album as clutter holds it, at once (slice 18): Discogs is asked afterwards, by
   -- the page, through /api/albumrefresh
-  -- an album by its key. A C id opens the album's row (its lead); a Tidal album clutter does
-  -- not hold (a version linked from a record, an id typed in) is taken into the store first,
-  -- as update-tidal-albums.py --take does (held from then on, like a played non-favourite)
+  -- An album by its id or by any version's key (slice 13b). The answer is always the album
+  -- (its row, the lead version's); aid says which version the page is opened on: the one
+  -- named, or the row's for an album id and for a version clutter has no details of.
+  -- A Tidal album clutter does not hold (a version linked from a record, an id typed in) is
+  -- taken into the store first, as update-tidal-albums.py --take does (held from then on,
+  -- like a played non-favourite); not one that was removed from clutter: its album opens
   serveAlbumq :: AlbumKey -> AppM AlbumJ
   serveAlbumq i0 = do
-    ly <- asks layerR >>= readIORef
-    let i = heldKey ly i0
-    ma <- envGetAlbum i
-    ma' <- case (ma, i) of
-      (Nothing, T n) -> do
-        -- an arrival, unless an album has it as a version already (only never fetched)
+    ly0 <- asks layerR >>= readIORef
+    held0 <- asks albumsR >>= readIORef
+    let i = if M.member i0 held0 then i0 else lyCanon ly0 i0
+    case i of
+      T n | M.notMember i held0 -> do
         dropped <- liftIO readTidalDropped
-        let known = any (i `elem`) (M.elems (lyVersions ly)) || Set.member i dropped
-        ok <- takeTidal (not known) n
-        if ok then envGetAlbum i else pure Nothing
-      -- a key clutter does not hold itself but the log has as a version (an Apple Music
-      -- album, mostly): the album it is a version of
-      (Nothing, _) -> case [n | (n, vs) <- M.toList (lyVersions ly), i `elem` vs] of
-        (n : _) -> envGetAlbum (rowOfName ly n)
-        [] -> pure Nothing
-      _ -> pure ma
-    pure AlbumJ{aid = maybe i albumID ma', album = ma'}
+        -- an arrival, unless an album has it as a version already (only never fetched)
+        let known = any (i `elem`) (M.elems (lyVersions ly0))
+        unless (Set.member i dropped) $ void (takeTidal (not known) n)
+      -- a release Discogs has and clutter not yet (added since the last refresh), unless the
+      -- log knows it as a version of an album that is here
+      D _ | M.notMember i held0 && M.notMember (albumRow ly0 i) held0 -> void (envGetAlbum i)
+      _ -> pass
+    ly <- asks layerR >>= readIORef
+    am <- asks albumsR >>= readIORef
+    let row = albumRow ly i
+        opened = if M.member i am && i `elem` allVersionsOf ly row then i else row
+    pure AlbumJ{aid = opened, album = M.lookup row am}
+
+  -- the row of the album any key names: its id, a version held or not, an Apple Music album
+  -- the store's lookup gave it
+  albumRow :: Layer -> AlbumKey -> AlbumKey
+  albumRow ly k = case k of
+    C _ -> rowOfName ly k
+    _ -> rowOfName ly (fromMaybe (nameAny ly k) (fst <$> find ((k `elem`) . snd) (M.toList (lyApple ly))))
 
   -- a Tidal album clutter does not hold: into the album store (the script asks Tidal for
   -- it), then the store is read again; False if Tidal does not have it or the script failed
@@ -950,99 +955,153 @@ clutterServer sd =
 
   serveAlbumxq :: AlbumKey -> Maybe Text -> AppM AlbumXJ
   serveAlbumxq i0 mplayer = do
-    i <- keyOf i0
     am <- asks albumsR >>= readIORef
     ly <- asks layerR >>= readIORef
     facts0 <- asks albumFactsR >>= readIORef
+    let i = albumRow ly i0
+        -- the album's versions, the lead first: those clutter holds, and the streams that are
+        -- only linked. Not a file album gone from the server, nor a stand-in release, unless
+        -- it is the row (of an album none of whose versions clutter holds)
+        standIns = concat (M.elems (lyStandIns ly))
+        vs = ordNub (i : [k | k <- allVersionsOf ly i, k `notElem` standIns, M.member k am || isStreamKey k])
+        held = [(k, b) | k <- vs, Just b <- [M.lookup k am]]
     -- the lengths of its records and file albums from the tracks cache, as it is now (the
     -- facts were read at start)
-    counted <- liftIO $ M.fromList . catMaybes <$> mapM (\k -> fmap (k,) <$> cachedLength k) [k | k <- ordNub (i : versionsOfKey ly i), case k of D _ -> True; J _ -> True; _ -> False]
-    let facts b = case M.lookup (albumID b) counted of
-          Just (s, n) -> let f = facts0 b in f{afLength = s <|> (if afTracks f == Just n || isNothing (afTracks f) then afLength f else Nothing), afTracks = Just n}
-          Nothing -> facts0 b
+    counted <- liftIO $ M.fromList . catMaybes <$> mapM (\k -> fmap (k,) <$> cachedLength k) [k | k <- vs, isRecordKey k || isFileKey k]
     lcs <- asks locsR >>= readIORef
-    -- which files the chosen player can play: the Node those in a share it has indexed, a
-    -- Lyrion player every file album whose folder clutter knows
-    let playerFolder = if isJust (mplayer >>= lmsPlayer) then lmsFolder else nodeFolder
-    onNode <- liftIO $ maybe (pure False) (fmap isJust . playerFolder) (M.lookup i am >>= fileKey)
     -- the suggestions marked "not the same album" (×) for this one
     excl <- liftIO $ M.findWithDefault [] i <$> (collectionFile >>= notSame)
-    -- the files' quality of the page's own file album and of its file versions, from the
-    -- tracks cache (Slice 9: the page starts on the version of the best quality)
-    let fileIds = case M.lookup i am of
-          Just a -> ordNub ([j | J j <- [i]] <> albumFiles a)
-          Nothing -> []
+    -- the files' quality, from the tracks cache or the quality store, and which of them the
+    -- chosen player can play: the Node those in a share it has indexed (asked for at most
+    -- every two minutes), a Lyrion player every file album whose folder clutter knows
+    let playerFolder = if isJust (mplayer >>= lmsPlayer) then lmsFolder else nodeFolder
+        fileIds = [j | (J j, _) <- held]
     qstore <- liftIO readFileQualities
     fq <- liftIO $ M.fromList <$> mapM (\j -> (\q -> (j, q)) <$> cachedFileQuality qstore j) fileIds
+    fnode <- liftIO $ M.fromList <$> mapM (\j -> (\f -> (j, isJust f)) <$> playerFolder j) fileIds
     -- the albums as read: a version's own tags (the album's rows lend theirs to its versions)
     base <- asks baseR >>= readIORef
-    let qualityOf j = join (M.lookup j fq)
-    -- which of them the player can play (its shares, asked for at most every two minutes)
-    fnode <- liftIO $ M.fromList <$> mapM (\j -> (\f -> (j, isJust f)) <$> playerFolder j) fileIds
-    let onNodeOf j = M.findWithDefault False j fnode
-    -- a file album is named by its storage location ("Files · 1001"), not "Jellyfin": the
-    -- page says which copy a version or the album's lead is
-    let fmtOf b
-          | isFileKey (albumID b) = "Files" <> maybe "" (" · " <>) (viaNonEmpty head (mapMaybe (T.stripPrefix "storage.") (albumTags b)))
-          | otherwise = albumFormat b
-        candV b = CandV{cvKey = albumID b, cvTitle = albumTitle b, cvArtist = albumArtist b, cvFormat = fmtOf b, cvReleased = albumReleased b, cvHas = ""}
-        others = filter (/= i) (allVersionsOf ly i)
-        -- a version clutter does not hold (a stream that is no favourite): its key alone
-        versionV k = maybe CandV{cvKey = k, cvTitle = "", cvArtist = "", cvFormat = "", cvReleased = "", cvHas = ""} candV (M.lookup k am)
-        -- a version that is not its album's lead: the album, with all its versions, is its lead's row
-        versionOf = let r = rowOf ly i in if r /= i then candV <$> M.lookup r am else Nothing
-        -- where each other record is: its shelf and position, or its CD box from the Discogs
-        -- Location field ("Box CDs …", as the page reads its own)
-        boxOf k = M.lookup k am >>= \b -> case albumLocation b of
-          Just loc | "Box CDs" `T.isInfixOf` TX.take 7 loc -> Just ("Box CDs", fromMaybe 0 (albumLocIdx b))
+    let -- a version's facts with nothing of the album's others in them; named: a Tidal album
+        -- to stand in for a missing length
+        factsOf b = case M.lookup (albumID b) counted of
+          Just (s, n) -> let f = facts0 b in f{afLength = s <|> (if afTracks f == Just n || isNothing (afTracks f) then afLength f else Nothing), afTracks = Just n}
+          Nothing -> facts0 b
+        alone b = case albumID b of
+          T _ -> b{albumJellyfin = Nothing}
+          _ -> b{albumTidal = Nothing, albumJellyfin = Nothing}
+        ownFacts b = factsOf (alone b)
+        -- no length of its own: that of a Tidal edition (Details.factsFor: not where the
+        -- track counts differ), else of the album's files
+        standInLength k b f
+          | isStreamKey k || isJust (afLength f) = (afLength f, Nothing)
+          | otherwise =
+              maybe (Nothing, Nothing) (\(s, w) -> (Just s, Just w)) . viaNonEmpty head $
+                [(s, "on Tidal") | T n <- vs, Just s <- [afLength (factsOf (alone b){albumTidal = Just (show n)})]]
+                  <> [ (s, "in the files")
+                     | (J j, g) <- held
+                     , J j /= k
+                     , let fg = ownFacts g
+                     , isNothing (afTracks f) || isNothing (afTracks fg) || afTracks f == afTracks fg
+                     , Just s <- [afLength fg]
+                     ]
+        storageOf b = fromMaybe "" (viaNonEmpty head (mapMaybe (T.stripPrefix "storage.") (albumTags b)))
+        -- where a record is: its shelf and position, or its CD box from the Discogs Location
+        -- field ("Box CDs …")
+        placeOf k b = case k of
+          D _ ->
+            M.lookup k lcs <|> case albumLocation b of
+              Just loc | "Box CDs" `T.isInfixOf` TX.take 7 loc -> Just ("Box CDs", fromMaybe 0 (albumLocIdx b))
+              _ -> Nothing
           _ -> Nothing
-        otherLocs = [(k, l) | k@(D _) <- others, Just l <- [M.lookup k lcs <|> boxOf k]]
-        vinfo k b =
-          -- a record's or a file album's own length, not that of the album's Tidal album or files
-          let f = facts (case k of T _ -> b; _ -> b{albumTidal = Nothing, albumJellyfin = Nothing})
-              ownTags = maybe [] albumTags (M.lookup k base)
-           in VInfo
-                { viKey = k
-                , viCover = albumCover b
-                , viTracks = afTracks f
-                , viSecs = afLength f
-                , viQuality = case k of
-                    J j -> qualityOf j
-                    T _ -> afQuality f
-                    _ -> Nothing
-                , viLabel = case k of
-                    T _ -> afLabel f
-                    _ -> Nothing
-                , viAdded = albumAdded b
-                , viFav = "tidal.collection" `elem` ownTags
-                , viGone = "tidal.gone" `elem` ownTags
-                }
-        -- the Tidal albums of the page (its own, its versions, the one it names) whose own tags have t
-        tidalsWith t a = [k | k@(T _) <- ordNub (i : others <> maybe [] (\n -> [T n]) (albumTidal a >>= readMaybe . toString . TX.strip)), t `elem` maybe [] albumTags (M.lookup k base)]
+        members = (let ms = membersOf ly i in if length ms > 1 then ms else []) <> lookupsOf ly i
+        bare k =
+          VersionJ
+            { veKey = k, veHeld = False, veMember = k `elem` members, veTitle = "", veArtist = ""
+            , veFormat = "", veUrl = "", veCover = "", veReleased = "", veAdded = ""
+            , veTracks = Nothing, veSecs = Nothing, veSecsFrom = Nothing, veQuality = Nothing
+            , veLabel = Nothing, veKind = Nothing, veExplicit = False
+            , veFav = False, veGone = False, veGoneSince = Nothing, veLater = False
+            , -- a linked Tidal album plays, held or not
+              vePlays = case k of T _ -> True; _ -> False
+            , vePlace = Nothing, veStorage = ""
+            }
+        versionV k = case M.lookup k am of
+          Nothing -> bare k
+          Just b ->
+            let f = ownFacts b
+                (secs, from) = standInLength k b f
+                ownTags = maybe [] albumTags (M.lookup k base)
+                has t = t `elem` ownTags
+                st = if isFileKey k then storageOf b else ""
+             in (bare k)
+                  { veHeld = True
+                  , veTitle = albumTitle b
+                  , veArtist = albumArtist b
+                  , veFormat = if isFileKey k then "Files" <> (if T.null st then "" else " · " <> st) else albumFormat b
+                  , veUrl = albumURL b
+                  , veCover = albumCover b
+                  , veReleased = fromMaybe (albumReleased b) (afReleased f)
+                  , veAdded = albumAdded b
+                  , veTracks = afTracks f
+                  , veSecs = secs
+                  , veSecsFrom = from
+                  , veQuality = case k of
+                      J j -> join (M.lookup j fq)
+                      T _ -> afQuality f
+                      _ -> Nothing
+                  , veLabel = afLabel f
+                  , veKind = afKind f
+                  , veExplicit = afExplicit f
+                  , veFav = has "tidal.collection"
+                  , veGone = has "tidal.gone"
+                  , veGoneSince = afGone f
+                  , veLater = has "tidal.later"
+                  , vePlays = case k of
+                      T _ -> not (has "tidal.gone")
+                      J j -> M.findWithDefault False j fnode
+                      _ -> False
+                  , vePlace = placeOf k b
+                  , veStorage = st
+                  }
+        candV b = CandV{cvKey = albumID b, cvTitle = albumTitle b, cvArtist = albumArtist b, cvFormat = if isFileKey (albumID b) then "Files" <> (let st = storageOf b in if T.null st then "" else " · " <> st) else albumFormat b, cvReleased = albumReleased b, cvHas = ""}
         -- the album strips show an album once: the first of its versions in each strip
         once rs = ordNubOn (nameOf ly . rId) rs
         onceRel r = r{relByArtist = once (relByArtist r), relSimilar = once (relSimilar r)}
-        originals = [y | k@(D _) <- ordNub (i : versionsOfKey ly i), Just y <- [afOriginal . facts0 =<< M.lookup k am]]
+        heldFacts = map (ownFacts . snd) held
     pure $ case M.lookup i am of
-      Just a -> AlbumXJ{xyear = viaNonEmpty head (sort originals), xnode = onNode, xid = i, xfacts = facts a, xrelated = onceRel (related am a), xloc = M.lookup i lcs, xlocs = otherLocs, xfiles = map (\f -> case fvKey f of J j -> f{fvQuality = qualityOf j, fvNode = onNodeOf j}; _ -> f) (filesOf ly am a), xcandidates = filter ((`notElem` excl) . cvKey) (candidatesFor ly am a), xstreams = filter isStreamKey others, xof = versionOf, xnotsame = mapMaybe (fmap candV . (`M.lookup` am)) excl, xversions = map versionV others, xlead = rowOf ly i, xleadSet = Set.member (nameOf ly i) (lyLeadSet ly), xmembers = (let ms = membersOf ly i in if length ms > 1 then ms else []) <> lookupsOf ly i, xrefs = lyRefs ly i, xquality = case i of J j -> qualityOf j; _ -> Nothing, xname = nameOf ly i, xvinfo = [vinfo k b | k <- others, Just b <- [M.lookup k am]], xfavs = tidalsWith "tidal.collection" a, xgone = tidalsWith "tidal.gone" a}
-      -- not in the collection (an album made up from a play): no details
-      Nothing -> AlbumXJ{xyear = Nothing, xnode = False, xid = i, xfacts = AlbumFacts Nothing Nothing Nothing Nothing Nothing Nothing False [] Nothing Nothing [], xrelated = noRelated, xloc = Nothing, xlocs = [], xfiles = [], xcandidates = [], xstreams = [], xof = Nothing, xnotsame = [], xversions = [], xlead = i, xleadSet = False, xmembers = [], xrefs = [], xquality = Nothing, xname = i, xvinfo = [], xfavs = [], xgone = []}
+      Just a ->
+        AlbumXJ
+          { xid = i
+          , xname = nameOf ly i
+          , xvers = map versionV vs
+          , xleadSet = Set.member (nameOf ly i) (lyLeadSet ly)
+          , xyear = viaNonEmpty head (sort (mapMaybe afOriginal heldFacts))
+          , xstyles = ordNub (concatMap afStyles heldFacts)
+          , xartists = ordNubOn taId (concatMap afArtists heldFacts)
+          , xrelated = onceRel (related am a)
+          , xcandidates = filter ((`notElem` excl) . cvKey) (candidatesFor ly am a)
+          , xnotsame = mapMaybe (fmap candV . (`M.lookup` am)) excl
+          , xrefs = lyRefs ly i
+          }
+      -- not in clutter (an album made up from a play): no details
+      Nothing -> AlbumXJ{xid = i, xname = i, xvers = [], xleadSet = False, xyear = Nothing, xstyles = [], xartists = [], xrelated = noRelated, xcandidates = [], xnotsame = [], xrefs = []}
 
-  serveAlbumtq :: AlbumKey -> Maybe Text -> Maybe Text -> AppM AlbumTJ
-  serveAlbumtq i0 mrefresh msource = do
+  -- the tracks of one version; the review with them is the album's, whichever version is on
+  -- show (concepts.md 2)
+  serveAlbumtq :: AlbumKey -> Maybe Text -> AppM AlbumTJ
+  serveAlbumtq i0 mrefresh = do
     i <- keyOf i0
     am <- asks albumsR >>= readIORef
+    ly <- asks layerR >>= readIORef
     case M.lookup i am of
       Nothing -> pure AlbumTJ{tjId = i, tjTracks = Nothing, tjError = "not in the collection"}
       Just a -> do
-        let want = case msource of
-              Just "tidal" -> WantTidal
-              Just "files" -> WantFiles
-              _ -> Own
-        r <- liftIO $ albumTracks (isJust mrefresh) want a
-        pure $ case r of
-          Right t -> AlbumTJ{tjId = i, tjTracks = Just t, tjError = ""}
-          Left err -> AlbumTJ{tjId = i, tjTracks = Nothing, tjError = err}
+        r <- liftIO $ albumTracks (isJust mrefresh) Own a
+        case r of
+          Right t -> do
+            t' <- liftIO $ albumReview (allVersionsOf ly i) t
+            pure AlbumTJ{tjId = i, tjTracks = Just t', tjError = ""}
+          Left err -> pure AlbumTJ{tjId = i, tjTracks = Nothing, tjError = err}
 
   serveAlbumdrop :: AlbumKey -> AppM ReqJ
   serveAlbumdrop i0 = do
@@ -1063,26 +1122,6 @@ clutterServer sd =
       (T _, Nothing) -> pure $ answer False "Not in clutter"
       -- a Discogs release leaves clutter when it leaves the Discogs collection
       _ -> pure $ answer False "Only a stream album can be removed here"
-
-  -- the file versions of an album that clutter holds, other than the one the page is
-  -- (albumFiles: Collection.attachAlbums); each can be taken off the album (×: a split)
-  filesOf :: Layer -> Map AlbumKey Album -> Album -> [FileV]
-  filesOf ly am a = [fileV j f | j <- albumFiles a, Just f <- [M.lookup (J j) am]]
-   where
-    inAlbum j = J j `elem` versionsOfKey ly (albumID a)
-    fileV j f =
-      FileV
-        { fvKey = J j
-        , fvTitle = albumTitle f
-        , fvArtist = albumArtist f
-        , fvStorage = fromMaybe "" (viaNonEmpty head (mapMaybe (T.stripPrefix "storage.") (albumTags f)))
-        , fvUrl = albumURL f
-        , fvLogged = inAlbum j
-        , fvOwner = Nothing
-        , fvOwnerFormat = ""
-        , fvQuality = Nothing
-        , fvNode = False
-        }
 
   isRecordKey :: AlbumKey -> Bool
   isRecordKey k = case k of

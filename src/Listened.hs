@@ -52,7 +52,9 @@ eventKey e = case peSrc e of
   "jellyfin" -> J <$> peJellyfin e
   _ -> Nothing
 
--- the event for pressing "Album Played" now, with every id clutter knows
+-- The event for pressing "Album Played" now: it names the version played and no other (slice
+-- 13b; until then also the album's first Tidal, Apple Music and file album). Which album that
+-- is, and what else is a version of it, is the collection log's to say.
 playEvent :: ZonedTime -> Album -> PlayEvent
 playEvent now a =
   PlayEvent
@@ -60,10 +62,10 @@ playEvent now a =
     , peSrc = keySource k
     , peDiscogs = case k of D i -> Just i; _ -> Nothing
     , peInst = case k of D _ | albumInst a /= 0 -> Just (albumInst a); _ -> Nothing
-    , peTidal = readId =<< albumTidal a
-    , peApple = readId =<< albumAMusic a
-    , peApplelib = case k of A _ | isNothing (readId =<< albumAMusic a) -> albumLocation a; _ -> Nothing
-    , peJellyfin = T.toLower <$> mfilter (not . T.null) (albumJellyfin a)
+    , peTidal = case k of T i -> Just i; _ -> Nothing
+    , peApple = appleId
+    , peApplelib = case k of A _ | isNothing appleId -> albumLocation a; _ -> Nothing
+    , peJellyfin = case k of J i -> Just i; _ -> Nothing
     , peArtist = albumArtist a
     , peTitle = albumTitle a
     , peVia = "clutter"
@@ -71,8 +73,8 @@ playEvent now a =
     }
  where
   k = albumID a
-  readId :: Text -> Maybe Int
-  readId = readMaybe . toString
+  -- (an album of the Apple Music library has no catalogue id)
+  appleId = case k of A _ -> readMaybe . toString =<< albumAMusic a; _ -> Nothing
 
 -- CLUTTER_LISTENED, else ~/Sync/clutter/listened (synced and snapshotted, unlike cache/)
 listenedDir :: IO FilePath

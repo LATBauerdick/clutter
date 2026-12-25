@@ -28,7 +28,7 @@ import Data.Argonaut.Decode (JsonDecodeError, decodeJson, parseJson)
 import Types  (Album, NowJ, Player, VersionRef, AlbumJ, AlbumXJ, AlbumTJ, RefJ, CandV, AlbumsJ, ListenedJ, ReviewJ, State, ParamsJ, AlbumList(..), Action(..), SortOrder(..), View(..), pageSize)
 import Data.Array (filter, find, head, last, length, mapMaybe, mapWithIndex, null) as A
 import Data.String.CodeUnits (takeWhile) as CU
-import Data.Foldable (all, elem, traverse_)
+import Data.Foldable (any, all, elem, traverse_)
 import Data.String.CodeUnits (toCharArray)
 import Data.Set as Set
 import RenderTopMenu (shownAlbums)
@@ -158,19 +158,8 @@ handleAction = case _ of
   MakeRequest event -> do
     H.liftEffect $ Event.preventDefault event
     pushView
-    H.modify_ _ { listName = AlbumList Nothing, albumX = Nothing, albumT = Nothing, aboutOpen = false, aboutLong = false, tab = "tracks", version = "", verX = Nothing, verA = Nothing, loading = true }
-    albumID <- H.gets _.albumID
-    now <- H.liftAff getNow
-    api <- H.gets _.apiUrl
-    r <- H.liftAff $ getUrl (api <> "albumq/" <> albumID)
-    H.liftAff $ Console.logShow ((decodeJson =<< parseJson r) :: Either JsonDecodeError AlbumJ)
-    let aje :: Either JsonDecodeError AlbumJ
-        aje = (decodeJson =<< parseJson r) -- :: Either JsonDecodeError AlbumJ
-    let am = case aje of
-                      Right { aid: _, album: a } -> Just a
-                      Left _ -> Nothing
-    H.modify_ _ { album = am, loading = false, result = Just r, now = now }
-    loadDetail StartOwn "" am
+    H.modify_ _ { listName = AlbumList Nothing, tab = "tracks" }
+    showAlbum =<< H.gets _.albumID
 
   -- going to an album starts on its Tracks tab; a page drawn again after a change to it
   -- (a version added or taken off, a cover chosen) keeps the tab it was on
@@ -202,7 +191,7 @@ handleAction = case _ of
     case (decodeJson =<< parseJson r) :: Either JsonDecodeError { rjInfo :: String, rjResult :: Int, rjRow :: String } of
       Right { rjInfo: i, rjResult: 1, rjRow: row } -> do
         pushView
-        showAlbum row
+        showAgain row
         H.modify_ _ { notice = Just i, findQ = "", found = [] }
         handleAction LoadCurated -- the sidebar's counts: two albums are one now
       Right { rjInfo: i } -> H.modify_ _ { notice = Just i }
@@ -216,7 +205,7 @@ handleAction = case _ of
       r <- H.liftAff $ getUrl (api <> "albumsplit/" <> aid <> "?version=" <> v)
       case (decodeJson =<< parseJson r) :: Either JsonDecodeError { rjInfo :: String, rjResult :: Int, rjRow :: String } of
         Right { rjInfo: i, rjResult: 1, rjRow: row } -> do
-          showAlbum row
+          showAgain row -- (another version, if the one taken off was on show)
           H.modify_ _ { notice = Just i }
           handleAction LoadCurated -- the sidebar's counts: one album is two now
         Right { rjInfo: i } -> H.modify_ _ { notice = Just i }
@@ -227,7 +216,7 @@ handleAction = case _ of
     r <- H.liftAff $ getUrl (api <> "albumlead/" <> aid <> (if v == "" then "" else "?version=" <> v))
     case (decodeJson =<< parseJson r) :: Either JsonDecodeError { rjInfo :: String, rjResult :: Int, rjRow :: String } of
       Right { rjInfo: i, rjResult: 1, rjRow: row } -> do
-        showAlbum row
+        showAgain row
         H.modify_ _ { notice = Just i }
       Right { rjInfo: i } -> H.modify_ _ { notice = Just i }
       Left _ -> H.modify_ _ { notice = Just "Lead: no answer" }
@@ -238,8 +227,7 @@ handleAction = case _ of
     r <- H.liftAff $ getUrl (api <> "albumtag/" <> aid <> "?tag=" <> _encodeURIComponent t <> "&value=" <> (if v then "true" else "false"))
     case (decodeJson =<< parseJson r) :: Either JsonDecodeError { rjInfo :: String, rjResult :: Int, rjRow :: String } of
       Right { rjInfo: i, rjResult: 1 } -> do
-        ver <- H.gets _.version -- the version on show stays
-        showAlbumAt ver aid
+        showAgain aid
         H.modify_ _ { notice = Just i }
         handleAction LoadCurated
       Right { rjInfo: i } -> H.modify_ _ { notice = Just i }
@@ -249,8 +237,7 @@ handleAction = case _ of
     r <- H.liftAff $ getUrl (api <> "albumrate/" <> aid <> "?stars=" <> show s)
     case (decodeJson =<< parseJson r) :: Either JsonDecodeError { rjInfo :: String, rjResult :: Int, rjRow :: String } of
       Right { rjInfo: i, rjResult: 1 } -> do
-        ver <- H.gets _.version -- the version on show stays
-        showAlbumAt ver aid
+        showAgain aid
         H.modify_ _ { notice = Just i }
       Right { rjInfo: i } -> H.modify_ _ { notice = Just i }
       Left _ -> H.modify_ _ { notice = Just "Rate: no answer" }
@@ -282,37 +269,21 @@ handleAction = case _ of
                                    else st { found = cs, notice = if cs == [] then Just ("Nothing found for “" <> q <> "”") else Nothing }
       Left _ -> H.modify_ _ { notice = Just "Find: no answer" }
   ShowVersion v -> do
-    H.modify_ _ { version = v, verX = Nothing, verA = Nothing, albumT = Nothing, nodeMsg = Nothing }
-    -- another Tidal edition (T…): the backend takes one it does not hold yet in when asked
-    -- for the album, so its tracks are asked for after that
-    let tidalV = S.take 1 v == "T"
-    when (not tidalV) (void (H.fork (loadTracks false)))
-    -- a file album, another record or another Tidal edition of the album: its own record
-    -- and details, for the facts (and for a file album's ▶)
-    when (S.take 1 v == "J" || S.take 1 v == "D" || tidalV) do
-      api <- H.gets _.apiUrl
-      ra <- H.liftAff $ getUrl (api <> "albumq/" <> v)
-      case (decodeJson =<< parseJson ra) :: Either JsonDecodeError AlbumJ of
-        Right { aid: _, album: va } -> H.modify_ \st -> if st.version == v then st { verA = Just va } else st
+    -- (the tracks on show stay until the new ones are there: the review with them is the album's)
+    H.modify_ _ { version = v, nodeMsg = Nothing }
+    H.liftEffect (saveView ("album\t" <> v))
+    st <- H.get
+    -- a Tidal edition that is only linked: the backend takes it in when asked for it, then
+    -- the album's details again, for its row; its tracks after that
+    when (S.take 1 v == "T" && maybe false (\x -> not (any (\w -> w.veKey == v && w.veHeld) x.xvers)) st.albumX) do
+      r <- H.liftAff $ getUrl (st.apiUrl <> "albumq/" <> v)
+      -- (it can lead the album now: then the album has another row)
+      case (decodeJson =<< parseJson r) :: Either JsonDecodeError AlbumJ of
+        Right { aid: _, album: a } -> H.modify_ \s -> if s.version == v && map _.albumID s.album == map _.albumID st.album then s { album = Just a } else s
         Left _ -> pure unit
-      when tidalV do
-        _ <- H.fork (loadTracks false)
-        -- it may just have been taken in: the album's details again, for its row
-        reloadDetail
-      pl <- H.gets _.player
-      rx <- H.liftAff $ getUrl (api <> "albumxq/" <> v <> "?player=" <> pl)
-      case (decodeJson =<< parseJson rx) :: Either JsonDecodeError AlbumXJ of
-        Right x -> H.modify_ \st -> if st.version == v then st { verX = Just x } else st
-        Left _ -> pure unit
-    -- the Tidal album of a record or of files, chosen: one that clutter does not hold yet
-    -- (linked long ago) is taken in now, so that its row has its cover, quality and length
-    when (v == "tidal") do
-      s0 <- H.get
-      case s0.album >>= _.albumTidal of
-        Just tid | tid /= "" && maybe true (\x -> A.null (A.filter (\i -> i.viKey == "T" <> tid) (fromMaybe [] x.xvinfo))) s0.albumX -> do
-          _ <- H.liftAff $ getUrl (s0.apiUrl <> "albumq/T" <> tid)
-          reloadDetail
-        _ -> pure unit
+      reloadDetail
+    cur <- H.gets _.version
+    when (cur == v) (void (H.fork (loadTracks false)))
 
   TogglePop p -> H.modify_ \st -> st { menuOpen = if st.menuOpen == Just p then Nothing else Just p }
   ClosePops -> H.modify_ _ { menuOpen = Nothing, sideOpen = false }
@@ -395,7 +366,8 @@ handleAction = case _ of
     case (decodeJson =<< parseJson r) :: Either JsonDecodeError AlbumJ of
       Right _ -> do
         pushView
-        H.modify_ _ { searchOpen = false, tab = "tracks" }
+        -- (from no list: the page opens on the edition that was sent)
+        H.modify_ _ { searchOpen = false, tab = "tracks", listName = AlbumList Nothing }
         showAlbum aid
       _ -> H.modify_ _ { notice = Just ("No album with the id " <> aid) }
   -- the same list in the same place: nothing moves unless it is another list now, and a
@@ -428,19 +400,13 @@ handleAction = case _ of
     updateAlbumList
   AlbumPlayed aid -> do
     t <- titleOf aid
-    -- the play is of the version on show (LATB 12-24); on a record's page that is the record
-    -- unless another version was picked
-    st0 <- H.get
-    let ver = st0.version
-        key = case ver of
-          "" -> aid
-          "tidal" -> maybe aid ("T" <> _) (st0.album >>= _.albumTidal)
-          v -> v
-        what = case S.take 1 key of
-          "D" -> "the record"
-          "T" -> "the Tidal version"
-          "J" -> "the files"
-          _ -> "this version"
+    -- the play is of the version on show (LATB 12-24)
+    key <- H.gets _.version
+    let what = case S.take 1 key of
+              "D" -> "the record"
+              "T" -> "the Tidal version"
+              "J" -> "the files"
+              _ -> "this version"
     ok <- H.liftAff (confirmBox ("Log a play of " <> t <> " now: " <> what <> "?\n\nIt goes into the play log, an Obsidian note and a Day One entry."))
     when ok do
       H.modify_ _ { notice = Just "Logging the play…" }
@@ -450,7 +416,7 @@ handleAction = case _ of
         Right _ -> do
           -- the page again with the play in its dates, on the same version and tab
           cur <- H.gets (map _.albumID <<< _.album)
-          when (cur == Just aid) (showAlbumAt ver aid)
+          when (cur == Just aid) (showAgain aid)
           H.modify_ _ { notice = Just ("Play logged: " <> what) }
         Left _ -> H.modify_ _ { notice = Just "The play was NOT logged: no answer from clutter, or its log could not be written" }
   NodePlay tid mode -> do
@@ -499,7 +465,7 @@ handleAction = case _ of
                H.modify_ _ { searchOpen = true, search = opened, notice = Just "Not an album link: it takes a Tidal, Apple Music or Qobuz album link, a Tidal track link, or an album id" }
                H.liftEffect loadView
     case S.split (Pattern "\t") saved of
-      [ "album", aid ] | aid /= "" -> showAlbum aid
+      [ "album", aid ] | aid /= "" -> H.modify_ _ { listName = AlbumList Nothing } *> showAlbum aid -- on that version
       [ "list", ln, sn, so, fs ] | ln /= "" -> do
         let ffs = A.mapMaybe (\f -> case S.take 1 f of
                                 "1" -> Just (Tuple (S.drop 1 f) true)
@@ -541,19 +507,7 @@ handleAction = case _ of
     handleAction NowWatch
     handleAction (DacAsk false)
     -- which files ▶ can play depends on the player: the page's details again
-    api <- H.gets _.apiUrl
-    case st.album of
-      Just a -> do
-        rx <- H.liftAff $ getUrl (api <> "albumxq/" <> a.albumID <> "?player=" <> pid)
-        case (decodeJson =<< parseJson rx) :: Either JsonDecodeError AlbumXJ of
-          Right x -> H.modify_ \s -> if map _.albumID s.album == Just a.albumID then s { albumX = Just x } else s
-          Left _ -> pure unit
-        when (S.take 1 st.version == "J") do
-          rv <- H.liftAff $ getUrl (api <> "albumxq/" <> st.version <> "?player=" <> pid)
-          case (decodeJson =<< parseJson rv) :: Either JsonDecodeError AlbumXJ of
-            Right x -> H.modify_ \s -> if s.version == st.version then s { verX = Just x } else s
-            Left _ -> pure unit
-      Nothing -> pure unit
+    when (isJust st.album) reloadDetail
   -- the chosen player's DAC (CLUTTER_DAC on the server): who has it; take = give it to this
   -- player (the source that had it is paused, the USB source's power switched)
   DacAsk take -> do
@@ -575,7 +529,12 @@ handleAction = case _ of
     Just s -> handleAction (NodeCtlTo "seek" (round s))
     Nothing -> pure unit
   NowKey -> pure unit
-  NowAlbum k -> H.modify_ _ { npOpen = false } *> handleAction (ShowAlbum k)
+  -- the version that plays, whatever list the page came from
+  NowAlbum k -> do
+    H.modify_ _ { npOpen = false }
+    pushView
+    H.modify_ _ { listName = AlbumList Nothing, tab = "tracks" }
+    showAlbum k
   NowOpen b -> do
     H.modify_ _ { npOpen = b, menuOpen = Nothing }
     when b $ H.liftEffect (focusSel ".np-close")
@@ -588,7 +547,7 @@ handleAction = case _ of
     H.modify_ _ { npFork = Just fid }
   UpdateDiscogs -> do
     H.modify_ _ { menuOpen = Nothing, sideOpen = false, search = "", review = Nothing }
-    H.modify_ _ { album = Nothing, albumX = Nothing, albumT = Nothing, aboutOpen = false, aboutLong = false, tab = "tracks", version = "", verX = Nothing, verA = Nothing, loading = true, listName = AlbumList Nothing }
+    H.modify_ _ { album = Nothing, albumX = Nothing, albumT = Nothing, aboutOpen = false, aboutLong = false, tab = "tracks", version = "", loading = true, listName = AlbumList Nothing }
     now <- H.liftAff getNow
     H.liftAff $ Console.logShow now
     api <- H.gets _.apiUrl
@@ -617,7 +576,7 @@ handleAction = case _ of
     r <- H.liftAff $ getUrl (api <> "albumref/" <> aid <> "?ref=" <> _encodeURIComponent ref)
     case (decodeJson =<< parseJson r) :: Either JsonDecodeError { rjInfo :: String, rjResult :: Int, rjRow :: String } of
       Right { rjInfo: i, rjResult: 1, rjRow: row } -> do
-        showAlbum row
+        showAgain row
         H.modify_ _ { notice = Just i, streamRef = "" }
       Right { rjInfo: i } -> H.modify_ _ { notice = Just i }
       Left _ -> H.modify_ _ { notice = Just "Discogs: no answer" }
@@ -629,7 +588,7 @@ handleAction = case _ of
       r <- H.liftAff $ getUrl (api <> "albumref/" <> aid <> "?ref=" <> ref <> "&value=false")
       case (decodeJson =<< parseJson r) :: Either JsonDecodeError { rjInfo :: String, rjResult :: Int, rjRow :: String } of
         Right { rjInfo: i, rjResult: 1, rjRow: row } -> do
-          showAlbum row
+          showAgain row
           H.modify_ _ { notice = Just i }
         Right { rjInfo: i } -> H.modify_ _ { notice = Just i }
         Left _ -> H.modify_ _ { notice = Just "Discogs: no answer" }
@@ -659,7 +618,7 @@ handleAction = case _ of
     r <- H.liftAff $ getUrl (api <> "albumstream/" <> aid <> "?ref=" <> enc ref <> "&op=link")
     case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String, reqResult :: Int } of
       Right { reqInfo: i, reqResult: 1 } -> do
-        showAlbum aid
+        showAgain aid
         H.modify_ _ { notice = Just i, streamRef = "" }
       Right { reqInfo: i } -> H.modify_ _ { notice = Just i }
       Left _ -> H.modify_ _ { notice = Just "Link: no answer" }
@@ -674,18 +633,6 @@ handleAction = case _ of
         H.modify_ _ { notice = Just i }
       Right { reqInfo: i } -> H.modify_ _ { notice = Just i }
       Left _ -> H.modify_ _ { notice = Just "Link: no answer" }
-  UnlinkStream aid s -> do
-    t <- titleOf aid
-    ok <- H.liftAff (confirmBox ("Take " <> streamName s <> " off " <> t <> "?\n\nThe link is taken out of clutter's collection log."))
-    when ok do
-      api <- H.gets _.apiUrl
-      r <- H.liftAff $ getUrl (api <> "albumstream/" <> aid <> "?ref=" <> s <> "&op=unlink")
-      case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String, reqResult :: Int } of
-        Right { reqInfo: i, reqResult: 1 } -> do
-          showAlbum aid
-          H.modify_ _ { notice = Just i }
-        Right { reqInfo: i } -> H.modify_ _ { notice = Just i }
-        Left _ -> H.modify_ _ { notice = Just "Unlink: no answer" }
   -- the file album is a version of that album: link them (appended to the collection
   -- log), then show the album, which now stands for the files
   LinkFile aid version -> do
@@ -741,8 +688,7 @@ handleAction = case _ of
       Right { reqInfo: i } -> do
         -- the page again (on the tab it was), so that every row has its new state
         cur <- H.gets (map _.albumID <<< _.album)
-        ver <- H.gets _.version -- the version on show stays: the heart by the stars is its own
-        when (cur == Just aid) (showAlbumAt ver aid)
+        when (cur == Just aid) (showAgain aid) -- the heart by the stars is that of the version on show
         H.modify_ _ { notice = Just i }
       Left _ -> H.modify_ _ { notice = Just "Add to Tidal: no answer" }
   -- "♥ Tidal" on a version row: off the Tidal favourites (a write to the Tidal account; not
@@ -754,25 +700,30 @@ handleAction = case _ of
     case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String, reqResult :: Int } of
       Right { reqInfo: i } -> do
         cur <- H.gets (map _.albumID <<< _.album)
-        ver <- H.gets _.version -- the version on show stays: the heart by the stars is its own
-        when (cur == Just aid) (showAlbumAt ver aid)
+        when (cur == Just aid) (showAgain aid) -- the heart by the stars is that of the version on show
         H.modify_ _ { notice = Just i }
       Left _ -> H.modify_ _ { notice = Just "Tidal favourites: no answer" }
-  -- × › "Remove this edition" on a Tidal row: the edition leaves clutter (the store's
+  -- ⋯ › "Remove this edition" on a Tidal row: the edition leaves clutter (the store's
   -- "dropped"); the log still has it as this album's version, so its plays stay with the
-  -- album. Then the album's page again (its row, if the edition removed was the page's own).
+  -- album. Then the album again, by its id (the edition may have been its lead), on the
+  -- version that was on show, or by the start rule if that is the one removed. An album whose
+  -- other versions are links only has nothing left to show: the Tidal list then.
   RemoveEdition aid k -> do
     H.modify_ _ { menuOpen = Nothing }
     t <- titleOf aid
     ok <- H.liftAff (confirmBox ("Remove this Tidal edition (" <> k <> ") of " <> t <> " from clutter?\n\nIts plays stay with the album. Favouriting it again on Tidal brings it back."))
     when ok do
       api <- H.gets _.apiUrl
-      name <- H.gets (\st -> st.albumX >>= _.xname)
+      name <- H.gets (\st -> maybe aid _.xname st.albumX)
+      ver <- H.gets _.version
       r <- H.liftAff $ getUrl (api <> "albumdrop/" <> k)
       case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String, reqResult :: Int } of
         Right { reqInfo: _, reqResult: 1 } -> do
-          showAlbum (if aid == k then fromMaybe aid name else aid)
-          H.modify_ _ { notice = Just "Edition removed; its plays stay with the album" }
+          let done = "Edition removed; its plays stay with the album"
+          ra <- H.liftAff $ getUrl (api <> "albumq/" <> name)
+          case (decodeJson =<< parseJson ra) :: Either JsonDecodeError AlbumJ of
+            Right _ -> showAlbumAt (if ver == k then "" else ver) name *> H.modify_ _ { notice = Just done }
+            Left _ -> tidalList done
         Right { reqInfo: i } -> H.modify_ _ { notice = Just i }
         Left _ -> H.modify_ _ { notice = Just "Remove: no answer" }
   -- bulk Keep: select albums in a list, then mark them all at once
@@ -833,11 +784,7 @@ handleAction = case _ of
     api <- H.gets _.apiUrl
     r <- H.liftAff $ getUrl (api <> "albumdrop/" <> aid)
     case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String, reqResult :: Int } of
-      Right { reqInfo: i, reqResult: 1 } -> do
-        let alist = AlbumList (Just "Tidal")
-        H.modify_ _ { notice = Just i, album = Nothing, albumX = Nothing, albumT = Nothing
-                    , listName = alist, menu { ln = "Tidal", ffs = [], sortName = "Added", sso = Asc }, sortKept = Nothing }
-        updateAlbumList
+      Right { reqInfo: i, reqResult: 1 } -> tidalList i
       Right { reqInfo: i } -> H.modify_ _ { notice = Just i, loading = false }
       Left _ -> H.modify_ _ { notice = Just "Removing: no answer", loading = false }
 
@@ -862,7 +809,7 @@ handleAction = case _ of
               AlbumList Nothing -> true
               _ -> false
         when (onPage && map _.albumID st.album == Just aid) do
-          showAlbum row
+          showAgain row
           loadRefs true
         H.modify_ _ { notice = Just i }
       Left _ -> H.modify_ _ { notice = Just "Update this album: no answer" }
@@ -886,6 +833,13 @@ handleAction = case _ of
     updateAlbumList
 
   where
+    -- an album has left clutter: the Tidal list, newest first, with a word about it
+    tidalList :: forall output' m'. MonadAff m' => String -> H.HalogenM State Action () output' m' Unit
+    tidalList msg = do
+      H.modify_ _ { notice = Just msg, album = Nothing, albumX = Nothing, albumT = Nothing
+                  , listName = AlbumList (Just "Tidal"), menu { ln = "Tidal", ffs = [], sortName = "Added", sso = Asc }, sortKept = Nothing }
+      updateAlbumList
+
     updateServer :: forall output' m'. MonadAff m' => String -> String -> H.HalogenM State Action () output' m' Unit
     updateServer event busy = do
       H.modify_ _ { menuOpen = Nothing, notice = Just busy }
@@ -972,12 +926,6 @@ handleAction = case _ of
       pure $ case cur of
         Just c | c.albumID == aid -> "“" <> c.albumTitle <> "”"
         _ -> "this album"
-    streamName s = (case S.take 1 s of
-                      "T" -> "the Tidal album "
-                      "A" -> "the Apple Music album "
-                      "Q" -> "the Qobuz album "
-                      _ -> "") <> S.drop 1 s
-
     versionName v = case S.take 1 v of
       "D" -> "the record"
       "T" -> "the Tidal album"
@@ -1016,67 +964,73 @@ handleAction = case _ of
     showAlbum :: forall output' m'. MonadAff m' => String -> H.HalogenM State Action () output' m' Unit
     showAlbum = showAlbumAt ""
 
-    -- at: the version to show (Back/Forward: the one that was on show; "" the album's own);
-    -- showAlbum ("" and from a list) lets the page choose
+    -- the album on show again after a change to it, on the version it was on
+    showAgain :: forall output' m'. MonadAff m' => String -> H.HalogenM State Action () output' m' Unit
+    showAgain aid = H.gets _.version >>= \ver -> showAlbumAt ver aid
+
+    -- aid: any key of the album, or its id. at: the version to show (Back/Forward, a page
+    -- drawn again); "" lets the page choose (loadDetail)
     showAlbumAt :: forall output' m'. MonadAff m' => String -> String -> H.HalogenM State Action () output' m' Unit
     showAlbumAt at aid = do
       from <- H.gets _.listName
-      H.modify_ _ { album = Nothing, albumX = Nothing, albumT = Nothing, aboutOpen = false, aboutLong = false, version = "", verX = Nothing, verA = Nothing, loading = true, listName = AlbumList Nothing, nodeMsg = Nothing, findQ = "", found = [], streamRef = "" }
+      H.modify_ _ { album = Nothing, albumX = Nothing, albumT = Nothing, aboutT = Nothing, aboutOpen = false, aboutLong = false, version = "", loading = true, listName = AlbumList Nothing, nodeMsg = Nothing, findQ = "", found = [], streamRef = "" }
       now <- H.liftAff getNow
-      H.liftAff $ Console.logShow now
       api <- H.gets _.apiUrl
       r <- H.liftAff $ getUrl (api <> "albumq/" <> aid)
-      H.liftAff $ Console.logShow ((decodeJson =<< parseJson r) :: Either JsonDecodeError AlbumJ)
-      let aje = (decodeJson =<< parseJson r) :: Either JsonDecodeError AlbumJ
-      let am = case aje of
-                        Right { aid: _, album: a } -> Just a
-                        Left _ -> Nothing
-      H.modify_ _ { album = am, now = now, loading = false, result = Just r }
-      when (isJust am) (H.liftEffect (saveView ("album\t" <> aid)))
-      loadDetail (autoFrom from) at am
+      let got = case (decodeJson =<< parseJson r) :: Either JsonDecodeError AlbumJ of
+                  Right { aid: k, album: a } -> Just { version: if at == "" then k else at, album: a }
+                  Left _ -> Nothing
+          ver = maybe "" _.version got
+      H.modify_ _ { album = map _.album got, version = ver, now = now, loading = false, result = Just r }
+      when (isJust got) (H.liftEffect (saveView ("album\t" <> ver)))
+      -- an album named by its id, from no list: by the rule, as from an album list
+      let start = case autoFrom from of
+            StartOwn | S.take 1 aid == "C" -> StartBest
+            s -> s
+      loadDetail (if at == "" then start else StartOwn) (map _.album got)
 
-    -- the album page's details, once the album itself is there; an older backend
-    -- without /api/albumxq just leaves them out. Tracks are asked for at the same time
-    -- (they may take seconds: fetched from Tidal, Discogs or Jellyfin the first time), and
-    -- a Discogs release is checked with Discogs last (slice 18).
-    -- start (Slice 9, autoFrom): opened from an album list, the page starts on the playable version of
+    -- the album page's details, once the album itself is there. Tracks are asked for at the
+    -- same time (they may take seconds: fetched from Tidal, Discogs or Jellyfin the first
+    -- time), and a Discogs release is checked with Discogs last (slice 18).
+    -- start (autoFrom): opened from an album list, the page starts on the playable version of
     -- the best quality (Quality.bestVersion) once the details say what each version is; the
     -- tracks wait for that choice. A record's page stays on the record (its Discogs
     -- tracklist, as decided 11-22); ▶ there plays the best version (Render). Opened from a
-    -- list of one kind of version, it starts on that kind, a record's page too.
-    -- at (Back/Forward): the version that was on show; it is shown again, not chosen anew
-    loadDetail :: forall output' m'. MonadAff m' => Start -> String -> Maybe Album -> H.HalogenM State Action () output' m' Unit
-    loadDetail start at am = case am of
+    -- list of one kind of version, it starts on that kind, a record's page too. StartOwn:
+    -- on the version it was opened as; if that is no version of the album any more (it was
+    -- taken off, or removed), on the lead.
+    loadDetail :: forall output' m'. MonadAff m' => Start -> Maybe Album -> H.HalogenM State Action () output' m' Unit
+    loadDetail start am = case am of
       Nothing -> pure unit
       Just a -> do
-        let restore = at /= "" && at /= a.albumID
-            choose = not restore && case start of
+        opened <- H.gets _.version
+        let choose = case start of
               StartOwn -> false
               StartBest -> S.take 1 a.albumID /= "D"
               StartKind _ _ -> true
-            -- the version back on show, while the page still shows this album
-            showAt = do
-              st <- H.get
-              when (st.version == "" && map _.albumID st.album == Just a.albumID) (handleAction (ShowVersion at))
-        when (not choose && not restore) (void (H.fork (loadTracks false)))
+        when (not choose) (void (H.fork (loadTracks false)))
         api <- H.gets _.apiUrl
         pl <- H.gets _.player
         r <- H.liftAff $ getUrl (api <> "albumxq/" <> a.albumID <> "?player=" <> pl)
-        cur <- H.gets _.album
-        case (decodeJson =<< parseJson r) :: Either JsonDecodeError AlbumXJ, cur of
-          Right x, Just c | x.xid == c.albumID -> do
+        st <- H.get
+        -- still that album's page, and on no version the reader picked meanwhile
+        let here = map _.albumID st.album == Just a.albumID
+            untouched = here && st.version == opened
+        case (decodeJson =<< parseJson r) :: Either JsonDecodeError AlbumXJ of
+          Right x | here && x.xid == a.albumID -> do
             H.modify_ _ { albumX = Just x }
             _ <- H.fork (loadRefs false)
-            -- not over a version the reader picked meanwhile, nor on another album's page
-            st <- H.get
-            when (choose && st.version == "" && map _.albumID st.album == Just c.albumID) do
-              let best = case start of
-                    StartKind k storage -> bestOfKind k storage c x
-                    _ -> bestVersion c x
-              if best == "" then void (H.fork (loadTracks false)) else handleAction (ShowVersion best)
-            when restore showAt
-          _, _ -> if restore then showAt else when choose (void (H.fork (loadTracks false)))
-        when (S.take 1 a.albumID == "D") (refreshFromDiscogs a.albumID)
+            let best = case start of
+                  StartKind k storage -> bestOfKind k storage x
+                  _ -> bestVersion x
+            when untouched
+              if choose then case best of
+                Just b | b.veKey /= opened -> handleAction (ShowVersion b.veKey)
+                _ -> void (H.fork (loadTracks false))
+              else unless (any (\v -> v.veKey == opened) x.xvers) (handleAction (ShowVersion x.xid))
+          Right _ -> pure unit
+          Left _ -> when (choose && untouched) (void (H.fork (loadTracks false)))
+        when here (refreshFromDiscogs (if S.take 1 opened == "D" then opened else a.albumID))
 
     -- what the album's Discogs references say (docs/album-layer-plan.md › Discogs
     -- references): asked for once the details name them; refresh: fetched from Discogs again
@@ -1085,7 +1039,7 @@ handleAction = case _ of
       st <- H.get
       case st.album, st.albumX of
         Just a, Just x | x.xid == a.albumID ->
-          if fromMaybe [] x.xrefs == [] then H.modify_ _ { refsX = Just (Tuple a.albumID []) } else do
+          if x.xrefs == [] then H.modify_ _ { refsX = Just (Tuple a.albumID []) } else do
             r <- H.liftAff $ getUrl (st.apiUrl <> "albumrefq/" <> a.albumID <> (if refresh then "?refresh=1" else ""))
             case (decodeJson =<< parseJson r) :: Either JsonDecodeError (Array RefJ) of
               Right rs -> H.modify_ \s -> if map _.albumID s.album == Just a.albumID then s { refsX = Just (Tuple a.albumID rs) } else s
@@ -1094,49 +1048,42 @@ handleAction = case _ of
 
     -- has Discogs changed the release since clutter read it? Then show it as it is now
     refreshFromDiscogs :: forall output' m'. MonadAff m' => String -> H.HalogenM State Action () output' m' Unit
-    refreshFromDiscogs aid = do
+    refreshFromDiscogs k = when (S.take 1 k == "D") do
       api <- H.gets _.apiUrl
-      r <- H.liftAff $ getUrl (api <> "albumrefresh/" <> aid)
+      r <- H.liftAff $ getUrl (api <> "albumrefresh/" <> k)
       cur <- H.gets _.album
       case (decodeJson =<< parseJson r) :: Either JsonDecodeError AlbumJ, cur of
-        Right { aid: _, album: a' }, Just c | a'.albumID == c.albumID -> H.modify_ _ { album = Just a' }
+        Right { aid: _, album: a' }, Just c -> do
+          when (a'.albumID == c.albumID) (H.modify_ _ { album = Just a' })
+          reloadDetail
         _, _ -> pure unit
 
     -- tracks, credits and review: from the backend's per-album cache, or fetched by it
     -- (refresh: fetched again)
     loadTracks :: forall output' m'. MonadAff m' => Boolean -> H.HalogenM State Action () output' m' Unit
     loadTracks refresh = do
-      am <- H.gets _.album
-      case am of
-        Nothing -> pure unit
-        Just a -> do
-          H.modify_ _ { tracksLoading = true }
-          api <- H.gets _.apiUrl
-          v <- H.gets _.version
-          -- a file-album version, or another record of the album, has its own tracks; the
-          -- Tidal version of a release is asked for through the release
-          let fileV = S.take 1 v == "J" || S.take 1 v == "D" || S.take 1 v == "T"
-              key = if fileV then v else a.albumID
-              qs = (if refresh then [ "refresh=1" ] else []) <> (if v /= "" && not fileV then [ "source=" <> v ] else [])
-          r <- H.liftAff $ getUrl (api <> "albumtq/" <> key <> (if qs == [] then "" else "?" <> joinWith "&" qs))
-          cur <- H.gets _.album
-          v' <- H.gets _.version
-          case (decodeJson =<< parseJson r) :: Either JsonDecodeError AlbumTJ, cur of
-            Right t, Just c | t.tjId == key && v' == v && (fileV || t.tjId == c.albumID) -> do
-              -- the review is on the page, folded: is there more of it than the lines shown?
-              H.modify_ _ { albumT = Just t, tracksLoading = false, aboutOpen = false }
+      key <- H.gets _.version
+      when (key /= "") do
+        H.modify_ _ { tracksLoading = true }
+        api <- H.gets _.apiUrl
+        r <- H.liftAff $ getUrl (api <> "albumtq/" <> key <> (if refresh then "?refresh=1" else ""))
+        cur <- H.gets _.version
+        case (decodeJson =<< parseJson r) :: Either JsonDecodeError AlbumTJ of
+          Right t | cur == key -> do
+            -- the review is on the page: is there more of it than the lines shown?
+            H.modify_ \s -> s { albumT = Just t, tracksLoading = false, aboutT = if isJust (t.tjTracks >>= _.atReview) then t.tjTracks else s.aboutT }
+            -- (one unfolded stays so, over a change of version too)
+            unfolded <- H.gets _.aboutOpen
+            unless unfolded do
               long <- H.liftEffect (isClamped ".av-about-text")
               H.modify_ _ { aboutLong = long }
-              -- the first time the tracks of a record or of files are here, their number is
-              -- new to the Versions rows: the details again
-              x <- H.gets _.albumX
-              let known = case x of
-                    Just d | d.xid == key -> isJust d.xfacts.afTracks
-                    Just d -> maybe true (\i -> isJust i.viTracks) (A.find (\i -> i.viKey == key) (fromMaybe [] d.xvinfo))
-                    Nothing -> true
-              when (not known && (S.take 1 key == "J" || S.take 1 key == "D")) reloadDetail
-            Right _, _ -> pure unit -- another album was opened meanwhile
-            Left _, _ -> H.modify_ _ { tracksLoading = false }
+            -- the first time the tracks of a record or of files are here, their number is
+            -- new to the Versions rows: the details again
+            x <- H.gets _.albumX
+            let known = maybe true (\v -> isJust v.veTracks) (x >>= \d -> A.find (\v -> v.veKey == key) d.xvers)
+            when (not known && isJust t.tjTracks && S.take 1 key /= "T") reloadDetail
+          Right _ -> pure unit -- another version or album was opened meanwhile
+          Left _ -> when (cur == key) (H.modify_ _ { tracksLoading = false })
 
     -- each row's versions, from the answer's lversions (row by row)
     withVersions :: Maybe (Array (Array VersionRef)) -> Array Album -> Array Album

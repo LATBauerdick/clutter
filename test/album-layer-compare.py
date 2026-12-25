@@ -16,7 +16,7 @@ collection_log.album_log). Then, list by list:
 
 Plays: for every album in "All", the new server's count equals the sum over the old
 server's rows of that album. With --versions, every album with an id that the new server
-shows: its page's Versions (the row, xversions) are the log's versions. With --focus, the
+shows: its page's Versions (xvers) are the log's versions. With --focus, the
 same comparison of "All" and "Collection" under each focus (#tag). Exit 1 on a difference.
 """
 
@@ -151,9 +151,11 @@ def main() -> int:
                 continue
             r = row_of[name]
             x = get(a.new, "/api/albumxq/" + r)
-            shown = {r} | {v["cvKey"] for v in x.get("xversions") or []}
+            shown = {v["veKey"] for v in x.get("xvers") or []}
             # an album none of whose versions clutter holds is shown by a stand-in (its row)
             want = set(al.versions(name)) | ({r} if al.canonical(r) != r else set())
+            # (a file album gone from the server is in the log, not on the page)
+            want -= {k for k in want - shown if k.startswith("J")}
             checked += 1
             if shown != want:
                 wrong.append((name, r, sorted(want - shown), sorted(shown - want)))
