@@ -76,7 +76,7 @@ renderNow state
             , case playerWeb state of
                 Just url -> HH.a [ HP.href url, HP.target "_blank" ] [ HH.text "Lyrion ↗" ]
                 Nothing -> HH.text ""
-            , HH.button [ cls "np-close", HE.onClick \_ -> NowOpen false, HP.title "Close (Esc)", HP.attr (HH.AttrName "aria-label") "Close" ] [ HH.text "×" ]
+            , HH.button [ cls "np-close", HE.onClick \_ -> NowOpen false, HP.title "Close (Esc)", HP.attr (HH.AttrName "aria-label") "Close" ] [ icon "M3.5 3.5l9 9 M12.5 3.5l-9 9" ]
             ]
         , case state.np of
             Just n | hasNow state -> HH.div [ cls "np-body" ] [ playing n, queue n ]

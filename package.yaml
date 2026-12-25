@@ -32,15 +32,11 @@ dependencies:
   - wai
   - warp
   - lucid
-  - HTTP
   - http-media
-  - hashable
-  - monad-loops
   - bytestring
   - vector
   - containers
   - text
-  - raw-strings-qq
   - http-client
   - http-client-tls
   - time
@@ -74,18 +70,3 @@ tests:
     source-dirs:         test/listened
     dependencies:
     - clutter
-
-# tests:
-#   clutter-test:
-#     main:                Spec.hs
-#     source-dirs:         test
-#     ghc-options:
-#     - -threaded
-#     - -rtsopts
-#     - -with-rtsopts=-N
-#     dependencies:
-#     - clutter
-#     - hspec
-#     - hspec-wai
-#     - hspec-wai-json
-#     - aeson

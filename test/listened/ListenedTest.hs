@@ -29,7 +29,6 @@ album =
     , albumRating = 0
     , albumPlays = 2
     , albumListenedDates = []
-    , albumFavoriteUntil = Nothing
     , albumWikiKeys = []
     , albumWiki = Nothing
     , albumAllMusic = Nothing

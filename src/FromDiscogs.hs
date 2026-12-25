@@ -8,8 +8,6 @@
 
 module FromDiscogs
   ( readDiscogsListAids,
-    readDiscogsListAidsWithComments,
-    readDiscogsReleases,
     readDiscogsReleasesCache,
     readDiscogsRelease,
     readDiscogsLists,
@@ -24,8 +22,6 @@ import qualified Data.Map as M
 import qualified Data.Text as T
   ( filter,
     intercalate,
-    isSuffixOf,
-    lines,
     null,
     strip,
     stripPrefix,
@@ -35,31 +31,19 @@ import qualified Data.Text as T
     unpack,
   )
 import qualified Data.Text.Read as TR (decimal)
-import Data.Time (Day, defaultTimeLocale, parseTimeM)
 import Data.Vector (Vector)
-import qualified Data.Vector as V (empty, fromList, toList)
+import qualified Data.Vector as V (empty, fromList)
 import GHC.Generics ()
 import Network.HTTP.Client (newManager)
 import Network.HTTP.Client.TLS (tlsManagerSettings)
 import Relude
 import System.Directory (listDirectory)
--- import Data.Proxy
 import Servant
--- import Servant.API
 import Servant.Client
 import Types
   ( Discogs (..),
     Release (..),
-    -- AppM,
-    -- Env (..),
   )
-
--- data WTest = WTest
---   { uri :: !Text
---   }
---   deriving (Show, Generic)
-newtype WTest = WTest {uri :: Text}
-  deriving (Show, Generic)
 
 data WLists = WLists
   { pagination :: WPagination,
@@ -144,17 +128,6 @@ data WFormat = WFormat
   }
   deriving (Show, Generic)
 
-data WReleases' = WReleases'
-  { pagination :: WPagination,
-    releases :: [WRelease']
-  }
-  deriving (Show, Generic)
-
-newtype WRelease' = WRelease'
-  { id :: Int
-  }
-  deriving (Show, Generic)
-
 -- List Items
 newtype WLItems = WLItems {wlitems :: [WLAid]} deriving (Show, Generic)
 
@@ -175,31 +148,6 @@ instance FromJSON WLAid where
     c_ <- o .:? "comment"
     pure $ WLAid d_ c_
 
--- WantList Items
-data WWList = WWList
-  { pagination :: WPagination,
-    wants :: [WWItem]
-  }
-  deriving (Show, Generic)
-
-instance FromJSON WWList
-
-data WWItem = WWItem
-  { wwaid :: Int,
-    wwdate_added :: !Text,
-    wwnotes :: Maybe Text
-  }
-  deriving (Show)
-
-instance FromJSON WWItem where
-  parseJSON = withObject "wants" $ \o -> do
-    d1 <- o .: "id"
-    d2 <- o .: "date_added"
-    d3 <- o .: "notes"
-    pure $ WWItem d1 d2 d3
-
-instance FromJSON WTest
-
 instance FromJSON WLists
 
 instance FromJSON WFolders
@@ -219,10 +167,6 @@ instance FromJSON WArtist
 
 instance FromJSON WFormat
 
-instance FromJSON WReleases'
-
-instance FromJSON WRelease'
-
 type Token = Text
 
 type UserName = Text
@@ -236,48 +180,25 @@ discogsBaseUrl :: BaseUrl
 discogsBaseUrl = BaseUrl Https "api.discogs.com" 443 []
 
 type DiscogsAPI =
-  -- GET release
-  -- "releases/249504"
-  -- :> Header "Authorization: Discogs token" Token
-  -- :> Header "User-Agent" UserAgent
-  -- :> Get '[JSON] WTest
-  -- GET releases
+  -- GET folders
   "users"
     :> Capture "name" UserName
     :> "collection"
     :> "folders"
-    :> Capture "folder_id" Int
-    :> "releases"
-    :> QueryParam "sort" Text
-    :> QueryParam "sort_order" Text
-    :> QueryParam "page" Int
-    :> QueryParam "per_page" Int
     :> QueryParam "token" Token
-    -- :> Header "Authorization: Discogs token" Token
     :> Header "User-Agent" UserAgent
-    :> Get '[JSON] WReleases
-    -- GET folders
-    :<|> "users"
-      :> Capture "name" UserName
-      :> "collection"
-      :> "folders"
-      :> QueryParam "token" Token
-      -- :> Header "Authorization: Discogs token" Token
-      :> Header "User-Agent" UserAgent
-      :> Get '[JSON] WFolders
+    :> Get '[JSON] WFolders
     -- GET lists
     :<|> "users"
       :> Capture "name" UserName
       :> "lists"
       :> QueryParam "token" Token
-      -- :> Header "Authorization: Discogs token" Token
       :> Header "User-Agent" UserAgent
       :> Get '[JSON] WLists
     -- Get list items
     :<|> "lists"
       :> Capture "listid" Int
       :> QueryParam "token" Token
-      -- :> Header "Authorization: Discogs token" Token
       :> Header "User-Agent" UserAgent
       :> Get '[JSON] WLItems
     -- Get release item
@@ -287,43 +208,9 @@ type DiscogsAPI =
       :> "releases"
       :> Capture "releaseid" Int
       :> QueryParam "token" Token
-      -- :> Header "Authorization: Discogs token" Token
       :> Header "User-Agent" UserAgent
       :> Get '[JSON] WReleases
-    -- Get want list items
-    -- "https://api.discogs.com/users/$USR/wants?page=1&per_page=500" -H "Authorization: Discogs token=$TOK"
-    :<|> "users"
-      :> Capture "name" UserName
-      :> "wants"
-      :> QueryParam "page" Int
-      :> QueryParam "per_page" Int
-      :> QueryParam "token" Token
-      -- :> Header "Authorization: Discogs token" Token
-      :> Header "User-Agent" UserAgent
-      :> Get '[JSON] WWList
 
---
--- Get Folder items
--- :<|> "users"
---      :> Capture "name" UserName
---      :> "collection" :> "folders"
---      :> Capture "folder_id" Int
---      :> "releases"
---      :> QueryParam "token" Token
---      -- :> Header "Authorization: Discogs token" Token
---      :> Header "User-Agent" UserAgent
---      :> Get '[JSON] WReleases'
-
-discogsGetReleases ::
-  UserName ->
-  Int -> -- folder ID
-  Maybe Text -> -- sort (label artist title catno format rating added year)
-  Maybe Text -> -- sort_order (asc desc)
-  Maybe Int -> -- page# 1..
-  Maybe Int -> -- per page, max 500?
-  Maybe Token ->
-  Maybe UserAgent ->
-  ClientM WReleases
 discogsGetFolders ::
   UserName ->
   Maybe Token ->
@@ -345,16 +232,9 @@ discogsGetRelease ::
   Maybe Token ->
   Maybe UserAgent ->
   ClientM WReleases
-discogsGetWantList ::
-  UserName ->
-  Maybe Int -> -- page# 1..
-  Maybe Int -> -- per page, max 500?
-  Maybe Token ->
-  Maybe UserAgent ->
-  ClientM WWList
 discogsAPI :: Proxy DiscogsAPI
 discogsAPI = Proxy
-discogsGetReleases :<|> discogsGetFolders :<|> discogsGetLists :<|> discogsGetList :<|> discogsGetRelease :<|> discogsGetWantList = client discogsAPI
+discogsGetFolders :<|> discogsGetLists :<|> discogsGetList :<|> discogsGetRelease = client discogsAPI
 
 getWr :: WReleases -> [WRelease]
 getWr wr = rs
@@ -459,12 +339,6 @@ getR lns dr = r
           else Nothing
       _ -> Nothing
 
-    -- parse Order# (field 5)
-    _ordn :: Maybe Text
-    _ordn = case listToMaybe . mapMaybe (\WNote {field_id = i, value = v} -> if i /= 5 then Nothing else Just v) $ notes of
-      Just a -> if a /= "" then Just a else Nothing
-      _ -> Nothing
-
     -- field 7 "Play Count" is a dropdown: 1..6, Many
     plays :: Int
     plays = case listToMaybe . mapMaybe (\WNote {field_id = i, value = v} -> if i /= 7 then Nothing else Just v) $ notes of
@@ -532,46 +406,13 @@ getR lns dr = r
           dlocation = if loc == Just "" then Nothing else loc,
           dtags = tagsList,
           drating = rating,
-          dplays = plays,
-          dfavuntil = Nothing
+          dplays = plays
         }
 
 getToken :: Discogs -> (Text, Text)
 getToken di = case di of
   DiscogsSession tok un -> (tok, un)
   _ -> ("", "")
-
-releasesFromDiscogsApi :: Discogs -> Int -> IO (Either String [WRelease])
-releasesFromDiscogsApi di nreleases = do
-  m <- newManager tlsManagerSettings -- defaultManagerSettings
-  let (tok, un) = getToken di
-  let dc = mkClientEnv m discogsBaseUrl
-      query :: ClientM [WRelease]
-      query =
-        if nreleases == 0
-          then do
-            r0 <- discogsGetReleases un 0 Nothing Nothing (Just 1) (Just 500) (Just tok) userAgent
-            let rs0 = getWr r0
-            r1 <- discogsGetReleases un 0 Nothing Nothing (Just 2) (Just 500) (Just tok) userAgent
-            let rs1 = getWr r1
-            r2 <- discogsGetReleases un 0 Nothing Nothing (Just 3) (Just 500) (Just tok) userAgent
-            let rs2 = getWr r2
-            r3 <- discogsGetReleases un 0 Nothing Nothing (Just 4) (Just 500) (Just tok) userAgent
-            let rs3 = getWr r3
-            -- page 5: the collection passed 2,000 releases; a loop over all pages is still to do
-            r4 <- discogsGetReleases un 0 Nothing Nothing (Just 5) (Just 500) (Just tok) userAgent
-            let rs4 = getWr r4
-            pure $ rs0 <> rs1 <> rs2 <> rs3 <> rs4
-          else do
-            -- only read nreleases, newest first
-            r0 <- discogsGetReleases un 0 (Just "added") (Just "desc") (Just 1) (Just nreleases) (Just tok) userAgent
-            let rs0 = getWr r0
-            pure rs0
-  putTextLn $ "discogs: getting the collection (" <> show nreleases <> " releases)"
-  res <- runClientM query dc
-  case res of
-    Left err -> pure $ Left (show err)
-    Right r -> pure $ Right r
 
 releasesFromCacheFile :: FilePath -> IO (Either String [WRelease])
 releasesFromCacheFile fn = do
@@ -587,19 +428,6 @@ releasesFromCacheFile fn = do
 readDiscogsReleasesCache :: FilePath -> Map Text Int -> IO [Release]
 readDiscogsReleasesCache fn lns = do
   res <- liftIO $ releasesFromCacheFile fn
-  case res of
-    Left err -> putTextLn $ "discogs error: " <> show err
-    Right _ -> pure ()
-  let rs = case res of
-        Left _ -> []
-        Right d -> getR lns <$> d
-  pure rs
-
--- getting n Discogs Releases, all if n == 0
-readDiscogsReleases :: Discogs -> Map Text Int -> Int -> IO [Release]
-readDiscogsReleases di lns n = do
-  putTextLn "discogs: getting releases"
-  res <- liftIO $ releasesFromDiscogsApi di n
   case res of
     Left err -> putTextLn $ "discogs error: " <> show err
     Right _ -> pure ()
@@ -670,16 +498,7 @@ readDiscogsLists di = do
           DiscogsFile _ -> readDiscogsListAids dd i
           _ -> pure V.empty
         pure (n, (i, is))
-  -- let lm :: [ ( Text, (Int, Vector Int) ) ]
   lm <- traverse (getAids di) ls
-
-  -- let lm :: [(Text, (Int, Vector Int))]
-  --     lm = case di of
-  --       DiscogsFile _ -> do
-  --         (\WList{id = i, name = n} -> (n, (i, V.empty))) <$> ls
-  --       _ ->
-  --         -- lists are returend empty unless cached...
-  --         (\WList{id = i, name = n} -> (n, (i, V.empty))) <$> ls
 
   -- ...except Box CDs
   wl' <- readBoxListAids di
@@ -751,11 +570,6 @@ readWLItems tok i = do
     Left err -> Left ("Error: " <> show err)
     Right x -> Right x
 
--- create list of [ <albumID>, (locList name, locList position) ]
--- dicsogsLocList :: (Text, (Int, Vector Int)) -> [(Int, (Text, Int))]
--- dicsogsLocList (ln, (1627102, aids)) = []
--- discogsLocList (ln, (_, aids)) = zipWith (\idx aid -> (aid, (ln, idx))) [1 ..] (V.toList aids)
-
 readDiscogsListAids :: Discogs -> Int -> IO (Vector Int)
 readDiscogsListAids di i = do
   case i of
@@ -770,7 +584,6 @@ readDiscogsListAids di i = do
         Left err -> putTextLn $ "discogs error: " <> show err
         Right _ -> pure ()
 
-      -- F.traverse_ print $ take 5 . wlitems $ ls
       let aids = wlaid <$> V.fromList (wlitems (fromRight (WLItems []) res))
       pure aids
 
@@ -812,66 +625,4 @@ readBoxListAids di = do
         Right wl -> wlitems wl
   let aids = wlaid <$> wls
   let cs = wlcomment <$> wls
-  -- putTextLn "-----------------readBoxListAids"
-  -- print $ zip aids cs
-  -- print $ sortByNums aids cs
   pure . V.fromList $ sortByNums aids cs
-
--- Read list items with comments (for "Listened" lists)
-readDiscogsListAidsWithComments :: Discogs -> Int -> IO (Vector (Int, Maybe Text))
-readDiscogsListAidsWithComments di i = do
-  let (tok, _) = getToken di
-  m <- liftIO $ newManager tlsManagerSettings
-  let dc = mkClientEnv m discogsBaseUrl
-  let query :: ClientM WLItems
-      query = discogsGetList i (Just tok) userAgent
-  res <- liftIO $ runClientM query dc
-  case res of
-    Left err -> putTextLn $ "discogs error: " <> show err
-    Right _ -> pure ()
-  let aids = (\WLAid {wlaid = aid, wlcomment = c} -> (aid, c)) <$> V.fromList (wlitems (fromRight (WLItems []) res))
-  pure aids
-
-readListAidsWithCommentsCache :: FilePath -> Int -> IO (Vector (Int, Maybe Text))
-readListAidsWithCommentsCache fn i = do
-  let fn' = fn <> "l" <> show i <> "-raw.json"
-  res <- readWLItemsCache fn'
-  case res of
-    Left err -> putTextLn $ "discogs error: " <> show err
-    Right _ -> pure ()
-  let aids = (\WLAid {wlaid = aid, wlcomment = c} -> (aid, c)) <$> V.fromList (wlitems (fromRight (WLItems []) res))
-  pure aids
-
--- Extract listened dates from "Listened" lists
--- Looks for lists with names ending in "Listened" and extracts dates from comments
--- works of a Map of (list ids,  vector of album IDs), indexed by list name
-extractListenedDates :: Discogs -> Map Text (Int, Vector Int) -> IO (Map Int [Day])
-extractListenedDates dc ls = do
-  let lls = filter (isListenedList . fst) $ M.toList ls
-  allDates <- mapM (processListenedList dc) lls
-  pure $ M.unionsWith (++) allDates
-  where
-    isListenedList :: Text -> Bool
-    isListenedList name = "Listened" `T.isSuffixOf` name
-
-    processListenedList :: Discogs -> (Text, (Int, Vector Int)) -> IO (Map Int [Day])
-    processListenedList dc' (_, (listId, _)) = do
-      case dc' of
-        DiscogsFile fn -> do
-          items <- readListAidsWithCommentsCache fn listId
-          pure $ buildListenedMap items
-        DiscogsSession _ _ -> do
-          items <- readDiscogsListAidsWithComments dc' listId
-          pure $ buildListenedMap items
-
-    buildListenedMap :: Vector (Int, Maybe Text) -> Map Int [Day]
-    buildListenedMap items =
-      M.fromListWith (++)
-        . mapMaybe (\(aid, mComment) -> fmap (\c -> (aid, parseDates c)) mComment)
-        $ V.toList items
-
-    parseDates :: Text -> [Day]
-    parseDates text = fromMaybe [] $ mapM parseDate (T.lines text)
-      where
-        parseDate :: Text -> Maybe Day
-        parseDate dateText = parseTimeM True defaultTimeLocale "%Y-%m-%d" (T.unpack dateText)

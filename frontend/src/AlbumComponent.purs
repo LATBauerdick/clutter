@@ -131,10 +131,6 @@ handleAction = case _ of
     if osn == sn then pure unit else H.modify_ _ { menu { sortName = sn } }
     if osn == sn then pure unit else updateAlbumList
 
-  SetSortOrder so -> do
-    oso <- H.gets _.menu.sso
-    if oso == so then pure unit else H.modify_ _ { menu { sso = so } }
-    if oso == so then pure unit else updateAlbumList
   ToggleSortOrder -> do
     so <- H.gets _.menu.sso
     let so' = case so of
@@ -143,11 +139,6 @@ handleAction = case _ of
     H.liftAff $ Console.logShow so'
     H.modify_ _ { menu { sso =  so'  }}
     updateAlbumList
-
-  SetAlbumID albumID -> do
-    now <- H.liftAff getNow
-    H.liftAff $ Console.logShow now
-    H.modify_ _ { albumID = albumID, now = now, result = Nothing }
 
   MakeRequest event -> do
     H.liftEffect $ Event.preventDefault event
@@ -428,7 +419,6 @@ handleAction = case _ of
     H.liftAff $ Console.log msg
     H.modify_ _ { nodeMsg = Just msg }
     dacAgain
-  SetPlayFiles b -> H.modify_ _ { playFiles = b, nodeMsg = Nothing }
   NodePlayFiles aid mode -> do
     H.modify_ \s -> s { nodeMsg = Just (s.nodeName <> ": starting…"), menuOpen = Nothing }
     api <- H.gets _.apiUrl
@@ -473,7 +463,7 @@ handleAction = case _ of
       _ -> pure unit
     -- the players, in the background (a player that is off answers late): the one chosen
     -- in this browser last time if it is still there, else the first -- the Node, where it
-    -- answers. An older backend has no /api/players; then it is the Node, as before.
+    -- answers
     _ <- H.fork do
       api <- H.gets _.apiUrl
       r <- H.liftAff $ getUrl (api <> "players")
@@ -489,12 +479,7 @@ handleAction = case _ of
           -- an album opened meanwhile was asked about for the Node: again, for this player
           st <- H.get
           when (st.player /= "node" && isJust st.album) (handleAction (SetPlayer st.player))
-        _ -> do
-          rn <- H.liftAff $ getUrl (api <> "nodeinfo")
-          case (decodeJson =<< parseJson rn) :: Either JsonDecodeError { reqInfo :: String, reqResult :: Int } of
-            Right { reqInfo: n, reqResult: 1 } -> H.modify_ _ { nodeName = n }
-            _ -> H.liftAff $ Console.log ("nodeinfo: " <> rn) -- keep "Node"
-          handleAction NowWatch
+        _ -> handleAction NowWatch -- none answers
     handleAction LoadCurated
   SetPlayer pid -> do
     st <- H.modify \s -> s { player = pid, nodeMsg = Nothing
@@ -549,7 +534,7 @@ handleAction = case _ of
     H.liftAff $ Console.logShow now
     api <- H.gets _.apiUrl
     H.modify_ _ { notice = Just "Updating from Discogs: about a minute…" }
-    -- the backend fetches the collection, folders, lists and wants anew and takes them in;
+    -- the backend fetches the collection, folders and lists anew and takes them in;
     -- its answer says what came in, or why it failed (the old snapshot stays)
     r <- H.liftAff $ getUrl (api <> "req?event=update")
     let msg = case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String } of
@@ -558,7 +543,7 @@ handleAction = case _ of
     -- the menu's lists, folders and locations anew (a new list or shelf position)
     ps <- H.liftAff $ getUrl (api <> "paramsq/all")
     case (decodeJson =<< parseJson ps) :: Either JsonDecodeError ParamsJ of
-      Right { params: p } -> H.modify_ \st -> st { menu { params = p { muhq = st.menu.params.muhq } } }
+      Right { params: p } -> H.modify_ \st -> st { menu { params = p } }
       Left _ -> pure unit
     let alist = AlbumList (Just "Discogs")
     adjustSort "Discogs"
@@ -619,42 +604,6 @@ handleAction = case _ of
         H.modify_ _ { notice = Just i, streamRef = "" }
       Right { reqInfo: i } -> H.modify_ _ { notice = Just i }
       Left _ -> H.modify_ _ { notice = Just "Link: no answer" }
-  -- from a Tidal / Apple album's page: it is the stream of that release; then show the release
-  LinkStreamTo aid s -> do
-    api <- H.gets _.apiUrl
-    r <- H.liftAff $ getUrl (api <> "albumstream/" <> aid <> "?ref=" <> s <> "&op=link")
-    case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String, reqResult :: Int } of
-      Right { reqInfo: i, reqResult: 1 } -> do
-        pushView
-        showAlbum aid
-        H.modify_ _ { notice = Just i }
-      Right { reqInfo: i } -> H.modify_ _ { notice = Just i }
-      Left _ -> H.modify_ _ { notice = Just "Link: no answer" }
-  -- the file album is a version of that album: link them (appended to the collection
-  -- log), then show the album, which now stands for the files
-  LinkFile aid version -> do
-    api <- H.gets _.apiUrl
-    r <- H.liftAff $ getUrl (api <> "albumlink/" <> aid <> "?version=" <> version <> "&op=link")
-    case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String, reqResult :: Int } of
-      Right { reqInfo: i, reqResult: 1 } -> do
-        pushView
-        showAlbum aid
-        H.modify_ _ { notice = Just i }
-      Right { reqInfo: i } -> H.modify_ _ { notice = Just i }
-      Left _ -> H.modify_ _ { notice = Just "Link: no answer" }
-  -- a wrong match: take the file album off this album (appended to the collection log)
-  UnlinkFile aid version -> do
-    t <- titleOf aid
-    ok <- H.liftAff (confirmBox ("Take these files off " <> t <> "?\n\nThey are no longer a version of this album; to put them back, link them again from the file album's page."))
-    when ok do
-      api <- H.gets _.apiUrl
-      r <- H.liftAff $ getUrl (api <> "albumlink/" <> aid <> "?version=" <> version <> "&op=unlink")
-      case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String, reqResult :: Int } of
-        Right { reqInfo: i, reqResult: 1 } -> do
-          showAlbum aid
-          H.modify_ _ { notice = Just i }
-        Right { reqInfo: i } -> H.modify_ _ { notice = Just i }
-        Left _ -> H.modify_ _ { notice = Just "Unlink: no answer" }
   -- the keep mark: the backend appends it to the collection log and re-tags the album;
   -- the page stays, with the album as it now is
   KeepAlbum aid value -> do
@@ -823,7 +772,7 @@ handleAction = case _ of
                 Left _ -> "Update from Tidal: no answer"
     ps <- H.liftAff $ getUrl (api <> "paramsq/all")
     case (decodeJson =<< parseJson ps) :: Either JsonDecodeError ParamsJ of
-      Right { params: p } -> H.modify_ \st -> st { menu { params = p { muhq = st.menu.params.muhq } } }
+      Right { params: p } -> H.modify_ \st -> st { menu { params = p } }
       Left _ -> pure unit
     let alist = AlbumList (Just "Tidal")
     H.modify_ _ { notice = Just msg, listName = alist, menu { ln = "Tidal", ffs = [], sortName = "Added", sso = Asc }, sortKept = Nothing }
@@ -847,7 +796,7 @@ handleAction = case _ of
                   Left _ -> "Update from the server: no answer"
       ps <- H.liftAff $ getUrl (api <> "paramsq/all")
       case (decodeJson =<< parseJson ps) :: Either JsonDecodeError ParamsJ of
-        Right { params: p } -> H.modify_ \st -> st { menu { params = p { muhq = st.menu.params.muhq } } }
+        Right { params: p } -> H.modify_ \st -> st { menu { params = p } }
         Left _ -> pure unit
       st <- H.get
       case st.listName, st.review of
@@ -1066,8 +1015,8 @@ handleAction = case _ of
           Left _ -> when (cur == key) (H.modify_ _ { tracksLoading = false })
 
     -- each row's id and versions, from the answer's lrows and lversions (row by row)
-    withRows :: Array RowRef -> Maybe (Array (Array VersionRef)) -> Array Album -> Array Album
-    withRows rs mvs = A.mapWithIndex (\i a -> a { albumRow = index rs i, albumVersions = mvs >>= \vs -> index vs i })
+    withRows :: Array RowRef -> Array (Array VersionRef) -> Array Album -> Array Album
+    withRows rs vs = A.mapWithIndex (\i a -> a { albumRow = index rs i, albumVersions = index vs i })
 
     updateAlbumList :: forall output' m'. MonadAff m' => H.HalogenM State Action () output' m' Unit
     updateAlbumList = do

@@ -10,7 +10,6 @@
 module Details (
   DetailStore,
   AlbumFacts (..),
-  emptyDetailStore,
   readDetailStore,
   factsOf,
   attachLength,
@@ -62,9 +61,6 @@ data DetailStore = DetailStore
   , dsMasters :: Map Int Int -- by Discogs master id: the year of the first release (master-years.json)
   , dsJellyfin :: Map Text Int -- by Jellyfin album id: seconds (jellyfin-albums.json)
   }
-
-emptyDetailStore :: DetailStore
-emptyDetailStore = DetailStore M.empty M.empty M.empty M.empty M.empty M.empty
 
 -- Discogs ---------------------------------------------------------------------------------
 

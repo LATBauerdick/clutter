@@ -4,23 +4,18 @@
 {-# OPTIONS_GHC -fno-warn-warnings-deprecations #-}
 
 module Provider (
-  -- AppM
   readDiscogsListAids,
   readAlbum,
   readAlbumFrom,
   readFolders,
-  -- readLists,
   -- IO
   readDiscogsAlbums,
   readDiscogsLists,
   readDiscogsFolders,
   readTidalAlbums,
   readTidalDropped,
-  readAMusicAlbums,
   -- Else
   readFolderAids,
-  updateTidalFolderAids,
-  updateAMusicFolderAids,
   memberList,
   arrivalsList,
   readTidalLater,
@@ -30,30 +25,26 @@ module Provider (
 )
 where
 
--- import Data.Text.Encoding ( decodeUtf8 )
 import qualified Data.Char as Ch
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
 import Data.Vector (Vector)
 import qualified Data.Vector as V
-import qualified FromAMusic as FA (readAMusicReleases)
 import qualified FromDiscogs as FD (
   readDiscogsFolders,
   readDiscogsFoldersCache,
   readDiscogsListAids,
   readDiscogsLists,
   readDiscogsRelease,
-  readDiscogsReleases,
   readDiscogsReleasesCache,
  )
-import qualified FromTidal as FT (readTidalDropped, readTidalLater, readTidalReleases, readTidalReleasesCache, readTidalStore, tidalStorePath)
+import qualified FromTidal as FT (readTidalDropped, readTidalLater, readTidalReleasesCache, readTidalStore, tidalStorePath)
 import Data.Time (UTCTime)
 import System.Directory (doesFileExist, getModificationTime)
 import System.IO.Unsafe (unsafePerformIO)
 import qualified Wikidata as W (displayName)
 import Relude
 import Types (
-  AMusic (..),
   Album (..),
   ArtistRef (..),
   AlbumKey (..),
@@ -65,16 +56,8 @@ import Types (
   Release (..),
   TagFolder (..),
   rowOf,
-  Tidal (..),
-  TidalInfo (..),
   envGetDiscogs,
-  getAMusic,
-  getTidal,
  )
-
--- import Relude.Debug ( trace )
--- debug :: a -> Text -> a
--- debug a b = trace (toString b) a
 
 dToAlbum :: Release -> Album
 dToAlbum r =
@@ -96,7 +79,6 @@ dToAlbum r =
     (drating r)
     (dplays r)
     [] -- albumListenedDates, from the play log (Listened.attachPlays)
-    Nothing -- albumFavoriteUntil
     (wikiKeys r) -- albumWikiKeys
     Nothing -- albumWiki, from wikidata.json (Wikidata.attachWiki)
     Nothing -- albumAllMusic
@@ -135,8 +117,6 @@ readAlbum aid = envGetDiscogs >>= \p -> readAlbumFrom p aid
 readAlbumFrom :: Discogs -> Int -> AppM (Maybe Album)
 readAlbumFrom p aid = do
   lns <- asks listNamesR >>= readIORef
-  -- let getFolderName :: Int -> Maybe Text
-  --     getFolderName fid = fmap fst . find (\(_, li) -> li == fid) $ M.toList lns
   d <- case p of
     DiscogsSession _ _ -> liftIO $ FD.readDiscogsRelease p lns aid
     _ -> pure Nothing
@@ -144,11 +124,10 @@ readAlbumFrom p aid = do
   putTextLn $ "discogs: release " <> maybe "not found" albumTitle a
   pure a
 
-readDiscogsAlbums :: Discogs -> Map Text Int -> IO (Vector Album)
-readDiscogsAlbums di lns = do
-  ds <- case di of
-    DiscogsFile fn -> FD.readDiscogsReleasesCache fn lns
-    _ -> FD.readDiscogsReleases di lns 0
+-- the collection as the snapshot in that folder has it
+readDiscogsAlbums :: FilePath -> Map Text Int -> IO (Vector Album)
+readDiscogsAlbums dir lns = do
+  ds <- FD.readDiscogsReleasesCache dir lns
   let as = dToAlbum <$> ds
   putTextLn $ "discogs: " <> show (length as) <> " releases"
   pure $ V.fromList as
@@ -168,18 +147,6 @@ readFolders = do
 readDiscogsFolders :: Discogs -> IO (Map Text Int)
 readDiscogsFolders (DiscogsFile fn) = FD.readDiscogsFoldersCache fn
 readDiscogsFolders di = FD.readDiscogsFolders di
-
--- the entry "Tidal" among the lists; what the list shows is worked out when it is asked for
--- (tidalList)
-updateTidalFolderAids :: Map AlbumKey Album -> Map Text (Int, Vector AlbumKey) -> Map Text (Int, Vector AlbumKey)
-updateTidalFolderAids am = M.insert "Tidal" (fromEnum TTidal, allTidal)
- where
-  allTidal = sAdded (V.fromList [k | k@(T _) <- M.keys am])
-  sAdded :: Vector AlbumKey -> Vector AlbumKey
-  sAdded aids = V.fromList (fst <$> sortBy (\(_, a) (_, b) -> comparing (fmap albumAdded) b a) asi)
-   where
-    asi :: [(AlbumKey, Maybe Album)]
-    asi = map (\aid -> (aid, M.lookup aid am)) $ V.toList aids
 
 -- the rows of some albums, newest first (by the row's date added: the lead's): each key
 -- as its album's row (Layer.lyRow), each album once
@@ -258,51 +225,19 @@ readTidalDropped = do
           writeIORef droppedCache (Just (mt, s))
           pure s
 
--- populate the aids for folders from the folder+id in each Album
-updateAMusicFolderAids :: Map AlbumKey Album -> Map Text (Int, Vector AlbumKey) -> Map Text (Int, Vector AlbumKey)
-updateAMusicFolderAids am = M.insert "Apple Music" (fromEnum TAMusic, allAMusic)
- where
-  -- for "AppleMusic" folder, an album that a Tidal album's lookup names is shown as that one
-  aMusicToTidal :: Map AlbumKey AlbumKey
-  aMusicToTidal =
-    M.fromList
-      . mapMaybe
-        ( \a ->
-            case albumLookup a of
-              Just k | k /= albumID a -> Just (k, albumID a)
-              _ -> Nothing
-        )
-      . M.elems
-      $ am
-  allAMusic =
-    V.map (\i -> fromMaybe i (i `M.lookup` aMusicToTidal))
-      . sAdded
-      . V.map fst
-      . V.filter (\(_, f) -> f == fromEnum TAMusic)
-      . V.map (\a -> (albumID a, albumFolder a))
-      . V.fromList
-      $ M.elems am
-  sAdded :: Vector AlbumKey -> Vector AlbumKey
-  sAdded aids = V.fromList (fst <$> sortBy (\(_, a) (_, b) -> comparing (fmap albumAdded) b a) asi)
-   where
-    asi :: [(AlbumKey, Maybe Album)]
-    asi = map (\aid -> (aid, M.lookup aid am)) $ V.toList aids
-
+-- The Discogs folders as lists, from the folder of each record, and the built-in lists. What
+-- "All" and "Tidal" show is worked out when they are asked for (allList, tidalList); here they
+-- have only their names. "Apple Music" is empty until there is a store of Apple Music albums.
 readFolderAids :: Map Text Int -> Map AlbumKey Album -> Map Text (Int, Vector AlbumKey)
 readFolderAids fm am = fam
  where
   fam' = M.map getFolder fm
   fam =
-    updateTidalFolderAids am
-      . updateAMusicFolderAids am
+    M.insert "Tidal" (fromEnum TTidal, V.empty)
+      . M.insert "Apple Music" (fromEnum TAMusic, V.empty)
       . M.insert "Discogs" (fromEnum TDiscogs, allDiscogs)
-      . M.insert "All" (fromEnum TAll, allAlbums)
+      . M.insert "All" (fromEnum TAll, V.empty)
       $ fam'
-  allAlbums =
-    sAdded
-      . V.map albumID
-      . V.fromList
-      $ M.elems am
   allDiscogs =
     sAdded
       . V.map fst
@@ -326,22 +261,8 @@ readFolderAids fm am = fam
     asi :: [(AlbumKey, Maybe Album)]
     asi = map (\aid -> (aid, M.lookup aid am)) $ V.toList aids
 
--- items[].item.type
--- "SINGLE"
--- "ALBUM"
--- "EP"
-
--- link : http://www.tidal.com/album/aid
---             https://listen.tidal.com/album/
---             https://www.discogs.com/release/
-
--- items[].item.audioQuality
--- LOSSLESS
--- HI_RES
--- HIGH
-
-readTidalAlbums :: Tidal -> IO (Vector Album)
-readTidalAlbums p = do
+readTidalAlbums :: IO (Vector Album)
+readTidalAlbums = do
   let
     ttoCoverURL r =
       T.concat
@@ -349,11 +270,8 @@ readTidalAlbums p = do
         , T.intercalate "/" $ T.splitOn "-" (dcover r)
         , T.pack "/320x320.jpg"
         ]
-    -- tgetAlbumURL :: Album -> Text
-    -- tgetAlbumURL a = makeTidalURL (albumID a)
     makeTidalURL :: Int -> Text
     makeTidalURL tid =
-      -- T.pack $ "https://listen.tidal.com/album/" ++ show tid
       T.pack $ "tidal://album/" ++ show tid
 
     toAlbum r =
@@ -375,7 +293,6 @@ readTidalAlbums p = do
         0
         0
         [] -- albumListenedDates, from the play log
-        (dfavuntil r) -- albumFavoriteUntil
         (("t:" <> show (daid r)) : wikiKeys r) -- albumWikiKeys
         Nothing -- albumWiki, from wikidata.json (Wikidata.attachWiki)
         Nothing -- albumAllMusic
@@ -384,46 +301,7 @@ readTidalAlbums p = do
   -- without it, the favourites dump as before
   store <- FT.tidalStorePath
   haveStore <- doesFileExist store
-  ds <- case getTidal p of
-    TidalFile _ | haveStore -> FT.readTidalStore store
-    TidalFile fn -> FT.readTidalReleasesCache fn
-    _ -> FT.readTidalReleases (getTidal p)
+  ds <- if haveStore then FT.readTidalStore store else FT.readTidalReleasesCache "cache/traw.json"
   let as = toAlbum <$> ds
   putTextLn $ "tidal: " <> show (length as) <> " albums"
-  -- print $ drop (length as - 4) as
-  pure $ V.fromList as
-
-readAMusicAlbums :: AMusic -> IO (Vector Album)
-readAMusicAlbums p = do
-  let
-    atoCoverURL r = T.replace "{h}" "320" $ T.replace "{w}" "320" (dcover r)
-    makeAMusicURL cid = "https://beta.music.apple.com/library/albums/" <> cid
-    toAlbum r =
-      Album
-        (A (daid r))
-        (dinst r)
-        (dtitle r)
-        (T.intercalate ", " $ dartists r)
-        (dreleased r)
-        (atoCoverURL r)
-        (dadded r)
-        (fromEnum TAMusic)
-        (makeAMusicURL $ fromMaybe "" (dlocation r))
-        "AppleMusic"
-        (appleKey r) -- albumLookup
-        Nothing
-        (dlocation r)
-        (dtags r)
-        0
-        0
-        [] -- albumListenedDates, from the play log
-        (dfavuntil r) -- albumFavoriteUntil
-        (wikiKeys r) -- albumWikiKeys
-        Nothing -- albumWiki, from wikidata.json (Wikidata.attachWiki)
-        Nothing -- albumAllMusic
-        (artistRefs r) -- albumArtists
-  ds <- FA.readAMusicReleases (getAMusic p)
-  let as = toAlbum <$> ds
-  -- print as
-  unless (null as) $ putTextLn $ "apple music: " <> show (length as) <> " albums"
   pure $ V.fromList as

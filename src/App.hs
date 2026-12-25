@@ -52,7 +52,6 @@ import Env (
   envRefreshAlbum,
   envRefreshAlbumE,
   envUpdateMenuParams,
-  envUpdateSort,
  )
 import qualified AlbumLayer as AL
 import Collection (appendLead, appendMark, appendMerge, appendNotSame, appendRate, appendRef, parseDiscogsRef, appendSkip, appendSplit, appendTag, appendVersion, collectionFile, readCurated, followMove, parseStreamRef, readMoves, reviewedFiles, sameKind)
@@ -73,7 +72,7 @@ import Network.HTTP.Media ((//), (/:))
 import Network.Wai
 import Network.Wai.Handler.Warp
 import Relude
-import Render (renderAlbumJournal, renderAlbumText, renderAlbumView, renderAlbumsView, renderApp)
+import Render (renderAlbumJournal, renderAlbumText, renderApp)
 import Servant
 import System.Directory (doesDirectoryExist, doesFileExist, findExecutable, getTemporaryDirectory, makeAbsolute)
 import System.Exit (ExitCode (..))
@@ -125,19 +124,6 @@ instance MimeRender Picture RawHtml where
   mimeRender _ = unRaw
 
 ------------- Clutter API defined in Servant
-
-type API0 =
-  "album"
-    :> Capture "aid" AlbumKey
-    :> Get '[HTML] RawHtml
-
-type API1 =
-  "albums"
-    :> Capture "list" Text
-    :> QueryParam "sortBy" Text
-    :> QueryParam "sortOrder" Text
-    :> QueryParams "focus" Text
-    :> Get '[HTML] RawHtml
 
 type API4 =
   "api"
@@ -211,18 +197,13 @@ type API12 =
     :> QueryParam "to" Int
     :> Get '[JSON] ReqJ
 
--- the Node's player name from /SyncStatus (e.g. "lblue") in reqInfo
 -- /api/players: every player ▶ can use -- the Node ("node") and the players of the Lyrion
 -- Music Server ("lms:<mac>"); the play and transport routes take one as ?player=
 type API13 =
   ( "api"
-      :> "nodeinfo"
-      :> Get '[JSON] ReqJ
+      :> "players"
+      :> Get '[JSON] [PlayerJ]
   )
-    :<|> ( "api"
-            :> "players"
-            :> Get '[JSON] [PlayerJ]
-         )
     -- the DAC a player feeds (CLUTTER_DAC): which of its sources has it (reqInfo, a player's
     -- name); take=1 gives it to this player
     :<|> ( "api"
@@ -383,7 +364,6 @@ data CandV = CandV
   deriving (Show, Generic)
 instance ToJSON CandV
 
--- a file album as a version of another album (docs/jellyfin-plan.md)
 -- tracks, credits and review of an album (docs/album-page-plan.md, phase 2): fetched from
 -- Discogs (a physical release) or Tidal (a stream) when first asked for, then from the
 -- per-album cache; refresh=1 refetches. The tracks and credits are the version's, the review
@@ -411,8 +391,8 @@ type API16 =
     :> Capture "aid" AlbumKey
     :> Get '[JSON] ReqJ
 
--- give a Discogs release its Tidal or Apple Music album by hand, or take that off again
--- (docs/jellyfin-plan.md): /api/albumstream/D375065?ref=<T…, A… or a share link>&op=link|unlink,
+-- give an album a Tidal, Apple Music or Qobuz album by hand
+-- (docs/jellyfin-plan.md): /api/albumstream/D375065?ref=<T…, A…, Q… or a share link>&op=link,
 -- appended to the collection log. Not a write to Discogs: the Location field stays as it is.
 type API19 =
   "api"
@@ -422,8 +402,8 @@ type API19 =
     :> QueryParam "op" Text
     :> Get '[JSON] ReqJ
 
--- make a file album a version of an album, or take that off (docs/jellyfin-plan.md):
--- /api/albumlink/D1365907?version=J32aa…&op=link|unlink, appended to the collection log
+-- make a file album a version of an album (docs/jellyfin-plan.md):
+-- /api/albumlink/D1365907?version=J32aa…&op=link, appended to the collection log
 type API18 =
   "api"
     :> "albumlink"
@@ -684,9 +664,7 @@ data ReqJ = ReqJ
 instance ToJSON ReqJ
 
 type ClutterAPI =
-  API0
-    :<|> API1
-    :<|> API4
+  API4
     :<|> API5
     :<|> API6
     :<|> API7
@@ -766,9 +744,7 @@ appWith sd env = addAllOriginsMiddleware . addNoCacheMiddleware $ serve clutterA
 
 clutterServer :: FilePath -> ServerT ClutterAPI AppM
 clutterServer sd =
-  serveAlbum
-    :<|> serveAlbums
-    :<|> (serveAlbumq :<|> serveAlbumrefresh)
+  (serveAlbumq :<|> serveAlbumrefresh)
     :<|> serveAlbumsq
     :<|> serveParamsq
     :<|> serveReq
@@ -777,7 +753,7 @@ clutterServer sd =
     :<|> serveListenedq
     :<|> serveNodeplay
     :<|> serveNodectl
-    :<|> (serveNodeinfo :<|> servePlayers :<|> serveDac :<|> serveNowplaying :<|> serveNowart :<|> serveSignal :<|> serveShow :<|> serveTrackalbum)
+    :<|> (servePlayers :<|> serveDac :<|> serveNowplaying :<|> serveNowart :<|> serveSignal :<|> serveShow :<|> serveTrackalbum)
     :<|> serveAlbumxq
     :<|> serveAlbumtq
     :<|> serveAlbumdrop
@@ -802,6 +778,7 @@ clutterServer sd =
 
     -- get ids from either list or tags (#tag)
     ly <- readIORef (layerR env)
+    am <- readIORef (albumsR env)
     keys0 <- case T.stripPrefix "#" ln of
       Just tag -> envGetTag tag
       Nothing -> V.toList <$> getList env ln
@@ -809,13 +786,8 @@ clutterServer sd =
     -- in the Discogs Location field, albumLocIdx), records without one last; the folder's
     -- own order is Discogs'. (The box holds CDs and DVDs too, so the box list stays the
     -- place list and CDR the medium.)
-    keys <-
-      if ln == "CDR"
-        then do
-          am0 <- readIORef (albumsR env)
-          let slot k = M.lookup k am0 >>= albumLocIdx
-          pure (sortOn (\k -> (isNothing (slot k), slot k)) keys0)
-        else pure keys0
+    let slot k = M.lookup k am >>= albumLocIdx
+        keys = if ln == "CDR" then sortOn (\k -> (isNothing (slot k), slot k)) keys0 else keys0
     -- A shelf list's rows are records, each with its own tags (Collection.shelfIndexTags).
     -- Every other list shows an album once, as its row (its lead version), which matches
     -- on the tags of all its versions; a list of plays (Listened) has a row per play.
@@ -829,9 +801,9 @@ clutterServer sd =
     aidset <- focusFilterIn (if shelf then shelfTagsR env else tagsR env) fs (Set.fromList aids')
     let aids = V.mapMaybe (\i -> if i `Set.member` aidset then Just i else Nothing) . V.fromList $ aids'
     ---------------------------------------------------------------------------------
-    envr <- envUpdateSort msb mso
-    let EnvR am _ _ _ _ sn so _ _ _ = envr
-    let doSort = getSort env am sn
+    let sn = fromMaybe "Default" msb
+        so = if mso == Just "Desc" then Desc else Asc
+        doSort = getSort env am sn
     case versionKind ln of
       Nothing -> pure . V.map (\k -> let i = if shelf then k else nameOf ly k in RowL i i k) . doSort so $ aids
       -- a list of one kind of version: each album on the one it opens on, newest first by
@@ -1219,8 +1191,7 @@ clutterServer sd =
 
   -- For a file album: the releases and stream albums it may be a version of, by title --
   -- the same, or one title inside the other ("Mind Maps 6" in "FSOLdigital Presents Mind
-  -- Maps 6"), or most words shared -- with a shared artist word breaking ties. The automatic
-  -- import (scripts/import-inventory-links.py) only takes exact pairs; these are for a click.
+  -- Maps 6"), or most words shared -- with a shared artist word breaking ties.
   candidatesFor :: Layer -> Map AlbumKey Album -> Album -> [CandV]
   --
   -- Likewise for a stream album: the albums it may be a version of (a release, a file
@@ -1370,14 +1341,8 @@ clutterServer sd =
                   envReloadLog
                   takeIn s
                   pure $ answer True ("Linked " <> name s <> " to “" <> albumTitle a <> "”" <> along)
-      (Just a, Just s, Just "unlink")
-        | s `elem` mine ->
-            logged (\fn -> appendSplit fn now s a) $ do
-              envReloadLog
-              pure $ answer True ("Took " <> name s <> " off “" <> albumTitle a <> "”")
-        | otherwise -> pure $ answer False "That stream is not linked to this album"
       (Just _, Nothing, _) -> pure $ answer False "Not a Tidal, Apple Music or Qobuz album: paste T<id>, A<id>, Q<id> or a share link"
-      _ -> pure $ answer False "op must be link or unlink"
+      _ -> pure $ answer False "op must be link (/api/albumsplit takes a version off)"
 
   serveAlbumlink :: AlbumKey -> Maybe AlbumKey -> Maybe Text -> AppM ReqJ
   serveAlbumlink i0 mversion mop = do
@@ -1409,13 +1374,7 @@ clutterServer sd =
                   envReloadLog
                   pure $ answer True ("Linked the files to “" <> albumTitle a <> "”" <> along)
         | otherwise -> pure $ answer False "No such file album"
-      (_, Just a, Just (J j), Just "unlink")
-        | J j `elem` versionsOfKey ly i ->
-            logged (\fn -> appendSplit fn now (J j) a) $ do
-              envReloadLog
-              pure $ answer True ("Took the files off “" <> albumTitle a <> "”")
-        | otherwise -> pure $ answer False "These files are not linked to this album"
-      _ -> pure $ answer False "version must be a file album (J…), op link or unlink"
+      _ -> pure $ answer False "version must be a file album (J…), op link (/api/albumsplit takes a version off)"
 
   -- The album layer by hand (docs/album-layer-plan.md › Slices, 3). Each answer carries
   -- the key of the album's row afterwards, the page the album is shown on.
@@ -1770,7 +1729,7 @@ clutterServer sd =
             liftIO $ hPutStrLn stderr ("keep mark: " <> show i <> " " <> fromMaybe "?" (toString <$> mv))
             pure $ answer True (said <> ": “" <> albumTitle a <> "”")
 
-  -- The inventory's matches that scripts/import-inventory-links.py left for review: not
+  -- The inventory's matches that were not linked by themselves (2026-11-25): not
   -- "sure" (the artist differs, or only the title agrees), or several albums fit (the vinyl
   -- and the CD). Read from its TSV (CLUTTER_INVENTORY, else
   -- ~/Sync/clutter/link-candidates.tsv: with the stores, not in cache/) when asked for; a file album the log has
@@ -1942,7 +1901,7 @@ clutterServer sd =
           Right m -> sj{reqInfo = m}
           Left e -> sj{reqInfo = e, reqResult = 0}
     case r of
-      -- Discogs: the collection, folders, lists and wants anew (about a minute)
+      -- Discogs: the collection, folders and lists anew (about a minute)
       Just "update" -> answer <$> liftIO (refreshGuarded (runSource env) Discogs)
       -- Tidal: token, favourites, Save for later, the album store, new links
       Just "tidal" -> answer <$> liftIO (refreshGuarded (runSource env) Tidal)
@@ -2112,14 +2071,6 @@ clutterServer sd =
         , reqResult = if isJust found then 1 else 0
         }
 
-  serveNodeinfo :: AppM ReqJ
-  serveNodeinfo = do
-    now <- liftIO getZonedTime
-    let dtl = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
-    (ok, info) <- liftIO bluosName
-    liftIO $ hPutStrLn stderr ("nodeinfo: " <> toString info)
-    pure ReqJ{reqTime = dtl, reqInfo = info, reqResult = if ok then 1 else 0}
-
   serveAlbump :: AlbumKey -> AppM AlbumJ
   serveAlbump i0 = do
     i <- keyOf i0
@@ -2138,27 +2089,7 @@ clutterServer sd =
     pure aj
 
   serveApp :: AppM RawHtml
-  serveApp = do
-    html <- renderApp "Clutter Prototype"
-    pure . RawHtml $ L.renderBS html
-
-  serveAlbum :: AlbumKey -> AppM RawHtml
-  serveAlbum a = do
-    now <- liftIO getZonedTime -- `debugId`
-    ma <- envUpdateAlbum a
-    html <- renderAlbumView ma now
-    pure . RawHtml $ L.renderBS html
-
-  serveAlbums ::
-    Text ->
-    Maybe Text ->
-    Maybe Text ->
-    [Text] ->
-    AppM RawHtml
-  serveAlbums ln msb mso fs = do
-    rows <- decodeListQuery ln msb mso fs
-    html <- renderAlbumsView ln fs (V.map rwKey rows)
-    pure . RawHtml $ L.renderBS html
+  serveApp = pure . RawHtml . L.renderBS $ renderApp "Clutter Prototype"
 
 -- the Node's name from /SyncStatus, or why there is none
 bluosName :: IO (Bool, Text)
@@ -2798,11 +2729,6 @@ bluosGetOn mgr base path = do
     Left e -> Left ("Node: bad request " <> show e)
     Right body -> Right (decodeUtf8 body)
 
-isDiscogs :: AlbumKey -> Bool
-isDiscogs k = case k of
-  D _ -> True
-  _ -> False
-
 -- True: the play is in clutter's log (the side effects may still fail; stderr says so)
 updateAlbumsPlayed :: Album -> AppM Bool
 updateAlbumsPlayed a = do
@@ -2843,7 +2769,7 @@ updateAlbumsPlayed a = do
   -- the cover for the Day One entry
   -- enable Day One CLI w/ `sudo bash /Applications/Day\ One.app/Contents/Resources/install_cli.sh`
   -- make sure the journal does already exist
-  let js = map T.unpack $ renderAlbumJournal vs a now
+  let js = map T.unpack $ renderAlbumJournal vs a
   let iurl = fromMaybe "!!error!!" $ viaNonEmpty head js
   -- The Day One CLI (symlinked from /usr/local/bin into the app bundle since
   -- 2026-09-18) runs App-Sandboxed and can only read its own containers, so
@@ -3006,7 +2932,7 @@ runScript cmd args = do
     (ExitSuccess, _, err) -> Right (toText err)
     (ExitFailure _, _, err) -> Left (lastLine err)
 
--- Discogs: update-json --discogs replaces the snapshot (collection, folders, lists, wants),
+-- Discogs: update-json --discogs replaces the snapshot (collection, folders, lists),
 -- which is taken in again; new releases get their Wikidata links and playing times
 refreshDiscogs :: AppM (Either Text Text)
 refreshDiscogs =

@@ -208,7 +208,6 @@ playAlbum e =
     , albumRating = 0
     , albumPlays = 0
     , albumListenedDates = [peTs e]
-    , albumFavoriteUntil = Nothing
     , albumWikiKeys = catMaybes [("t:" <>) . show <$> peTidal e, ("a:" <>) . show <$> peApple e]
     , albumWiki = Nothing
     , albumAllMusic = Nothing

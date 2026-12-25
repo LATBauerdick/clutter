@@ -15,7 +15,6 @@ module Env (
   envLinksReload,
   envRefreshAlbumE,
   envGetTag,
-  envUpdateSort,
   envUpdateMenuParams,
   envRefreshPlays,
   envReloadLog,
@@ -25,7 +24,6 @@ where
 
 import Data.Aeson (FromJSON (..), decode)
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromJust)
 import qualified Data.Text as T (all, find, length, stripPrefix)
 import Data.Vector (Vector)
 import qualified Data.Vector as V (
@@ -36,8 +34,6 @@ import qualified Data.Vector as V (
   toList,
  )
 import Provider (
-  -- extractListenedDates,
-  readAMusicAlbums,
   readAlbum,
   readAlbumFrom,
   readDiscogsAlbums,
@@ -54,8 +50,6 @@ import Provider (
   serverList,
   tidalList,
   allList,
-  updateAMusicFolderAids,
-  updateTidalFolderAids,
  )
 
 import Wikidata (attachWiki, readWikiStore)
@@ -71,10 +65,6 @@ import Data.Time (addUTCTime, defaultTimeLocale, formatTime, getCurrentTime)
 import Relude
 import System.IO (hPutStrLn)
 import Types (
-  -- Discogs (..),
-
-  AMusic (..),
-  AMusicInfo (..),
   Album (..),
   Facts,
   AlbumKey (..),
@@ -87,51 +77,28 @@ import Types (
   PlayEvent (..),
   SortOrder (..),
   rowOfName,
-  Tidal (..),
-  TidalInfo (..),
   envGetEnvr,
   pLocList,
  )
 
+-- what the server itself reads of tok.json (the scripts read the rest)
 data TokJ = TokJ
-  { amt :: Text
-  , aky :: Text
-  , tok :: Text
+  { tok :: Text
   , usr :: Text
-  , jky :: Text
-  , tid :: Text
-  , tsi :: Text
-  , tcc :: Text
-  , tdt :: Text
   }
-  deriving (Generic, Show)
+  deriving (Generic)
 instance FromJSON TokJ
 
--- the snapshot readers and the Discogs credentials (tok.json), for the live calls left:
--- "Update this album", Played, the Want list
-getProviders :: IO (Tidal, AMusic, Discogs, Discogs)
-getProviders = do
-  ts <- fromJust . decode <$> readFileLBS "tok.json" :: IO TokJ
-  let appleMusicDevToken = amt ts
-      appleMusicUserToken = aky ts
-      discogsDevToken = tok ts
-      discogsUserName = usr ts
-  pure
-    ( Tidal $ TidalFile "cache/traw.json" -- Tidal from cache
-    , AMusic $ AMusicSession appleMusicDevToken appleMusicUserToken
-    , DiscogsSession discogsDevToken discogsUserName
-    , DiscogsFile "cache/" -- Discogs from cache
-    )
+-- the Discogs snapshot (update-json --discogs)
+discogsCache :: FilePath
+discogsCache = "cache/"
 
 envUpdateMenuParams :: AppM MenuParams
 envUpdateMenuParams = do
   envr <- envGetEnvr
   env <- ask
 
-  let uhq :: Text
-      uhq = url env <> "albums/"
-
-      ss = sorts env -- sort criteria
+  let ss = sorts env -- sort criteria
       sts :: [Text] -- sorted tags
       sts =
         -- sorted tags
@@ -162,8 +129,7 @@ envUpdateMenuParams = do
 
   let ms =
         MenuParams
-          { muhq = uhq
-          , msorts = ss
+          { msorts = ss
           , msts = sts
           , mlistNames = sli
           , mlocNames = slo
@@ -171,17 +137,15 @@ envUpdateMenuParams = do
           }
   pure ms
 
--- get laters n releases from Discogs
 -- "Update from Tidal": take in the Tidal album store again after update-json --tidal has
 -- brought it up to date (new favourites, the Save for later list), without a restart.
 -- Tidal albums are replaced by the store's, so their tags follow; the Wikidata links and
--- the album facts are read again, since the update may have added to them; the Tidal and
--- All lists are rebuilt. Discogs is not asked. Returns how many albums are new.
+-- the album facts are read again, since the update may have added to them. Discogs is not
+-- asked. Returns how many albums are new.
 envTidalReload :: AppM Int
 envTidalReload = do
   env <- ask
-  (tidalCached, _, _, _) <- liftIO getProviders
-  vta <- liftIO $ readTidalAlbums tidalCached
+  vta <- liftIO readTidalAlbums
   liftIO readWikiStore >>= writeIORef (wikiLinksR env) . attachWiki
   liftIO readDetailStore >>= writeIORef (albumFactsR env) . factsOf
   let tidalAlbums = M.fromList $ (\a -> (albumID a, a)) <$> V.toList vta
@@ -191,11 +155,6 @@ envTidalReload = do
   new <- atomicModifyIORef' (baseR env) $ \oldAlbums ->
     (tidalAlbums <> foldr M.delete oldAlbums (toList dropped), M.size (tidalAlbums `M.difference` oldAlbums))
   rebuild
-  allAlbums <- readIORef (albumsR env)
-  oldLists <- readIORef (listsR env)
-  let rebuilt = readFolderAids M.empty allAlbums -- the built-in lists only
-      fresh = M.filterWithKey (\k _ -> k `elem` ["Tidal", "All"]) rebuilt
-  writeIORef (listsR env) (fresh <> oldLists)
   pure new
 
 -- Take clutter's Jellyfin album store in again (after scripts/update-jellyfin-albums.py),
@@ -237,10 +196,9 @@ envJellyfinReload = do
 envDiscogsReload :: AppM (Either Text (Int, Int))
 envDiscogsReload = do
   env <- ask
-  (_, _, _, dc) <- liftIO getProviders -- the cached snapshot, cache/
-  fns <- liftIO $ readDiscogsFolders dc
-  vda <- liftIO $ readDiscogsAlbums dc fns
-  lm <- liftIO $ readDiscogsLists dc
+  fns <- liftIO $ readDiscogsFolders (DiscogsFile discogsCache)
+  vda <- liftIO $ readDiscogsAlbums discogsCache fns
+  lm <- liftIO $ readDiscogsLists (DiscogsFile discogsCache)
   let isD a = case albumID a of
         D _ -> True
         _ -> False
@@ -348,16 +306,18 @@ rebuild = do
 --
 initInit :: IO (Discogs, Map AlbumKey Album, Map Text Int, Map Text (Int, Vector AlbumKey), Text)
 initInit = do
-  (t, aMusic, dci, dc) <- getProviders
+  let dc = DiscogsFile discogsCache
+  -- for the live calls left: a release that is not held, or that Discogs changed
+  dci <- discogsFromTok
+  when (isNothing dci) $ hPutStrLn stderr "WARNING: no Discogs token and user in tok.json: what is asked of Discogs will fail"
 
   -- read the map of Discogs folder names and ids
   -- fns :: Map Text Int
   fns <- readDiscogsFolders dc
 
-  -- vda/vma/vta :: Vector of Album
-  vta <- readTidalAlbums t
-  vma <- readAMusicAlbums aMusic
-  vda <- liftIO $ readDiscogsAlbums dc fns
+  -- vda/vta :: Vector of Album
+  vta <- readTidalAlbums
+  vda <- readDiscogsAlbums discogsCache fns
   -- the albums on the file server, from clutter's Jellyfin album store
   jstore <- readJellyfinStore
   let vja = V.fromList (jellyfinAlbums jstore)
@@ -365,12 +325,12 @@ initInit = do
   let albums' :: Map AlbumKey Album
       albums' =
         M.fromList $
-          (\a -> (albumID a, a)) <$> V.toList (vda <> vta <> vma <> vja)
+          (\a -> (albumID a, a)) <$> V.toList (vda <> vta <> vja)
 
   -- read the map of Discogs lists (still empty album ids if from API)
   lm <- readDiscogsLists dc
 
-  pure (dci, albums', fns, lm, jsWeb jstore)
+  pure (fromMaybe (DiscogsSession "" "") dci, albums', fns, lm, jsWeb jstore)
 
 envInit :: IO Env
 envInit = do
@@ -403,9 +363,8 @@ envInit = do
     hPutStrLn stderr $
       "WARNING: " <> cfn <> " has no format line: it is not in the album format yet "
         <> "(scripts/album-layer-migrate.py --write), so no album here has two versions"
-  let plays' = plays0
   dropped <- readTidalDropped
-  let (layer', albums', shelfTags') = derive dropped alog plays' (attachWiki wstore) (factsOf dstore) albums''
+  let (layer', albums', shelfTags') = derive dropped alog plays0 (attachWiki wstore) (factsOf dstore) albums''
   hPutStrLn stderr $ "album layer: " <> show (M.size (lyVersions layer')) <> " albums, " <> show (M.size (lyRow layer')) <> " versions under another row"
 
   -- create the Tags index
@@ -425,12 +384,9 @@ envInit = do
   ar <- newIORef albums'
   lr <- newIORef lists'
   lcs <- newIORef lcs'
-  lds <- newIORef plays'
+  lds <- newIORef plays0
   lnr <- newIORef listNames'
-  sr <- newIORef "Default"
-  so <- newIORef Asc
   tr <- newIORef tagsMap
-  fr <- newIORef []
   wlr <- newIORef (attachWiki wstore)
   afr <- newIORef (factsOf dstore)
   bsr <- newIORef albums''
@@ -480,10 +436,6 @@ envInit = do
       , playsR = lds
       , listNamesR = lnr
       , tagsR = tr
-      , focusR = fr
-      , sortNameR = sr
-      , sortOrderR = so
-      , url = "/"
       , getList = getList'
       , sorts = V.fromList $ M.keys sfs
       , getSort = \am sn -> fromMaybe sDef (M.lookup sn sfs) am
@@ -517,6 +469,7 @@ getList' ln = case listenedName ln of
         withLayer (arrivalsList later (toText (formatTime defaultTimeLocale "%Y-%m-%d" (addUTCTime (negate (60 * 86400)) now))))
     | ln == "All" -> withLayer allList
     | ln == "Tidal" -> withLayer tidalList
+    | ln == "Apple Music" -> pure V.empty -- (not a Discogs list to be fetched: Provider.readFolderAids)
     | ln == "Server" -> withLayer (`serverList` Nothing)
     | Just s <- T.stripPrefix "Server " ln -> withLayer (`serverList` Just s)
     | otherwise -> getDiscogsList ln
@@ -532,11 +485,6 @@ getDiscogsList ln = do
   if V.null aids'
     then do
       aids <- readDiscogsListAids lid
-      -- update location info in albums
-      --   go through this list and update location in albums
-      -- am <- liftIO ( readIORef (albumsR env) )
-      -- am' <- updateLocations lists ln am aids -- not yet implemented
-      -- _ <- writeIORef (albumsR env) am'
       when (pLocList ln) $ do
         lcs <- readIORef (locsR env)
         am <- readIORef (albumsR env)
@@ -568,12 +516,7 @@ envRefreshAlbum aid = either (const Nothing) id <$> envRefreshAlbumE aid
 -- session" / "not a record", Right Nothing for an unchanged release (Slice 10's answer)
 envRefreshAlbumE :: AlbumKey -> AppM (Either Text (Maybe Album))
 envRefreshAlbumE aid = do
-  dc <- asks discogsR >>= readIORef
-  -- started from the cached files (the default, -c): the rest of the server keeps reading
-  -- them, but this one question goes to Discogs with the session in tok.json
-  live <- case dc of
-    DiscogsSession _ _ -> pure (Just dc)
-    _ -> liftIO discogsFromTok
+  live <- liftIO discogsFromTok
   -- the release as Discogs gave it last (baseR): albumsR carries the album's union tags
   held <- M.lookup aid <$> (asks baseR >>= readIORef)
   case (aid, live) of
@@ -623,7 +566,7 @@ discogsView a =
 
 -- A Discogs release, fetched again from Discogs, taken in: the album map, all tags, the
 -- Discogs folders and lists (several Discogs calls). Used for a release clutter does not
--- hold, when Discogs has changed one, and by the old server-rendered pages.
+-- hold, and when Discogs has changed one.
 envUpdateAlbum :: AlbumKey -> AppM (Maybe Album)
 envUpdateAlbum aid = do
   env <- ask
@@ -648,16 +591,11 @@ envPutAlbum :: Album -> AppM ()
 envPutAlbum a = do
   env <- ask
   dc <- readIORef (discogsR env)
-  ls <- readIORef (listsR env)
   let aid = albumID a
   -- the release as Discogs gives it, then everything computed again (tags indexes too)
   modifyIORef' (baseR env) (M.insert aid a)
   rebuild
   am <- readIORef (albumsR env)
-  -- also update Tidal and AMusic "special" list
-  liftIO $ writeIORef (listsR env) (updateTidalFolderAids am ls)
-  liftIO $ writeIORef (listsR env) (updateAMusicFolderAids am ls)
-
   -- update lists and folders
   newFolders <- readFolders
   -- reread Discogs lists info
@@ -674,32 +612,6 @@ envGetTag :: Text -> AppM [AlbumKey]
 envGetTag t = do
   tm <- asks tagsR >>= readIORef
   pure $ fromMaybe [] (M.lookup t tm)
-
-envUpdateSort :: Maybe Text -> Maybe Text -> AppM EnvR
-envUpdateSort msb mso = do
-  env <- ask
-  am <- readIORef (albumsR env)
-  lns <- readIORef (listNamesR env)
-  lm <- readIORef (listsR env)
-  lcs <- readIORef (locsR env)
-  dc <- readIORef (discogsR env)
-  tm <- readIORef (tagsR env)
-  fs <- readIORef (focusR env)
-  sn <- case msb of
-    Nothing -> readIORef (sortNameR env)
-    Just sb -> do
-      _ <- writeIORef (sortNameR env) sb
-      pure sb
-  so <- case mso of
-    Nothing -> readIORef (sortOrderR env)
-    Just sot -> do
-      let so = case sot of
-            "Desc" -> Desc
-            _ -> Asc
-      _ <- writeIORef (sortOrderR env) so
-      pure so
-  lds <- readIORef (playsR env)
-  pure $ EnvR am lm lcs lds lns sn so dc tm fs
 
 -- after a line was written to the collection log (a keep mark, a version joined or split):
 -- read it again and compute the albums again

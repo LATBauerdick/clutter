@@ -44,7 +44,6 @@ import Data.Tuple (Tuple)
 import Data.Set (Set)
 import Data.DateTime (DateTime)
 import Web.Event.Event (Event)
--- import Web.UIEvent.MouseEvent (MouseEvent)
 import Data.Generic.Rep (class Generic)
 import Data.Show.Generic (genericShow)
 import Data.String.Utils ( words )
@@ -77,29 +76,24 @@ rowRef :: Album -> RowRef
 rowRef a = fromMaybe { id: a.albumID, open: a.albumID } a.albumRow
 
 type Album =      { albumID :: String
-                  , albumAdded :: Maybe String
                   , albumArtist :: String
                   , albumTitle :: String
                   , albumCover :: String
                   , albumURL :: String
                   , albumFormat :: String
-                  , albumLocation :: Maybe String
                   , albumLocIdx :: Maybe Int
                   , albumTags :: Array String
-                  , albumFolder :: Int
                   , albumPlays :: Int
                   , albumListenedDates :: Array String
                   , albumRating :: Int
                   , albumReleased :: String
-                  , albumFavoriteUntil :: Maybe String -- removed from the Tidal collection: when
-                  -- Wikipedia/AllMusic links from wikidata.json (backend Wikidata.hs); Maybe, so
-                  -- an older backend without them still decodes
+                  -- Wikipedia/AllMusic links from wikidata.json (backend Wikidata.hs), where known
                   , albumWiki :: Maybe String
                   , albumAllMusic :: Maybe String
-                  , albumArtists :: Maybe (Array ArtistRef)
+                  , albumArtists :: Array ArtistRef
                   , albumShelf :: Maybe (Tuple String Int)
                   , albumPlayedAt :: Maybe String -- set in the Listened views: the time of this play
-                  , albumVersions :: Maybe (Array VersionRef) -- set from the list's lversions: the album's versions, key and label ("Vinyl", "Tidal", "Files · imspl"); none or [] for an album of one
+                  , albumVersions :: Maybe (Array VersionRef) -- not in the server's album: set from the list's lversions, the album's versions, key and label ("Vinyl", "Tidal", "Files · imspl"); [] for an album of one
                   , albumRow :: Maybe RowRef -- set from the list's lrows
                   }
 -- a row of a list: the album's id (on a shelf the record's key), and what a click opens: the
@@ -133,7 +127,7 @@ type NowJ = { npSeq :: String -- a new one with every change
 type QItem = { qiTitle :: String, qiArtist :: String, qiAlbum :: String, qiSecs :: Int }
 
 -- /api/players: a player ▶ can use -- the Node, or one of the Lyrion server's
--- plWeb: the player's page in the server's web UI (Lyrion's Now Playing); an older backend has none
+-- plWeb: the player's page in the server's web UI (Lyrion's Now Playing)
 -- plDac: the DAC it is a source of ("Mojo"); /api/dac says which source has it
 type Player = { plId :: String, plName :: String, plKind :: String, plWeb :: Maybe String, plDac :: Maybe String }
 
@@ -219,7 +213,7 @@ type CandV =      { cvKey :: String
                   , cvArtist :: String
                   , cvFormat :: String
                   , cvReleased :: String
-                  , cvHas :: Maybe String -- the release's present album of that service, "" if none
+                  , cvHas :: String -- the release's present album of that service, "" if none
                   }
 -- /api/curated: a curated tag ("my.piano"), its name ("Piano"), and how many album rows have it
 type Curated =    { ctTag :: String
@@ -276,7 +270,7 @@ type AlbumJ =     { aid :: String
 type AlbumsJ =    { listName :: String
                   , lalbums :: Array (Tuple Album (Maybe (Tuple String Int)))
                   , lrows :: Array RowRef -- row by row
-                  , lversions :: Maybe (Array (Array VersionRef)) -- row by row (an older backend: none)
+                  , lversions :: Array (Array VersionRef) -- row by row
                   }
 
 -- /api/listenedq: AlbumsJ, one row per play, plus the time of each play
@@ -284,7 +278,7 @@ type ListenedJ =  { listName :: String
                   , lalbums :: Array (Tuple Album (Maybe (Tuple String Int)))
                   , lplayed :: Array String
                   , lrows :: Array RowRef
-                  , lversions :: Maybe (Array (Array VersionRef))
+                  , lversions :: Array (Array VersionRef)
                   }
 
 newtype AlbumList = AlbumList (Maybe  String)
@@ -322,7 +316,6 @@ type State =      { apiUrl :: String
                   , listName :: AlbumList
                   , albumList :: Array Album
                   , review :: Maybe ReviewJ -- the review of the unsure matches is on show
-                  , playFiles :: Boolean -- an album with a Tidal version and files: ▶ plays the files (the album page's chooser)
                   , selecting :: Boolean -- a list in select mode: a click on a cover selects it (bulk Keep)
                   , selected :: Set String -- the albums selected, by their rows' version keys (albumID): after a split elsewhere such a key still finds its own album; emptied whenever the list is loaded
                   , smallCards :: Boolean -- a list's covers small (kept in this browser)
@@ -335,7 +328,7 @@ type State =      { apiUrl :: String
                   , nodeName :: String -- the chosen player's name, "Node" until known
                   , players :: Array Player -- every player ▶ can use (/api/players)
                   , player :: String -- the chosen one's id ("node", "lms:<mac>"; kept in this browser); "" = the Node
-                  , np :: Maybe NowJ -- what the chosen player plays; Nothing = not asked yet, or an older backend
+                  , np :: Maybe NowJ -- what the chosen player plays; Nothing = not asked yet, or no answer
                   , npOpen :: Boolean -- the Now Playing view fills the window
                   , npFork :: Maybe ForkId -- the loop that asks for np
                   , dacHolder :: Maybe String -- which player has the chosen player's DAC (a name); Nothing = no DAC or not known
@@ -348,8 +341,7 @@ type MenuState =  { params :: MenuParams
                   , sortName :: String
                   , sso :: SortOrder
                   }
-type MenuParams = { muhq :: String
-                  , msorts :: Array String
+type MenuParams = { msorts :: Array String
                   , msts :: Array String
                   , mlistNames :: Array String
                   , mlocNames :: Array String
@@ -365,11 +357,9 @@ data View = VAlbum String String -- album, the version on show
           | VReview
 
 data Action = ToggleSortOrder
-            | SetSortOrder SortOrder
             | SetSort String
             | ToggleFocus String
             | SetFocus (Array (Tuple String Boolean))
-            | SetAlbumID String
             | MakeRequest Event
             | ShowList AlbumList
             | ShowListSort AlbumList String SortOrder
@@ -378,7 +368,6 @@ data Action = ToggleSortOrder
             | AlbumPlayed String
             | NodePlay String String -- Tidal album id, mode (replace|now|next|last): play it on the Bluesound Node
             | NodePlayFiles String String -- album id, mode: play its files on the Node from the player's own library
-            | SetPlayFiles Boolean -- the album page's chooser: ▶ plays the files (true) or the Tidal version
             | ShowFocus String -- a tag: show all albums that carry it
             | NodeCtl String -- toggle | play | pause | skip | back | stop
             | NodeCtlTo String Int -- jump (entry of the queue) | seek (seconds)
@@ -396,9 +385,6 @@ data Action = ToggleSortOrder
             | AddRef String String -- album id, a Discogs release or master (address or release/…): it describes the album
             | DropRef String String -- album id, reference ("release/…"): take it off
             | RefreshRefs -- fetch what the album's references say again
-            | LinkStreamTo String String -- release id, stream key (T…, A…): from the stream album's page
-            | LinkFile String String -- album id (D…, T…), file album id (J…): the files are a version of that album
-            | UnlinkFile String String -- album id, file album id (J…): these files are not this album
             | KeepAlbum String String -- album id; yes | no | unset: the keep mark (docs/jellyfin-plan.md)
             | TidalAdd String String -- album id, Tidal id: add the album to the Tidal collection (favourites)
             | TidalUnfav String String -- album id, Tidal id: take the album off the Tidal favourites

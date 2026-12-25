@@ -52,7 +52,6 @@
 module Collection (
   Moves,
   followMove,
-  movedKey,
   sameKind,
   parseStreamRef,
   collectionFile,
@@ -113,11 +112,6 @@ type Moves = Map Text Text
 -- the id a file album has now: the moves followed to the end (a loop stops where it closes)
 followMove :: Moves -> Text -> Text
 followMove = AL.followChain
-
-movedKey :: Moves -> AlbumKey -> AlbumKey
-movedKey mv = \case
-  J j -> J (followMove mv j)
-  k -> k
 
 -- both Tidal albums, both Apple albums, or both Qobuz albums
 sameKind :: AlbumKey -> AlbumKey -> Bool

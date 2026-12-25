@@ -28,7 +28,6 @@ baseUrl = "/"
 main :: Effect Unit
 main = HA.runHalogenAff do
   Console.log "🍝 Starting Clutter App"
-  -- Console.log $ _encodeURIComponent "🍝 Rendering clutter component"
 
   is <- initialState
   body <- HA.awaitBody
@@ -52,18 +51,16 @@ initialState = do -- should eventually be saved in preferences
   let ln = "Collection"
   r <- getUrl (apiBaseUrl <> "albumsq/" <> ln)
   let lje = (decodeJson =<< parseJson r) :: Either JsonDecodeError AlbumsJ
-  let lss = case lje of
+  let ls = case lje of
                       Right { lalbums: ls', lrows: rs, lversions: vs } ->
-                        mapWithIndex (\i a -> (fst a) { albumShelf = snd a, albumRow = index rs i, albumVersions = vs >>= \v -> index v i }) ls'
+                        mapWithIndex (\i a -> (fst a) { albumShelf = snd a, albumRow = index rs i, albumVersions = index vs i }) ls'
                       Left _ -> []
-
-      ls = lss
   cards <- liftEffect (loadSetting "clutter.cards")
 
   let ms :: MenuState
       ms = { sortName : "Default"
            , ln : ln
-           , ffs : [] -- [ Tuple "folder.pop" false, Tuple "format.vinyl" true, Tuple "played.never" true ]
+           , ffs : []
            , sso : Asc
            , params : mps
            }
@@ -73,7 +70,6 @@ initialState = do -- should eventually be saved in preferences
         , albumList : ls
         , menuOpen: Nothing
         , review: Nothing
-        , playFiles: false
         , selecting: false
         , selected: Set.empty
         , smallCards: cards == "small"
@@ -113,13 +109,12 @@ initialState = do -- should eventually be saved in preferences
         , nodeName: "Node"
         , players: []
         , player: ""
-        , menu : ms { params { muhq = baseUrl } }
+        , menu : ms
         }
 
 defaultMenuParams :: MenuParams
 defaultMenuParams =
-  { muhq : baseUrl
-  , msorts : [ "Added", "Artist", "Default", "Title" ]
+  { msorts : [ "Added", "Artist", "Default", "Title" ]
   , msts : [ ] -- sorted tags
   , mlistNames : [ ]
   , mlocNames : [ ]

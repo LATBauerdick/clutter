@@ -3,10 +3,6 @@ module Render (
   ) where
 
 import Prelude
--- import CSS (CSS)
--- import CSS as CSS
--- import CSS.Background (backgroundColor)
--- import CSS.Color (Color, rgb)
 import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Data.Either (fromRight)
 import Data.Tuple (Tuple(..), snd)
@@ -18,7 +14,6 @@ import Data.Set as Set
 import Data.Int (fromString)
 import Halogen as H
 import Halogen.HTML as HH
--- import Halogen.HTML.CSS as HC
 import Halogen.HTML.Properties as HP
 import Halogen.HTML.Events as HE
 import Web.UIEvent.KeyboardEvent as KE
@@ -103,16 +98,8 @@ render state =
   albumView :: forall m. Maybe Album -> DateTime -> H.ComponentHTML Action () m
   albumView am now = case am of
                     Just a -> HH.div_ [ renderAlbumView a now
-                                      -- , renderPlayedButton a now
                                       ]
                     Nothing -> HH.div_ [ noAlbum ]
-
-  -- renderPlayedButton :: forall m. Album -> DateTime -> H.ComponentHTML Action () m
-  -- renderPlayedButton a _ =
-  --   HH.div [ HP.class_ $ HH.ClassName "album-view" ]
-  --          [ HH.button [ HE.onClick \_ -> AlbumPlayed (a.albumID) ]
-  --                      [ HH.text " Album Played "]
-  --          ]
 
   renderListView :: forall m. H.ComponentHTML Action () m
   renderListView =
@@ -284,7 +271,7 @@ render state =
 
   -- the artists' display names, without the Discogs "(n)" suffix, where the backend sends them
   artistOf :: Album -> String
-  artistOf a = case filter (_ /= "") (map _.arName (fromMaybe [] a.albumArtists)) of
+  artistOf a = case filter (_ /= "") (map _.arName a.albumArtists) of
     [] -> a.albumArtist
     ns -> S.joinWith ", " ns
 
@@ -332,7 +319,7 @@ render state =
         , HH.div [ cls "av-head" ]
           [ HH.p [ cls "av-date" ] [ HH.text (S.joinWith " · " (filter (_ /= "") [ headDate, shownEP ])) ]
           , HH.h1 [ cls "av-title" ] [ HH.text a.albumTitle ]
-          , HH.p [ cls "av-artist" ] (case filter (\r -> r.arName /= "") (fromMaybe [] a.albumArtists) of
+          , HH.p [ cls "av-artist" ] (case filter (\r -> r.arName /= "") a.albumArtists of
                                         [] -> [ HH.text artistNames ]
                                         rs -> commaSep (map (person <<< _.arName) rs))
           , whereView
@@ -389,7 +376,7 @@ render state =
     -- own artist keys ("ta:<id>"), or the credits where Tidal gave them
     tidalIds =
       map (\t -> Tuple (S.toLower t.taName) t.taId) (maybe [] _.xartists detail)
-      <> mapMaybe (\r -> (S.stripPrefix (Pattern "ta:") r.arKey >>= fromString) <#> Tuple (S.toLower r.arName)) (fromMaybe [] a.albumArtists)
+      <> mapMaybe (\r -> (S.stripPrefix (Pattern "ta:") r.arKey >>= fromString) <#> Tuple (S.toLower r.arName)) a.albumArtists
       <> concat (map (\c -> mapMaybe (\(Tuple n mi) -> Tuple (S.toLower n) <$> mi) (zip c.crNames (fromMaybe [] c.crIds))) (maybe [] _.atCredits tracks))
     -- a name as a way into Tidal (LATB, 12-22: browse there, come back with ?open=): the
     -- artist's page in the Tidal app where clutter knows the id, else a search in the web player
@@ -663,7 +650,7 @@ render state =
     -- Wikipedia and AllMusic for the album and each artist (docs/wikidata-plan.md, phase 4);
     -- where Wikidata had nothing, a dimmed search link instead
     readMoreView =
-      let artists = filter (\r -> r.arName /= "") (fromMaybe [] a.albumArtists)
+      let artists = filter (\r -> r.arName /= "") a.albumArtists
           firstArtist = maybe a.albumArtist _.arName (head artists)
           link c tip url txt = HH.a [ HP.href url, cls c, HP.title tip, HP.target "_blank" ] [ HH.text txt ]
           found url txt = link "wiki-link" url url txt
@@ -846,10 +833,7 @@ render state =
           [ HH.h3_ [ HH.text "A stream or a Discogs release" ] ]
           <> map oneRef refs <> [ box, lookFor ]
 
-    -- on a file album's page: the albums it may be a version of (same or similar title);
-    -- a click links the files to that album and shows it; the name opens it first
-    -- since slice 3 of the album layer: on any album's page (its row), the albums it may be
-    -- the same as, and a search for any other; Join makes the two one album (nothing is
+    -- the albums this one may be the same as, and a search for any other; Join makes the two one album (nothing is
     -- replaced: a version that does not belong is taken off with × in Versions)
     sameAsView =
       let cands = maybe [] _.xcandidates detail
@@ -860,9 +844,7 @@ render state =
             [ HH.a [ HP.href "#", HE.onClick \_ -> ShowAlbum c.cvKey, HP.title "Open this album" ]
                    [ HH.text (c.cvTitle <> " — " <> c.cvArtist) ]
             , HH.small_ [ HH.text (" " <> c.cvFormat <> (if c.cvReleased == "" then "" else " · " <> S.take 4 c.cvReleased)
-                                   <> (case c.cvHas of
-                                         Just h | h /= "" -> " · has " <> h <> " (it stays: a second edition)"
-                                         _ -> "")) ] ]
+                                   <> (if c.cvHas == "" then "" else " · has " <> c.cvHas <> " (it stays: a second edition)")) ] ]
           one c =
             HH.p [ cls "av-file" ] $
               [ joinBtn c ] <> name c <>
@@ -1083,18 +1065,6 @@ render state =
                  , HH.text (S.drop 2 (show y))
                  ]
       in HH.div [ cls "av-years" ] (map bar ys)
-
---L.div_ [L.class_ "login-message"] $ do
--- L.p_ $ "Tidal Album <" <> show (albumID a) <> ">."
--- L.br_ []
--- let qry = T.replace " " "+" $ albumArtist a <> "+-+" <> albumTitle a
--- L.p_ $ do
---   L.toHtml ("Search \"" <> albumTitle a <> "\" by " <> albumArtist a <> " on ")
---   L.a_ [L.href_ $ "https://www.discogs.com/search/?q=" <> qry <> "&type=all"] "DISCOGS"
-  -- allow :: forall r i. String -> HH.IProp ( allow :: String | r ) i
-  -- allow = HH.prop (HH.PropName "allow")
-  -- frameborder :: forall r i. String -> HH.IProp ( frameborder :: String | r ) i
-  -- frameborder = HH.prop (HH.PropName "frameborder")
 
   noAlbum :: forall w i. HH.HTML w i
   noAlbum =

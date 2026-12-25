@@ -4,13 +4,9 @@
 {-# LANGUAGE LambdaCase #-}
 
 module Types (
-  Tidal (..),
-  AMusic (..),
   Discogs (..),
   TagFolder (..),
   pLocList,
-  TidalInfo (..),
-  AMusicInfo (..),
   Release (..),
   Album (..),
   ArtistRef (..),
@@ -36,7 +32,6 @@ module Types (
   heldKey,
   envGetEnvr,
   envGetDiscogs,
-  envGetListName,
 ) where
 
 import Data.Char (isAlphaNum, isHexDigit, toLower)
@@ -96,26 +91,17 @@ instance FromJSON AlbumKey where
 instance FromHttpApiData AlbumKey where
   parseUrlPiece t = maybe (Left ("not an album key: " <> t)) Right (parseKey t)
 
-data TidalInfo = TidalFile FilePath | TidalSession Int Text Text Text
-  deriving (Show)
-data AMusicInfo = AMusicSession Text Text
-  deriving (Show)
 data Discogs = DiscogsFile FilePath | DiscogsSession Text Text
   deriving (Show)
 
 data TagFolder = TDiscogs | TNotUsed | TTidal | TAll | TAMusic | TJellyfin
   deriving (Enum, Read, Show, Eq, Ord)
 
--- class ATags f where toInt :: f -> Int
--- instance ATags TagFolder where
---     toInt = fromEnum
-
 data SortOrder = Asc | Desc
   deriving (Enum, Read, Show, Eq, Ord)
 
 data MenuParams = MenuParams
-  { muhq :: Text
-  , msorts :: Vector Text
+  { msorts :: Vector Text
   , msts :: [Text]
   , mlistNames :: [Text]
   , mlocNames :: [Text]
@@ -134,12 +120,6 @@ pLocList n = case viaNonEmpty head . words $ n of
   Just "Lost&Found" -> True
   _ -> False
 
-newtype Tidal = Tidal {getTidal :: TidalInfo}
-
-newtype AMusic = AMusic {getAMusic :: AMusicInfo}
-
--- newtype Discogs = Discogs { getDiscogs :: DiscogsInfo } deriving Show
-
 type AppM = ReaderT Env Handler
 data Env = Env
   { albumsR :: IORef (Map AlbumKey Album)
@@ -147,13 +127,9 @@ data Env = Env
   , listsR :: IORef (Map Text (Int, Vector AlbumKey))
   , locsR :: IORef (Map AlbumKey (Text, Int)) -- lookup (location, pos) by from albumID
   , playsR :: IORef [PlayEvent] -- the play log, oldest first
-  , sortNameR :: IORef Text
-  , sortOrderR :: IORef SortOrder
   , discogsR :: IORef Discogs
   , tagsR :: IORef (Map Text [AlbumKey])
-  , focusR :: IORef [Text]
   , sorts :: Vector Text
-  , url :: Text
   , getList :: Text -> AppM (Vector AlbumKey)
   , getSort :: Map AlbumKey Album -> Text -> (SortOrder -> Vector AlbumKey -> Vector AlbumKey)
   , -- Wikidata.attachWiki and Details.factsOf with their stores as last read: at start, and
@@ -235,38 +211,22 @@ instance Show Env where
 envGetDiscogs :: AppM Discogs
 envGetDiscogs = asks discogsR >>= readIORef
 
-envGetListName :: Int -> AppM (Maybe Text)
-envGetListName i = do
-  lns <- asks listNamesR >>= readIORef
-  let ln :: Maybe Text; ln = fmap fst . find (\(_, li) -> li == i) $ M.toList lns
-  pure ln
-
 envGetEnvr :: AppM EnvR
 envGetEnvr = do
   env <- ask
   am <- readIORef (albumsR env)
-  lm <- readIORef (listsR env)
   lcs <- readIORef (locsR env)
   lds <- readIORef (playsR env)
   lns <- readIORef (listNamesR env)
-  sn <- readIORef (sortNameR env)
-  so <- readIORef (sortOrderR env)
-  di <- readIORef (discogsR env)
   tm <- readIORef (tagsR env)
-  fs <- readIORef (focusR env)
-  pure $ EnvR am lm lcs lds lns sn so di tm fs
+  pure $ EnvR am lcs lds lns tm
 
 data EnvR = EnvR
   { albums :: Map AlbumKey Album
-  , lists :: Map Text (Int, Vector AlbumKey)
   , locs :: Map AlbumKey (Text, Int) -- lookup (location, pos) by from albumID
   , plays :: [PlayEvent] -- the play log, oldest first
   , listNames :: Map Text Int
-  , sortName :: Text
-  , sortOrder :: SortOrder
-  , discogs :: Discogs
   , tags :: Map Text [AlbumKey]
-  , focus :: [Text]
   }
 
 data Release = Release
@@ -287,7 +247,6 @@ data Release = Release
   , dtags :: [Text]
   , drating :: Int
   , dplays :: Int
-  , dfavuntil :: Maybe Text -- removed from the Tidal collection: when
   }
   deriving (Show)
 
@@ -309,7 +268,6 @@ data Album = Album
   , albumRating :: Int
   , albumPlays :: Int -- Discogs collection field 7 "Plays"
   , albumListenedDates :: [Text] -- play times from clutter's play log, newest first
-  , albumFavoriteUntil :: Maybe Text -- removed from the Tidal collection: when
   , albumWikiKeys :: [Text] -- Wikidata store keys of the album, best first: "dm:<id>", "t:<id>", "a:<id>"
   , albumWiki :: Maybe Text -- Wikipedia page (English, else German), from wikidata.json
   , albumAllMusic :: Maybe Text -- AllMusic page

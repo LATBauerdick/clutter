@@ -2,7 +2,7 @@
 # Fill clutter's cache/ from the sources, one source or all of them.
 #
 # ./update-json            everything: --discogs, --tidal (which ends with --links)
-# ./update-json --discogs  Discogs: collection pages, folders, lists, wants
+# ./update-json --discogs  Discogs: collection pages, folders, lists
 # ./update-json --tidal    Tidal: token, favourites (cache/traw.json), the album store
 #                          (incl. the Apple Music lookup by UPC), then --links
 # ./update-json --links    new Wikidata links and playing times (asks only new keys)
@@ -91,7 +91,6 @@ if [ -n "$DISCOGS" ]; then
         fi
         sleep 1.5
     done < "$S/all-list-ids"
-    fetch "$S/wants1.json" "$API/users/$USR/wants?page=1&per_page=500" "$H" '.wants | type == "array"'
 
     # all fetched and checked: in it goes, and collection pages past the end leave
     mv -f "$S"/* ./cache/ && rmdir "$S" || fail "could not move the Discogs snapshot into cache/"

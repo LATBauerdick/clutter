@@ -119,7 +119,6 @@ jellyfinAlbums (JellyfinStore web as) = uncurry toAlbum <$> M.toList as
       , albumRating = 0
       , albumPlays = 0
       , albumListenedDates = []
-      , albumFavoriteUntil = Nothing
       , albumWikiKeys = []
       , albumWiki = Nothing
       , albumAllMusic = Nothing

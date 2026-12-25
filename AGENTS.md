@@ -8,8 +8,8 @@ Agent guidance for the Clutter music library management app (Haskell backend + P
 
 ```bash
 cabal build                          # Build the project
-cabal run clutter -- -c              # Run on port 8080 with caching
-cabal run clutter -- -c 8080         # Run on custom port
+cabal run clutter                    # Run on port 8080
+cabal run clutter -- -o 8081         # Custom port, offline: no refreshes (development)
 ghcid                                # Dev with auto-reload (uses .ghcid config)
 cabal repl app/Main.hs               # Start GHCi REPL
 nix develop                          # Enter Nix dev shell
@@ -21,7 +21,7 @@ nix develop                          # Enter Nix dev shell
 npm install          # Install deps (also runs spago install)
 npm run build        # Build (spago build)
 npm run serve        # Build + hot reload dev server
-npm run bundle       # Production bundle → ../backend/static/index.js
+npm run bundle       # Production bundle → index.js (static/index.js links to it)
 npm run test         # Run tests (spago test)
 npm run clean        # Remove all build artifacts
 ```
@@ -35,8 +35,7 @@ ormolu               # Format Haskell (available in Nix shell)
 
 ### Tests
 
-There are currently **no Haskell tests**. The test stanza in `package.yaml` is commented out.
-If adding tests: the project plans to use `hspec`, `hspec-wai`, `hspec-wai-json`, and `aeson`.
+`cabal test` (the play log), `python3 test/album-layer-check.py` (both readers of the collection log), `test/album-layer-compare.py` (two servers, list by list).
 PureScript tests: `npm run test` (from `frontend/`), which runs `spago test`.
 
 To run a single PureScript test (if using `spec` style): `spago test --main Test.MyModule`.
@@ -45,9 +44,9 @@ To run a single PureScript test (if using `spec` style): `spago test --main Test
 
 ## Project Architecture
 
-- **Backend**: Haskell with Servant (REST API + HTML rendering via Lucid), `ReaderT Env Handler` monad
+- **Backend**: Haskell with Servant (JSON API, one HTML page), `ReaderT Env Handler` monad
 - **Frontend**: PureScript with Halogen, communicates via JSON APIs under `/api/`
-- **Providers**: Discogs, Tidal, Apple Music — normalized to `Release` → `Album`
+- **Sources**: Discogs snapshot, Tidal album store → `Release` → `Album`; Jellyfin store → `Album`
 - **Env**: mutable `IORef` fields; `EnvR` is an immutable snapshot for reading
 - **Package management**: `hpack` (`package.yaml` → `clutter.cabal`) + `cabal`
 
@@ -127,12 +126,12 @@ module Types (
 | Types / data constructors | PascalCase | `Album`, `TagFolder`, `SortOrder` |
 | Type aliases | PascalCase | `AppM`, `Token`, `UserName` |
 | Record fields | camelCase with type prefix | `albumID`, `albumTitle`, `albumArtist` |
-| `IORef` fields in `Env` | suffix `R` | `albumsR`, `listNamesR`, `sortNameR` |
+| `IORef` fields in `Env` | suffix `R` | `albumsR`, `listNamesR`, `playsR` |
 | JSON response types | suffix `J` | `AlbumJ`, `AlbumsJ`, `ParamsJ` |
 | Discogs wire types | prefix `W` | `WRelease`, `WList`, `WFolders` |
 | Env operations | prefix `env` | `envInit`, `envUpdate`, `envGetEnvr` |
 | Read operations | prefix `read` | `readAlbum`, `readAlbums` |
-| Render operations | prefix `render` | `renderApp`, `renderAlbumView` |
+| Render operations | prefix `render` | `renderApp`, `renderAlbumText` |
 | Predicate helpers | prefix `p` | `pLocList` |
 
 ### Record Construction
@@ -143,8 +142,7 @@ Use named fields for clarity:
 pure Env
   { albumsR = ar
   , listNamesR = lnr
-  , sortNameR = sr
-  , url = "/"
+  , playsR = lds
   }
 ```
 
@@ -176,26 +174,18 @@ Use `where` clauses for local helpers. End `do` blocks that return unit with `pu
 ### Servant API Definition
 
 ```haskell
-type API0 =
-  "album"
-    :> Capture "aid" Int
-    :> Get '[HTML] RawHtml
+type API6 =
+  "api"
+    :> "paramsq"
+    :> "all"
+    :> Get '[JSON] ParamsJ
 
-type ClutterAPI = API0 :<|> API1 :<|> API2 :<|> Raw
-```
-
-### Lucid HTML
-
-```haskell
-renderNav env = L.div_ [L.id_ "navbar"] $ do
-  L.button_ [L.class_ "dropbtn"] $ L.toHtml "Menu"
-  L.div_ [L.class_ "dropdown-content"] $
-    F.traverse_ (\x -> L.a_ [L.href_ x] $ L.toHtml x) items
+type ClutterAPI = API4 :<|> API5 :<|> API6 :<|> Raw
 ```
 
 ### Comments
 
-Section separators: `------` or `--------------------`. Leave commented-out code in place rather than deleting.
+Section separators: `------` or `--------------------`. Delete dead code instead of commenting it out; git keeps it.
 
 ---
 
@@ -276,8 +266,8 @@ let result = case sje of
 
 ```purescript
 renderAlbumInfo a =
-  HH.div [ HP.class_ $ HH.ClassName "album-info" ]
-         [ HH.p [ HP.class_ $ HH.ClassName "album-title" ] [ HH.text a.albumTitle ]
+  HH.div [ HP.class_ $ HH.ClassName "tile-text" ]
+         [ HH.p [ HP.class_ $ HH.ClassName "tile-title" ] [ HH.text a.albumTitle ]
          ]
 ```
 

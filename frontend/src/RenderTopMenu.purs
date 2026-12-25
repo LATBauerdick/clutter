@@ -182,8 +182,7 @@ renderTop state =
         [ loupe ]
     -- the player ▶ uses: its name opens Now Playing; where there is more than one, the ▾
     -- beside it is a chooser (a native select, invisible, laid over the arrow). Its transport
-    -- is in the bar at the bottom; here only while that is not there (nothing in the queue,
-    -- an older backend)
+    -- is in the bar at the bottom; here only while that is not there (nothing in the queue)
     , HH.span [ cls "player" ] $
         (if hasNow state then [] else
           [ HH.button [ cls "ic", HE.onClick \_ -> NodeCtl "toggle", HP.title (state.nodeName <> ": pause / resume" <> nodeTip) ]

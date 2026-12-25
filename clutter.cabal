@@ -32,22 +32,16 @@ library
       Config
       Details
       Env
-      FromAMusic
       FromDiscogs
       FromTidal
       Jellyfin
       Listened
       NowPlaying
-      Parse
       Provider
       Quality
       Refresh
       Related
       Render
-      RenderAlbumsView
-      RenderAlbumView
-      RenderTopMenu
-      RenderUtil
       Signal
       Tracks
       Types
@@ -63,18 +57,14 @@ library
       OverloadedStrings
   ghc-options: -Wall -fno-warn-unused-binds -fwrite-ide-info -hiedir=.hie
   build-depends:
-      HTTP
-    , aeson
+      aeson
     , base >=4.14 && <5
     , bytestring
     , containers
-    , hashable
     , http-client
     , http-client-tls
     , http-media
     , lucid
-    , monad-loops
-    , raw-strings-qq
     , relude >=1.0.0.0
     , servant
     , servant-client
@@ -102,19 +92,15 @@ executable clutter
       OverloadedStrings
   ghc-options: -Wall -fno-warn-unused-binds -fwrite-ide-info -hiedir=.hie -threaded -rtsopts -with-rtsopts=-N
   build-depends:
-      HTTP
-    , aeson
+      aeson
     , base >=4.14 && <5
     , bytestring
     , clutter
     , containers
-    , hashable
     , http-client
     , http-client-tls
     , http-media
     , lucid
-    , monad-loops
-    , raw-strings-qq
     , relude >=1.0.0.0
     , servant
     , servant-client
@@ -143,19 +129,15 @@ test-suite listened-test
       OverloadedStrings
   ghc-options: -Wall -fno-warn-unused-binds -fwrite-ide-info -hiedir=.hie
   build-depends:
-      HTTP
-    , aeson
+      aeson
     , base >=4.14 && <5
     , bytestring
     , clutter
     , containers
-    , hashable
     , http-client
     , http-client-tls
     , http-media
     , lucid
-    , monad-loops
-    , raw-strings-qq
     , relude >=1.0.0.0
     , servant
     , servant-client
