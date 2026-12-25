@@ -55,16 +55,16 @@ import Env (
   envUpdateSort,
  )
 import qualified AlbumLayer as AL
-import Collection (appendLead, appendMark, appendMerge, appendNotSame, appendRate, appendRef, parseDiscogsRef, appendSkip, appendSplit, appendTag, appendVersion, collectionFile, readCurated, followMove, notSame, parseStreamRef, readMoves, reviewedFiles, sameKind)
+import Collection (appendLead, appendMark, appendMerge, appendNotSame, appendRate, appendRef, parseDiscogsRef, appendSkip, appendSplit, appendTag, appendVersion, collectionFile, readCurated, followMove, parseStreamRef, readMoves, reviewedFiles, sameKind)
 import qualified Data.Text as TX
 import Listened (appendPlay, listenedDir, listenedName, listenedRows, playAlbum, playEvent)
-import Related (AlbumRef (..), Related (..), noRelated, related)
+import Related (Related (..), noRelated, related)
 import NowPlaying (Now (..), QItem (..), albumOfNow, bluosEtag, bluosNow, bluosQueue, lmsNow, lmsQueue, lmsTags)
 import Quality (qualityRank)
 import Refresh (Source (..), missingSnapshots, refreshAfter, refreshGuarded, refreshLoop, laterLoop, sourceName, withStoreLock)
 import Signal (Said (..), listen, listsChanged, showOn)
 import Provider (readTidalDropped)
-import Tracks (AlbumTracks, DiscogsRef (..), Want (..), albumReview, albumTracks, cachedFileQuality, cachedLength, discogsRef, fetchFileQuality, readFileQualities, writeFileQualities)
+import Tracks (AlbumTracks, DiscogsRef (..), albumReview, albumTracks, cachedFileQuality, cachedLength, discogsRef, fetchFileQuality, readFileQualities, writeFileQualities)
 import Control.Concurrent (forkIO, threadDelay)
 import System.Timeout (timeout)
 import Control.Exception (finally)
@@ -83,6 +83,7 @@ import System.Process (rawSystem, readProcessWithExitCode)
 import Types (
   Album (..),
   AlbumFacts (..),
+  Facts (..),
   AlbumKey (..),
   keyText,
   AppM,
@@ -865,7 +866,7 @@ clutterServer sd =
         there k = maybe True (\s -> ("storage." <> s) `elem` ownTags k) mstorage
         rank k = case k of
           J j -> maybe 0 qualityRank <$> cachedFileQuality qstore j
-          _ -> pure (maybe 0 qualityRank (afQuality . facts =<< M.lookup k base))
+          _ -> pure (maybe 0 qualityRank (afQuality (ownFacts facts k)))
         score k = do
           q <- rank k
           let has t = t `elem` ownTags k
@@ -1017,7 +1018,7 @@ clutterServer sd =
   serveAlbumxq i0 mplayer = do
     am <- asks albumsR >>= readIORef
     ly <- asks layerR >>= readIORef
-    facts0 <- asks albumFactsR >>= readIORef
+    facts <- asks albumFactsR >>= readIORef
     let i = albumRow ly i0
         -- the album's versions, the lead first: those clutter holds, and the streams that are
         -- only linked. Not a file album gone from the server, nor a stand-in release, unless
@@ -1029,8 +1030,6 @@ clutterServer sd =
     -- facts were read at start)
     counted <- liftIO $ M.fromList . catMaybes <$> mapM (\k -> fmap (k,) <$> cachedLength k) [k | k <- vs, isRecordKey k || isFileKey k]
     lcs <- asks locsR >>= readIORef
-    -- the suggestions marked "not the same album" (×) for this one
-    excl <- liftIO $ M.findWithDefault [] i <$> (collectionFile >>= notSame)
     -- the files' quality, from the tracks cache or the quality store, and which of them the
     -- chosen player can play: the Node those in a share it has indexed (asked for at most
     -- every two minutes), a Lyrion player every file album whose folder clutter knows
@@ -1041,29 +1040,10 @@ clutterServer sd =
     fnode <- liftIO $ M.fromList <$> mapM (\j -> (\f -> (j, isJust f)) <$> playerFolder j) fileIds
     -- the albums as read: a version's own tags (the album's rows lend theirs to its versions)
     base <- asks baseR >>= readIORef
-    let -- a version's facts with nothing of the album's others in them; named: a Tidal album
-        -- to stand in for a missing length
-        factsOf b = case M.lookup (albumID b) counted of
-          Just (s, n) -> let f = facts0 b in f{afLength = s <|> (if afTracks f == Just n || isNothing (afTracks f) then afLength f else Nothing), afTracks = Just n}
-          Nothing -> facts0 b
-        alone b = case albumID b of
-          T _ -> b{albumJellyfin = Nothing}
-          _ -> b{albumTidal = Nothing, albumJellyfin = Nothing}
-        ownFacts b = factsOf (alone b)
-        -- no length of its own: that of a Tidal edition (Details.factsFor: not where the
-        -- track counts differ), else of the album's files
-        standInLength k b f
-          | isStreamKey k || isJust (afLength f) = (afLength f, Nothing)
-          | otherwise =
-              maybe (Nothing, Nothing) (\(s, w) -> (Just s, Just w)) . viaNonEmpty head $
-                [(s, "on Tidal") | T n <- vs, Just s <- [afLength (factsOf (alone b){albumTidal = Just (show n)})]]
-                  <> [ (s, "in the files")
-                     | (J j, g) <- held
-                     , J j /= k
-                     , let fg = ownFacts g
-                     , isNothing (afTracks f) || isNothing (afTracks fg) || afTracks f == afTracks fg
-                     , Just s <- [afLength fg]
-                     ]
+    let -- a version's own facts, the length and track count as the tracks cache has them now
+        factsNow k = case M.lookup k counted of
+          Just (s, n) -> let f = ownFacts facts k in f{afLength = s <|> (if afTracks f == Just n || isNothing (afTracks f) then afLength f else Nothing), afTracks = Just n}
+          Nothing -> ownFacts facts k
         storageOf b = fromMaybe "" (viaNonEmpty head (mapMaybe (T.stripPrefix "storage.") (albumTags b)))
         -- where a record is: its shelf and position, or its CD box from the Discogs Location
         -- field ("Box CDs …")
@@ -1088,8 +1068,8 @@ clutterServer sd =
         versionV k = case M.lookup k am of
           Nothing -> bare k
           Just b ->
-            let f = ownFacts b
-                (secs, from) = standInLength k b f
+            let f = factsNow k
+                other = standIn facts factsNow vs k
                 ownTags = maybe [] albumTags (M.lookup k base)
                 has t = t `elem` ownTags
                 st = if isFileKey k then storageOf b else ""
@@ -1107,8 +1087,8 @@ clutterServer sd =
                   , veReleased = fromMaybe (albumReleased b) (afReleased f)
                   , veAdded = albumAdded b
                   , veTracks = afTracks f
-                  , veSecs = secs
-                  , veSecsFrom = from
+                  , veSecs = afLength f <|> (fst <$> other)
+                  , veSecsFrom = snd <$> other
                   , veQuality = quality
                   , veRank = maybe 0 qualityRank quality
                   , veLabel = afLabel f
@@ -1126,10 +1106,9 @@ clutterServer sd =
                   , veStorage = st
                   }
         candV b = CandV{cvKey = albumID b, cvTitle = albumTitle b, cvArtist = albumArtist b, cvFormat = if isFileKey (albumID b) then "Files" <> (let st = storageOf b in if T.null st then "" else " · " <> st) else albumFormat b, cvReleased = albumReleased b, cvHas = ""}
-        -- the album strips show an album once: the first of its versions in each strip
-        once rs = ordNubOn (nameOf ly . rId) rs
-        onceRel r = r{relByArtist = once (relByArtist r), relSimilar = once (relSimilar r)}
-        heldFacts = map (ownFacts . snd) held
+        -- the albums marked "not the same album" (×)
+        excl = M.findWithDefault [] (nameOf ly i) (lyNotSame ly)
+        heldFacts = map (factsNow . fst) held
     pure $ case M.lookup i am of
       Just a ->
         AlbumXJ
@@ -1140,9 +1119,9 @@ clutterServer sd =
           , xyear = viaNonEmpty head (sort (mapMaybe afOriginal heldFacts))
           , xstyles = ordNub (concatMap afStyles heldFacts)
           , xartists = ordNubOn taId (concatMap afArtists heldFacts)
-          , xrelated = onceRel (related am a)
-          , xcandidates = filter ((`notElem` excl) . cvKey) (candidatesFor ly am a)
-          , xnotsame = mapMaybe (fmap candV . (`M.lookup` am)) excl
+          , xrelated = related ly am a
+          , xcandidates = filter ((`notElem` excl) . nameOf ly . cvKey) (candidatesFor ly am a)
+          , xnotsame = mapMaybe (fmap candV . (`M.lookup` am) . rowOfName ly) excl
           , xrefs = lyRefs ly i
           }
       -- not in clutter (an album made up from a play): no details
@@ -1158,7 +1137,7 @@ clutterServer sd =
     case M.lookup i am of
       Nothing -> pure AlbumTJ{tjId = i, tjTracks = Nothing, tjError = "not in the collection"}
       Just a -> do
-        r <- liftIO $ albumTracks (isJust mrefresh) Own a
+        r <- liftIO $ albumTracks (isJust mrefresh) (tidalEditions ly am i) a
         case r of
           Right t -> do
             t' <- liftIO $ albumReview (allVersionsOf ly i) t
@@ -1275,8 +1254,7 @@ clutterServer sd =
     has b = case (albumID a, albumID b) of
       (_, T _) -> ""
       (_, A _) -> ""
-      (T _, _) -> maybe "" ("T" <>) (mfilter (not . T.null) (albumTidal b))
-      (A _, _) -> maybe "" ("A" <>) (mfilter (not . T.null) (albumAMusic b))
+      (k, _) | isStreamKey k -> maybe "" keyText (find (sameKind k) (allVersionsOf ly (albumID b)))
       _ -> ""
     -- what the album can be joined to: a record only to an album with a record of the same
     -- Discogs master (by title, an opera's other recordings would all look the same:
@@ -1684,15 +1662,8 @@ clutterServer sd =
     i <- keyOf i0
     now <- liftIO getZonedTime
     ly0 <- asks layerR >>= readIORef
-    am0 <- asks albumsR >>= readIORef
     let dtl = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
-        vs = ordNub (versionsOfKey ly0 i <> [i])
-        -- a record's or file album's Tidal album and file albums, also where the log does
-        -- not (yet) make them versions
-        extra = case M.lookup i am0 of
-          Just a -> [T n | Just n <- [albumTidal a >>= readMaybe . toString . T.strip]] <> map J (albumFiles a)
-          Nothing -> []
-        keys = ordNub (vs <> extra)
+        keys = ordNub (versionsOfKey ly0 i <> [i])
         js = [j | J j <- keys]
         ts = [n | T n <- keys]
         ds = [k | k@(D _) <- keys]
@@ -1720,7 +1691,7 @@ clutterServer sd =
       Just a -> do
         cached <- isJust <$> cachedFileQuality mempty j
         if cached
-          then albumTracks True Own a <&> either (\_ -> Just ("J" <> j <> ": tracks not fetched")) (const Nothing)
+          then albumTracks True (tidalEditions ly0 am1 (J j)) a <&> either (\_ -> Just ("J" <> j <> ": tracks not fetched")) (const Nothing)
           else fetchFileQuality j >>= \case
             Right q -> writeFileQualities (M.singleton j (fromMaybe "" q)) $> Nothing
             Left _ -> pure (Just ("J" <> j <> ": quality not fetched"))
@@ -1895,14 +1866,15 @@ clutterServer sd =
         answer ok info = ReqJ{reqTime = dtl, reqInfo = info, reqResult = if ok then 1 else 0}
         excluded = mop /= Just "undo"
     am <- asks albumsR >>= readIORef
+    ly <- asks layerR >>= readIORef
     case (M.member i am, mcand >>= (`M.lookup` am)) of
       (False, _) -> pure $ answer False "Not in clutter"
       (_, Nothing) -> pure $ answer False "No such suggestion (cand=…)"
       (True, Just c) -> do
-        wrote <- liftIO . try $ collectionFile >>= \fn -> appendNotSame fn now i c excluded
+        wrote <- liftIO . try $ collectionFile >>= \fn -> appendNotSame fn now (lyMark ly i) (lyMark ly (albumID c)) c excluded
         case wrote :: Either SomeException () of
           Left _ -> pure $ answer False "Could not write the collection log (nothing changed)"
-          Right () -> pure $ answer True ((if excluded then "Not suggested again: “" else "Suggested again: “") <> albumTitle c <> "”")
+          Right () -> envReloadLog >> pure (answer True ((if excluded then "Not suggested again: “" else "Suggested again: “") <> albumTitle c <> "”"))
 
   -- the keep mark for many albums: those clutter holds and whose mark is not that already
   serveAlbumskeep :: Maybe Text -> [AlbumKey] -> AppM ReqJ
@@ -2027,18 +1999,17 @@ clutterServer sd =
     let dtl = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
         answer ok info = ReqJ{reqTime = dtl, reqInfo = info, reqResult = if ok then 1 else 0}
     am <- asks albumsR >>= readIORef
-    let files = case (i, M.lookup i am) of
-          (J _, Just f) -> Just f
-          (_, Just a) -> case mversion of
-            Just (J j) | j `elem` albumFiles a -> M.lookup (J j) am
-            Just _ -> Nothing
-            Nothing -> viaNonEmpty head (albumFiles a) >>= \j -> M.lookup (J j) am
-          _ -> Nothing
+    ly <- asks layerR >>= readIORef
+    -- the file album named, one of the album's; else the first of them that clutter holds
+    let files = case (i, mversion) of
+          (J _, _) -> M.lookup i am
+          (_, Just v) -> guard (isFileKey v && v `elem` versionsOfKey ly i) >> M.lookup v am
+          _ -> viaNonEmpty head [f | v@(J _) <- versionsOfKey ly i, Just f <- [M.lookup v am]]
     case files of
       Nothing -> pure $ answer False "No files of this album are known to clutter"
       -- a Lyrion player: the album's folder, as the server (on the files' own host) sees it
       Just f | Just mac <- mplayer >>= lmsPlayer -> do
-        mfolder <- liftIO $ maybe (pure Nothing) lmsFolder (fileKey f)
+        mfolder <- liftIO $ maybe (pure Nothing) lmsFolder (fileId f)
         (ok, info) <- liftIO $ case mfolder of
           Just folder -> dacEnsure mplayer >> lmsPlay mac folder (fromMaybe "replace" mm)
           Nothing -> pure (False, "clutter does not know the folder of these files")
@@ -2049,7 +2020,7 @@ clutterServer sd =
         let mode = fromMaybe "replace" mm
         -- by folder where the player has the album's folder in one of its shares (exact);
         -- else by album and artist tag
-        mfolder <- liftIO $ maybe (pure Nothing) nodeFolder (fileKey f)
+        mfolder <- liftIO $ maybe (pure Nothing) nodeFolder (fileId f)
         liftIO $ dacEnsure mplayer
         (ok, info) <- liftIO $ case mfolder of
           Just folder -> bluosAddFolder base folder (albumTitle f) mode
@@ -2609,11 +2580,17 @@ urlEnc = toText . concatMap enc . BS.unpack . encodeUtf8
    where
     c = Ch.chr (fromIntegral w)
 
--- the file album whose files stand for an album: itself, or its first file version
-fileKey :: Album -> Maybe Text
-fileKey a = case albumID a of
+-- a file album's Jellyfin id
+fileId :: Album -> Maybe Text
+fileId a = case albumID a of
   J j -> Just j
-  _ -> viaNonEmpty head (albumFiles a)
+  _ -> Nothing
+
+-- the Tidal editions of the album a key belongs to (their ids), those gone from Tidal last
+tidalEditions :: Layer -> Map AlbumKey Album -> AlbumKey -> [Int]
+tidalEditions ly am k = sortOn gone [n | T n <- allVersionsOf ly k]
+ where
+  gone n = maybe False (("tidal.gone" `elem`) . albumTags) (M.lookup (T n) am)
 
 -- The shares the player has indexed, as it names them ("//umini/media/music/Music"): the
 -- top of its folder browse. Asked for at most every two minutes; an unreachable player
@@ -2848,9 +2825,14 @@ updateAlbumsPlayed a = do
   -- (playedEffects; the server says at start which are on)
   (notesDir, journal) <- liftIO playedEffects
   --
+  -- (their links: the version played and its own Apple Music album, then the album's others)
+  ly <- asks layerR >>= readIORef
+  am <- asks albumsR >>= readIORef
+  let vs = ordNub (key : [k | T _ <- [key], Just k <- [albumLookup a]] <> map T (tidalEditions ly am key) <> allVersionsOf ly key)
+  --
   -- a note in the notes folder (Obsidian)
   forM_ notesDir $ \dir -> do
-    let ts = renderAlbumText a now
+    let ts = renderAlbumText vs a now
         fn = fromMaybe "!!error!!" $ viaNonEmpty head ts
         pathName = dir </> T.unpack fn <> ".md"
     wrote <- liftIO . try $ TIO.writeFile pathName (T.unlines $ drop 1 ts)
@@ -2861,7 +2843,7 @@ updateAlbumsPlayed a = do
   -- the cover for the Day One entry
   -- enable Day One CLI w/ `sudo bash /Applications/Day\ One.app/Contents/Resources/install_cli.sh`
   -- make sure the journal does already exist
-  let js = map T.unpack $ renderAlbumJournal a now
+  let js = map T.unpack $ renderAlbumJournal vs a now
   let iurl = fromMaybe "!!error!!" $ viaNonEmpty head js
   -- The Day One CLI (symlinked from /usr/local/bin into the app bundle since
   -- 2026-09-18) runs App-Sandboxed and can only read its own containers, so

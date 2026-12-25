@@ -22,8 +22,7 @@ import Data.Aeson (FromJSON (..), eitherDecode, withObject, (.!=), (.:), (.:?))
 import Data.Char as Ch (isDigit)
 import qualified Data.Map as M
 import qualified Data.Text as T
-  ( breakOnEnd,
-    filter,
+  ( filter,
     intercalate,
     isSuffixOf,
     lines,
@@ -397,75 +396,13 @@ getR lns dr = r
       mapMaybe (T.stripPrefix "#")
         . words
         $ fromMaybe "" nts
-    -- parse location text (field 4), look for T<tidalID> and A<AppleMusicID> and
-    -- Q<QobuzID> or C<Box position>
+    -- parse location text (field 4), look for C<Box position>
     loct :: Maybe Text
     loct = case listToMaybe . mapMaybe (\WNote {field_id = i, value = v} -> if i /= 4 then Nothing else Just v) $ notes of
       Just a -> if a /= "" then Just a else Nothing
       _ -> Nothing
-    tidalidLoc :: Maybe Text -- T<number>
-    -- or https://tidal.com/album/<id>
-    tidalidLoc =
-      viaNonEmpty
-        head
-        ( ( mapMaybe (\t -> if T.null (T.filter (not . Ch.isDigit) t) then Just t else Nothing)
-              . mapMaybe (fmap (snd . T.breakOnEnd "/") . T.stripPrefix "https://tidal.com/")
-              . words
-              $ fromMaybe "" loct
-          )
-            <> ( mapMaybe (\t -> if T.null (T.filter (not . Ch.isDigit) t) then Just t else Nothing)
-                   . mapMaybe (T.stripPrefix "T")
-                   . words
-                   $ fromMaybe "" loct
-               )
-        )
-    amidLoc :: Maybe Text
-    -- A<number> -> https://music.apple.com/us/album/<number>
-    -- or Al.<string> -> https://music.apple.com/library/albums/l.<string>
-    -- or https://music.apple.com/us/album/<...>/<id>
-    amidLoc =
-      viaNonEmpty
-        head
-        ( ( mapMaybe (fmap (snd . T.breakOnEnd "/") . T.stripPrefix "https://music.apple.com/us/album/")
-              . words
-              $ fromMaybe "" loct
-          )
-            <> ( mapMaybe
-                   ( \t ->
-                       if T.null (T.filter (not . Ch.isDigit) t) || (T.take 2 t == "l.")
-                         then Just t
-                         else Nothing
-                   )
-                   . mapMaybe (T.stripPrefix "A")
-                   . words
-                   $ fromMaybe "" loct
-               )
-        )
-    qobuzidLoc :: Maybe Text -- Q<string>
-    -- or https://play.qobuz.com/album/<string>
-    qobuzidLoc =
-      viaNonEmpty
-        head
-        ( ( mapMaybe (fmap (snd . T.breakOnEnd "/") . T.stripPrefix "https://play.qobuz.com/album/")
-              . words
-              $ fromMaybe "" loct
-          )
-            <> (mapMaybe (T.stripPrefix "Q") . words $ fromMaybe "" loct)
-        )
-    jellyfinidLoc =
-      viaNonEmpty
-        head
-        ( mapMaybe (T.stripPrefix "J") . words $ fromMaybe "" loct
-        )
-    -- Since 2026-11-25 the streams and file albums of a release are in clutter's collection
-    -- log (Collection.attachLinks), brought over once by scripts/import-location-links.py;
-    -- the T/A/Q/J ids in the Location field are not read any more (the *Loc parsers above
-    -- are what they were). Discogs is left as it is.
-    tidalid, amid, qobuzid, jellyfinid :: Maybe Text
-    tidalid = Nothing
-    amid = Nothing
-    qobuzid = Nothing
-    jellyfinid = Nothing
+    -- (the streams and file albums of a release are in clutter's collection log since 2026-11-25;
+    -- the T/A/Q/J ids in the Location field are not read. Discogs is left as it is)
     cdboxid :: Maybe Int
     cdboxid =
       viaNonEmpty head
@@ -573,7 +510,7 @@ getR lns dr = r
       3 -> ["rated.", "rated.***"]
       4 -> ["rated.", "rated.****", "rated.like"]
       _ -> ["rated.", "rated.*****", "rated.like"]
-    tagsProvider = ["provider.discogs"] <> maybe [] (const ["provider.applemusic"]) amid <> maybe [] (const ["provider.tidal"]) tidalid <> maybe [] (const ["provider.qobuz"]) qobuzid <> maybe [] (const ["provider.jellyfin"]) jellyfinid <> maybe [] (const ["provider.cdbox"]) cdboxid <> maybe [] (const ["provider.local"]) (if loc == Just "" then Nothing else loc)
+    tagsProvider = ["provider.discogs"] <> maybe [] (const ["provider.cdbox"]) cdboxid <> maybe [] (const ["provider.local"]) (if loc == Just "" then Nothing else loc)
 
     tagsList :: [Text]
     tagsList = sortNub $ tagsProvider <> tagsFormats fs <> tags <> tagsGenres gs <> map T.toCaseFold styles <> tagsRated rating <> tagsFolder folder_id
@@ -590,10 +527,7 @@ getR lns dr = r
           dcover = cover_image,
           dfolder = folder_id,
           dformat = T.intercalate ", " fs,
-          dtidalid = tidalid,
-          dqobuzid = qobuzid,
-          djellyfinid = jellyfinid,
-          damid = amid,
+          damid = Nothing,
           dlocIdx = cdboxid,
           dlocation = if loc == Just "" then Nothing else loc,
           dtags = tagsList,

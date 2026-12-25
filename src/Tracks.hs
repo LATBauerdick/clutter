@@ -13,7 +13,7 @@
 -- its first artist with one. Tokens come from tok.json in
 -- the working directory, read at fetch time because the Tidal token lives only 4 hours; no
 -- part of a token is ever logged or returned.
-module Tracks (Track (..), Credit (..), AlbumTracks (..), Want (..), DiscogsRef (..), albumReview, albumTracks, discogsRef, cacheDir, jellyfinItems, fileQuality, cachedFileQuality, cachedLength, readFileQualities, writeFileQualities, fetchFileQuality, cachedRefCover) where
+module Tracks (Track (..), Credit (..), AlbumTracks (..), DiscogsRef (..), albumReview, albumTracks, discogsRef, cacheDir, jellyfinItems, fileQuality, cachedFileQuality, cachedLength, readFileQualities, writeFileQualities, fetchFileQuality, cachedRefCover) where
 
 import Control.Exception (SomeAsyncException, onException, throwIO, try)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecode, encode, withObject, (.!=), (.:), (.:?))
@@ -91,38 +91,24 @@ instance FromJSON AlbumTracks
 
 -- entry point ---------------------------------------------------------------------------
 
--- FromDiscogs and FromJellyfin carry the linked Tidal album, if any, for the review
-data Source = FromTidal Int | FromDiscogs Int (Maybe Int) | FromJellyfin Text (Maybe Int)
+-- a version shows its own tracks: a record those of its release, from Discogs; a stream
+-- Tidal's; a file album its own, from Jellyfin
+data Source = FromTidal Int | FromDiscogs Int | FromJellyfin Text
 
--- which tracks the page asks for: the album's own, its Tidal version's, its files'
-data Want = Own | WantTidal | WantFiles
-  deriving (Eq)
-
--- A physical release (a Discogs key) shows the tracks of that release, from Discogs, unless
--- its Tidal version or its files are asked for; a stream shows Tidal's; a file album its
--- own, from Jellyfin.
-sourceOf :: Want -> Album -> Maybe Source
-sourceOf want a = case (albumID a, tidalTwin) of
-  -- the Tidal version of a release or of a file album, when asked for
-  (k, Just t) | want == WantTidal, not (isT k) -> Just (FromTidal t)
-  (J j, t) -> Just (FromJellyfin j t)
-  (_, t) | want == WantFiles, Just f <- files -> Just (FromJellyfin f t)
-  (T n, _) -> Just (FromTidal n)
-  (D _, Just t) | want == WantTidal -> Just (FromTidal t)
-  (D n, t) -> Just (FromDiscogs n t)
-  (_, Just t) -> Just (FromTidal t)
+sourceOf :: AlbumKey -> Maybe Source
+sourceOf = \case
+  T n -> Just (FromTidal n)
+  D n -> Just (FromDiscogs n)
+  J j -> Just (FromJellyfin j)
   _ -> Nothing
- where
-  tidalTwin = albumTidal a >>= readMaybe . toString . T.strip
-  files = mfilter (not . T.null) (albumJellyfin a)
-  isT = \case T _ -> True; _ -> False
 
 -- refresh = True skips the cache. Left is a short human-readable reason. Never throws
 -- (asynchronous exceptions excepted: a cancelled request thread must stay cancellable).
--- want: for a Discogs release with a linked Tidal album or files, the tracks of those.
-albumTracks :: Bool -> Want -> Album -> IO (Either Text AlbumTracks)
-albumTracks refresh want a =
-  tryAll (albumTracks' refresh want a) >>= \case
+-- editions: the album's Tidal editions (their ids), for the review: it is about the album,
+-- whatever the pressing.
+albumTracks :: Bool -> [Int] -> Album -> IO (Either Text AlbumTracks)
+albumTracks refresh editions a =
+  tryAll (albumTracks' refresh editions a) >>= \case
     Right r -> pure r
     Left e
       | isAsync e -> throwIO e
@@ -131,22 +117,12 @@ albumTracks refresh want a =
           logLine (keyText (albumID a) <> ": failed unexpectedly")
           pure (Left "tracks: unexpected error")
 
-albumTracks' :: Bool -> Want -> Album -> IO (Either Text AlbumTracks)
-albumTracks' refresh want a = do
+albumTracks' :: Bool -> [Int] -> Album -> IO (Either Text AlbumTracks)
+albumTracks' refresh editions a = do
   dir <- cacheDir
   let key = keyText (albumID a)
-      msrc = sourceOf want a
-      -- the Tidal version or the files of an album are cached next to its own tracks, named
-      -- by the version they come from ("D123-tidal-T456"): a link changed to another Tidal
-      -- album or file album then finds no cache and fetches the new one (12-05: a track link
-      -- pasted by mistake left its one track cached as the album's Tidal version)
-      suffix = case (albumID a, msrc) of
-        (D _, Just (FromTidal n)) -> "-tidal-T" <> show n
-        (J _, Just (FromTidal n)) -> "-tidal-T" <> show n
-        (J _, _) -> ""
-        (_, Just (FromJellyfin j _)) -> "-files-J" <> toString j
-        _ -> ""
-      fn = dir </> (toString key <> suffix <> ".json")
+      msrc = sourceOf (albumID a)
+      fn = dir </> (toString key <> ".json")
   cached <- if refresh then pure Nothing else readCache fn
   case cached of
     Just at -> Right <$> withAbout dir fn a at
@@ -156,18 +132,18 @@ albumTracks' refresh want a = do
         mgr <- newTlsManagerWith tlsManagerSettings{managerResponseTimeout = responseTimeoutMicro 20000000}
         let srcName = case src of
               FromTidal _ -> "tidal"
-              FromDiscogs _ _ -> "discogs"
-              FromJellyfin _ _ -> "files"
-            -- the review is about the album, whatever the pressing: from the Tidal twin
-            withReview twin = \case
-              Right ((ts, cs, _, _), q) | Just t <- twin -> do
-                rv <- fetchTidalReview mgr t
+              FromDiscogs _ -> "discogs"
+              FromJellyfin _ -> "files"
+            -- none of its own: from the album's (other) Tidal editions
+            withReview = \case
+              Right ((ts, cs, Nothing, _), q) -> do
+                rv <- fetchTidalReview mgr [n | n <- editions, T n /= albumID a]
                 pure (Right ((ts, cs, fst <$> rv, rv >>= snd), q))
               other -> pure other
         r <- case src of
-          FromTidal n -> fmap (,Nothing) <$> fetchTidal mgr n
-          FromDiscogs n twin -> fetchDiscogs mgr n >>= withReview twin . fmap (,Nothing)
-          FromJellyfin j twin -> fetchJellyfin j >>= withReview twin
+          FromTidal n -> fetchTidal mgr n >>= withReview . fmap (,Nothing)
+          FromDiscogs n -> fetchDiscogs mgr n >>= withReview . fmap (,Nothing)
+          FromJellyfin j -> fetchJellyfin j >>= withReview
         case r of
           Left err -> do
             logLine (key <> ": " <> srcName <> " failed: " <> err)
@@ -571,11 +547,14 @@ tidalReviewOf s n =
     Right (200, b) -> rightToMaybe (eitherDecode b) >>= tidalReview
     _ -> Nothing
 
--- the review alone, for a Discogs release with a linked Tidal album
-fetchTidalReview :: Manager -> Int -> IO (Maybe (Text, Maybe Text))
-fetchTidalReview mgr n = do
+-- the review alone, from the first of some Tidal albums that has one (three asked at most)
+fetchTidalReview :: Manager -> [Int] -> IO (Maybe (Text, Maybe Text))
+fetchTidalReview _ [] = pure Nothing
+fetchTidalReview mgr ns = do
   s <- TSession mgr <$> (readToken "tdt" >>= newIORef) <*> newIORef False
-  tidalReviewOf s n
+  let go [] = pure Nothing
+      go (n : more) = tidalReviewOf s n >>= maybe (go more) (pure . Just)
+  go (take 3 ns)
 
 -- (totalNumberOfItems, items on this page, the tracks among them with their credits);
 -- videos and malformed items are dropped one by one

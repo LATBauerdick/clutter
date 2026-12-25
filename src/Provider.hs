@@ -89,10 +89,7 @@ dToAlbum r =
     (dfolder r)
     (makeDiscogsURL (daid r))
     (dformat r)
-    (dtidalid r)
-    (damid r)
-    (dqobuzid r)
-    (djellyfinid r)
+    Nothing -- albumLookup
     (dlocIdx r)
     (dlocation r)
     (dtags r)
@@ -104,19 +101,22 @@ dToAlbum r =
     Nothing -- albumWiki, from wikidata.json (Wikidata.attachWiki)
     Nothing -- albumAllMusic
     (artistRefs r) -- albumArtists
-    (maybe [] (one . T.toLower) (mfilter (not . T.null) (djellyfinid r))) -- albumFiles
  where
 
   makeDiscogsURL a = T.pack $ "https://www.discogs.com/release/" ++ show a
 
--- Wikidata store keys of a release, best first (docs/wikidata-plan.md): Discogs master, Tidal, Apple
+-- Wikidata store keys of a release, best first (docs/wikidata-plan.md): Discogs master, Apple
+-- (a Tidal album's own key comes before these: readTidalAlbums)
 wikiKeys :: Release -> [Text]
 wikiKeys r =
   catMaybes
     [ ("dm:" <>) . show <$> dmaster r
-    , ("t:" <>) <$> mfilter (not . T.null) (dtidalid r)
     , ("a:" <>) <$> mfilter (T.all Ch.isDigit) (mfilter (not . T.null) (damid r))
     ]
+
+-- the catalogue id of an Apple Music album as a key (a library id is none)
+appleKey :: Release -> Maybe AlbumKey
+appleKey r = A <$> (readMaybe . toString =<< damid r)
 
 -- the release's artists, links still empty
 artistRefs :: Release -> [ArtistRef]
@@ -174,15 +174,12 @@ readDiscogsFolders di = FD.readDiscogsFolders di
 updateTidalFolderAids :: Map AlbumKey Album -> Map Text (Int, Vector AlbumKey) -> Map Text (Int, Vector AlbumKey)
 updateTidalFolderAids am = M.insert "Tidal" (fromEnum TTidal, allTidal)
  where
-  allTidal = sAdded (V.fromList [k | (k, a) <- M.toList am, isJust (tidalId a)])
+  allTidal = sAdded (V.fromList [k | k@(T _) <- M.keys am])
   sAdded :: Vector AlbumKey -> Vector AlbumKey
   sAdded aids = V.fromList (fst <$> sortBy (\(_, a) (_, b) -> comparing (fmap albumAdded) b a) asi)
    where
     asi :: [(AlbumKey, Maybe Album)]
     asi = map (\aid -> (aid, M.lookup aid am)) $ V.toList aids
-
-tidalId :: Album -> Maybe Int
-tidalId a = readMaybe . toString =<< albumTidal a
 
 -- the rows of some albums, newest first (by the row's date added: the lead's): each key
 -- as its album's row (Layer.lyRow), each album once
@@ -265,20 +262,20 @@ readTidalDropped = do
 updateAMusicFolderAids :: Map AlbumKey Album -> Map Text (Int, Vector AlbumKey) -> Map Text (Int, Vector AlbumKey)
 updateAMusicFolderAids am = M.insert "Apple Music" (fromEnum TAMusic, allAMusic)
  where
-  -- for "AppleMusic" folder, replace anything that's also on Discogs
-  aMusicToDiscogs :: Map AlbumKey AlbumKey
-  aMusicToDiscogs =
+  -- for "AppleMusic" folder, an album that a Tidal album's lookup names is shown as that one
+  aMusicToTidal :: Map AlbumKey AlbumKey
+  aMusicToTidal =
     M.fromList
       . mapMaybe
         ( \a ->
-            case readMaybe . toString =<< albumAMusic a of
-              Just i -> if A i == albumID a then Nothing else Just (A i, albumID a)
-              Nothing -> Nothing
+            case albumLookup a of
+              Just k | k /= albumID a -> Just (k, albumID a)
+              _ -> Nothing
         )
       . M.elems
       $ am
   allAMusic =
-    V.map (\i -> fromMaybe i (i `M.lookup` aMusicToDiscogs))
+    V.map (\i -> fromMaybe i (i `M.lookup` aMusicToTidal))
       . sAdded
       . V.map fst
       . V.filter (\(_, f) -> f == fromEnum TAMusic)
@@ -371,10 +368,7 @@ readTidalAlbums p = do
         (fromEnum TTidal)
         (makeTidalURL (daid r))
         "Tidal"
-        (Just (show (daid r)))
-        (damid r) -- Apple Music id, from the Tidal album store
-        Nothing
-        Nothing
+        (appleKey r) -- albumLookup, from the Tidal album store
         Nothing
         Nothing
         (dtags r)
@@ -382,11 +376,10 @@ readTidalAlbums p = do
         0
         [] -- albumListenedDates, from the play log
         (dfavuntil r) -- albumFavoriteUntil
-        (wikiKeys r) -- albumWikiKeys
+        (("t:" <> show (daid r)) : wikiKeys r) -- albumWikiKeys
         Nothing -- albumWiki, from wikidata.json (Wikidata.attachWiki)
         Nothing -- albumAllMusic
         (artistRefs r) -- albumArtists
-        [] -- albumFiles, from the collection log
   -- clutter's Tidal album store holds every album that was ever a favourite or was played;
   -- without it, the favourites dump as before
   store <- FT.tidalStorePath
@@ -417,10 +410,7 @@ readAMusicAlbums p = do
         (fromEnum TAMusic)
         (makeAMusicURL $ fromMaybe "" (dlocation r))
         "AppleMusic"
-        Nothing
-        (damid r)
-        Nothing
-        Nothing
+        (appleKey r) -- albumLookup
         Nothing
         (dlocation r)
         (dtags r)
@@ -432,7 +422,6 @@ readAMusicAlbums p = do
         Nothing -- albumWiki, from wikidata.json (Wikidata.attachWiki)
         Nothing -- albumAllMusic
         (artistRefs r) -- albumArtists
-        [] -- albumFiles, from the collection log
   ds <- FA.readAMusicReleases (getAMusic p)
   let as = toAlbum <$> ds
   -- print as

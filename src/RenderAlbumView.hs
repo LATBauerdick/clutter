@@ -4,7 +4,7 @@
 
 module RenderAlbumView (renderAlbumView, renderAlbumText, renderAlbumJournal) where
 
-import qualified Data.Text as T (intercalate, replace, take)
+import qualified Data.Text as T (intercalate, replace)
 import Data.Time
 import qualified Lucid as L
 import Relude
@@ -69,7 +69,7 @@ renderAlbumView mAlbum now = do
               L.p_ $ L.toHtml ("Year: " <> albumReleased a)
               L.br_ []
 
-              let qts = renderAlbumText a now
+              let qts = renderAlbumText [] a now
               L.div_ [L.class_ "quoteable"] $ do
                 forM_
                   qts
@@ -78,9 +78,11 @@ renderAlbumView mAlbum now = do
                       L.br_ []
                   )
 
-renderAlbumText :: Album -> ZonedTime -> [Text]
-renderAlbumText a now = txts
+-- vs: the album's versions, for the links to its Tidal and Apple Music album
+renderAlbumText :: [AlbumKey] -> Album -> ZonedTime -> [Text]
+renderAlbumText vs a now = txts
  where
+  (mtidal, mapple) = streams vs
   ttl = T.replace ":" "_" . T.replace "/" "·" $ albumArtist a <> " – " <> albumTitle a
   dt :: Text
   dt = toText $ formatTime defaultTimeLocale "%y%m%d" now
@@ -97,33 +99,31 @@ renderAlbumText a now = txts
     , " "
     , -- icon with link to album page
       toText ("[1]: " <> albumURL a)
-    , case albumAMusic a of
-        Nothing -> ""
-        Just amid ->
-          if T.take 2 amid == "l."
-            then toText ("[2]: " <> "https://music.apple.com/library/albums/" <> amid)
-            else toText ("[2]: " <> "https://music.apple.com/us/album/" <> amid)
-    , case albumTidal a of
-        Nothing -> ""
-        Just tid -> toText ("[3]: " <> "https://listen.tidal.com/album/" <> tid)
-    , case albumAMusic a of
+    , maybe "" ("[2]: https://music.apple.com/us/album/" <>) mapple
+    , maybe "" ("[3]: https://listen.tidal.com/album/" <>) mtidal
+    , case mapple of
         Nothing -> ""
         Just _ -> toText ("[![[attachments/am-is.png]]][2]" :: Text)
-    , case albumTidal a of
+    , case mtidal of
         Nothing -> ""
         Just _ -> toText ("[![[attachments/tidal-is.png]]][3]" :: Text)
     , -- embeded player for album
-      case albumAMusic a of
+      case mapple of
         Nothing -> ""
         Just amid -> toText ("<iframe allow=\"autoplay *; encrypted-media *; fullscreen *\" frameborder=\"0\" height=\"450\" style=\"width:100%;max-width:660px;overflow:hidden;background:transparent;\" sandbox=\"allow-forms allow-popups allow-same-origin allow-scripts allow-storage-access-by-user-activation allow-top-navigation-by-user-activation\" src=\"https://embed.music.apple.com/us/album/turn-blue/" <> amid <> "\"></iframe>")
-    , case albumTidal a of
+    , case mtidal of
         Nothing -> ""
         Just tid -> toText ("<div style=\"position: relative; padding-bottom: 100%; height: 0; overflow: hidden; max-width: 100%;\"><iframe src=\"https://embed.tidal.com/albums/" <> tid <> "?layout=gridify\" frameborder= \"0\" allowfullscreen style=\"position: absolute; top: 0; left: 0; width: 100%; height: 1px; min-height: 100%; margin: 0 auto;\"></iframe></div>")
     ]
 
-renderAlbumJournal :: Album -> ZonedTime -> [Text]
-renderAlbumJournal a now = txts
+-- the Tidal and the Apple Music album to link to, of an album's versions (the best first)
+streams :: [AlbumKey] -> (Maybe Text, Maybe Text)
+streams vs = (viaNonEmpty head [show n | T n <- vs], viaNonEmpty head [show n | A n <- vs])
+
+renderAlbumJournal :: [AlbumKey] -> Album -> ZonedTime -> [Text]
+renderAlbumJournal vs a now = txts
  where
+  (mtidal, mapple) = streams vs
   ttl = T.replace ":" "_" . T.replace "/" "·" $ albumArtist a <> " – " <> albumTitle a
   dt :: Text
   dt = toText $ formatTime defaultTimeLocale "%y%m%d" now
@@ -132,12 +132,8 @@ renderAlbumJournal a now = txts
   -- the album where it is: Discogs (only for a Discogs release), Tidal, Apple Music
   links =
     [ "[Discogs](https://www.discogs.com/release/" <> show i <> ")" | D i <- [albumID a] ]
-      <> [ "[Tidal](https://listen.tidal.com/album/" <> t <> ")" | Just t <- [albumTidal a], t /= "" ]
-      <> [ "[Apple Music](" <> appleURL am <> ")" | Just am <- [albumAMusic a], am /= "" ]
-  appleURL am =
-    if T.take 2 am == "l."
-      then "https://music.apple.com/library/albums/" <> am
-      else "https://music.apple.com/us/album/" <> am
+      <> [ "[Tidal](https://listen.tidal.com/album/" <> t <> ")" | Just t <- [mtidal] ]
+      <> [ "[Apple Music](https://music.apple.com/us/album/" <> am <> ")" | Just am <- [mapple] ]
   txts =
     [ toText (albumCover a)
     , toText (albumArtist a <> " – " <> albumTitle a <> "<br>")

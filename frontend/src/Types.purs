@@ -77,10 +77,6 @@ rowRef :: Album -> RowRef
 rowRef a = fromMaybe { id: a.albumID, open: a.albumID } a.albumRow
 
 type Album =      { albumID :: String
-                  , albumAMusic :: Maybe String
-                  , albumTidal :: Maybe String
-                  , albumQobuz :: Maybe String
-                  , albumJellyfin :: Maybe String
                   , albumAdded :: Maybe String
                   , albumArtist :: String
                   , albumTitle :: String
@@ -180,8 +176,7 @@ type AlbumRef =   { rId :: String
                   , rFormat :: String
                   , rNote :: String
                   }
-type Related =    { relVersions :: Array AlbumRef
-                  , relByArtist :: Array AlbumRef
+type Related =    { relByArtist :: Array AlbumRef
                   , relSimilar :: Array AlbumRef
                   , relSimilarName :: String
                   }

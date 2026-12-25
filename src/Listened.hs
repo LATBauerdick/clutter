@@ -74,7 +74,7 @@ playEvent now a =
  where
   k = albumID a
   -- (an album of the Apple Music library has no catalogue id)
-  appleId = case k of A _ -> readMaybe . toString =<< albumAMusic a; _ -> Nothing
+  appleId = case (k, albumLookup a) of (A _, Just (A i)) -> Just i; _ -> Nothing
 
 -- CLUTTER_LISTENED, else ~/Sync/clutter/listened (synced and snapshotted, unlike cache/)
 listenedDir :: IO FilePath
@@ -201,10 +201,7 @@ playAlbum e =
         "apple" -> "AppleMusic"
         "jellyfin" -> "Jellyfin"
         _ -> ""
-    , albumTidal = show <$> peTidal e
-    , albumAMusic = show <$> peApple e
-    , albumQobuz = Nothing
-    , albumJellyfin = peJellyfin e
+    , albumLookup = A <$> peApple e
     , albumLocIdx = Nothing
     , albumLocation = Nothing
     , albumTags = []
@@ -216,5 +213,4 @@ playAlbum e =
     , albumWiki = Nothing
     , albumAllMusic = Nothing
     , albumArtists = [ArtistRef{arName = peArtist e, arKey = "", arWiki = Nothing, arAllMusic = Nothing}]
-    , albumFiles = []
     }

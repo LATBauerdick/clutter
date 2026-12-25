@@ -12,7 +12,7 @@ module Details (
   AlbumFacts (..),
   emptyDetailStore,
   readDetailStore,
-  factsFor,
+  factsOf,
   attachLength,
 ) where
 
@@ -27,7 +27,7 @@ import System.FilePath ((</>))
 import System.IO (hPutStrLn)
 import Jellyfin (jellyfinSecs, readJellyfinStore)
 import Tracks (cacheDir)
-import Types (Album (..), AlbumFacts (..), AlbumKey (..), TidalArtist (..))
+import Types (Album (..), AlbumFacts (..), AlbumKey (..), Facts (..), Layer, TidalArtist (..), versionsOfKey)
 import Wikidata (displayName)
 
 -- Discogs release facts
@@ -251,8 +251,8 @@ readLengths = do
     -- an entry from before 2026-12-24 can be the Tidal album's alone
     case T.stripPrefix "tidal:" source >>= readMaybe . toString of
       Just t -> pure (Looked Nothing Nothing (Just (t, secs, tracks)))
-      Nothing -> Looked secs tracks <$> (o .:? "tidal" >>= traverse standIn)
-  standIn = withObject "tidal length" $ \o -> (,,) <$> o .: "id" <*> (mfilter (> 0) <$> o .:? "secs") <*> o .:? "tracks"
+      Nothing -> Looked secs tracks <$> (o .:? "tidal" >>= traverse tidalLength)
+  tidalLength = withObject "tidal length" $ \o -> (,,) <$> o .: "id" <*> (mfilter (> 0) <$> o .:? "secs") <*> o .:? "tracks"
 
 -- The years of the Discogs masters, looked up by scripts/update-master-years.py:
 -- ~/Sync/clutter/master-years.json (CLUTTER_MASTER_YEARS overrides). No file: no years.
@@ -306,9 +306,12 @@ readCached = do
 -- length.* tags, so that the focus can pick albums by playing time: length.<30min, <40min,
 -- <50min, <60min, <70min (an album of 25 minutes has all five), length.>70min, or
 -- length.unknown. "50 minutes and more" is the focus "without length.<50min". Idempotent.
-attachLength :: (Album -> AlbumFacts) -> Map k Album -> Map k Album
-attachLength facts = M.map $ \a ->
-  a{albumTags = filter (not . ("length." `T.isPrefixOf`)) (albumTags a) <> lengthTags (afLength (facts a))}
+-- The length is the version's own, else what stands in for it (standInLength), as on the page
+-- (which also knows the files' track count, once their tracks are in the cache).
+attachLength :: Layer -> Facts -> Map AlbumKey Album -> Map AlbumKey Album
+attachLength ly facts = M.mapWithKey $ \k a ->
+  let len = afLength (ownFacts facts k) <|> (fst <$> standIn facts (ownFacts facts) (versionsOfKey ly k) k)
+   in a{albumTags = filter (not . ("length." `T.isPrefixOf`)) (albumTags a) <> lengthTags len}
 
 lengthTags :: Maybe Int -> [Text]
 lengthTags = \case
@@ -318,11 +321,15 @@ lengthTags = \case
           <> ["length.>70min" | s >= 70 * 60]
   _ -> ["length.unknown"]
 
-factsFor :: DetailStore -> Album -> AlbumFacts
-factsFor ds a =
+factsOf :: DetailStore -> Facts
+factsOf ds = Facts{ownFacts = factsFor ds, standIn = standInLength ds}
+
+-- a version's own facts (concepts.md 2: a version never shows another version's as its own)
+factsFor :: DetailStore -> AlbumKey -> AlbumFacts
+factsFor ds k =
   AlbumFacts
-    { afLength = ownSecs <|> (if sameTracks then tidalSecs else Nothing) <|> files
-    , afTracks = ownTracks <|> (if isJust ownSecs then Nothing else tidalTracks)
+    { afLength = secs
+    , afTracks = tracks
     , afQuality = tf >>= tfQuality
     , afLabel = (df >>= dfLabel) <|> (tf >>= tfCopyright)
     , afReleased = tf >>= tfReleased
@@ -334,32 +341,49 @@ factsFor ds a =
     , afArtists = maybe [] tfArtists tf
     }
  where
-  tidalId = case albumID a of
-    T n -> Just n
-    _ -> albumTidal a >>= readMaybe . toString . T.strip
-  tf = tidalId >>= (`M.lookup` dsTidal ds)
-  df = case albumID a of
+  tf = case k of
+    T n -> M.lookup n (dsTidal ds)
+    _ -> Nothing
+  df = case k of
     D n -> M.lookup n (dsDiscogs ds)
     _ -> Nothing
-  -- a record's or a file album's own playing time and track count come first: its Tidal album
-  -- may be another edition (Gainsbourg's "Live": 20 tracks on vinyl, 29 on Tidal)
-  (ownSecs, ownTracks) = case albumID a of
+  (secs, tracks) = case k of
     D n ->
       let cached = M.lookup n (dsCached ds)
+          looked = M.lookup n (dsLengths ds)
        in ((cached >>= fst) <|> (looked >>= lkSecs), (cached >>= snd) <|> (looked >>= lkTracks))
+    T _ -> (tf >>= tfLength, tf >>= tfTracks)
     J i -> (M.lookup i (dsJellyfin ds), Nothing)
     _ -> (Nothing, Nothing)
-  looked = case albumID a of
-    D n -> M.lookup n (dsLengths ds)
-    _ -> Nothing
-  -- its Tidal album's, from the album store or as looked up: they stand in for missing ones,
-  -- but the playing time not where the track counts differ
-  -- (as looked up: only if that is still the album's Tidal album)
-  tidalLooked = mfilter (\(t, _, _) -> Just t == tidalId) (looked >>= lkTidal)
-  tidalSecs = (tf >>= tfLength) <|> (tidalLooked >>= \(_, s, _) -> s)
-  tidalTracks = (tf >>= tfTracks) <|> (tidalLooked >>= \(_, _, n) -> n)
-  sameTracks = isNothing ownTracks || ownTracks == tidalTracks
-  -- the files' playing time: the album's own, or that of the file album a release names
-  files = case albumID a of
-    J i -> M.lookup i (dsJellyfin ds)
-    _ -> albumJellyfin a >>= (`M.lookup` dsJellyfin ds) . T.toLower
+
+-- A record or file album with no length of its own: that of one of the album's Tidal editions
+-- (from the album store, or as scripts/update-lengths.py looked it up), else of its files, and
+-- whose it is. Not where the track counts differ: Gainsbourg's "Live" has 20 tracks on vinyl,
+-- 29 on Tidal. A stream has its own or none.
+standInLength :: DetailStore -> (AlbumKey -> AlbumFacts) -> [AlbumKey] -> AlbumKey -> Maybe (Int, Text)
+standInLength ds own vs k
+  | isStream || isJust (afLength me) = Nothing
+  | otherwise =
+      viaNonEmpty head $
+        [ (s, "on Tidal")
+        | T n <- vs
+        , let (secs, tracks) = tidalOf n
+        , isNothing (afTracks me) || afTracks me == tracks
+        , Just s <- [secs]
+        ]
+          <> [ (s, "in the files")
+             | v@(J _) <- vs
+             , v /= k
+             , let f = own v
+             , isNothing (afTracks me) || isNothing (afTracks f) || afTracks me == afTracks f
+             , Just s <- [afLength f]
+             ]
+ where
+  me = own k
+  isStream = case k of T _ -> True; A _ -> True; Q _ -> True; _ -> False
+  tidalOf n =
+    let f = own (T n)
+        looked = case k of
+          D d -> M.lookup d (dsLengths ds) >>= lkTidal >>= \(t, s, c) -> if t == n then Just (s, c) else Nothing
+          _ -> Nothing
+     in (afLength f <|> (looked >>= fst), afTracks f <|> (looked >>= snd))

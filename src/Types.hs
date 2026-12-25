@@ -15,6 +15,7 @@ module Types (
   Album (..),
   ArtistRef (..),
   AlbumFacts (..),
+  Facts (..),
   TidalArtist (..),
   AlbumKey (..),
   keyText,
@@ -155,10 +156,10 @@ data Env = Env
   , url :: Text
   , getList :: Text -> AppM (Vector AlbumKey)
   , getSort :: Map AlbumKey Album -> Text -> (SortOrder -> Vector AlbumKey -> Vector AlbumKey)
-  , -- Wikidata.attachWiki and Details.factsFor with their stores as last read: at start, and
+  , -- Wikidata.attachWiki and Details.factsOf with their stores as last read: at start, and
     -- again by "Update from Tidal" (Env.envTidalReload), which may have extended them
     wikiLinksR :: IORef (Map AlbumKey Album -> Map AlbumKey Album)
-  , albumFactsR :: IORef (Album -> AlbumFacts)
+  , albumFactsR :: IORef Facts
   , jellyfinWeb :: Text -- Jellyfin as a browser reaches it (Jellyfin.jsWeb); "" if there is none
   , -- the albums as the readers give them (Discogs, Tidal, Apple Music, Jellyfin), before
     -- the album layer, the plays and the stores are put on: albumsR is computed from these
@@ -189,6 +190,7 @@ data Layer = Layer
   , lyLeadSet :: Set AlbumKey -- the albums (by name) whose lead a lead line names, not the rule
   , lyRated :: Bool -- the log has a rate line: ratings are clutter's, seeded from Discogs
   , lyRefs :: AlbumKey -> [Text] -- the Discogs references of the album a key belongs to ("master/…", "release/…")
+  , lyNotSame :: Map AlbumKey [AlbumKey] -- an album (by name) -> the albums LATB said it is not the same as
   , lyRefIndex :: Map Text [AlbumKey] -- a Discogs reference -> the albums (by name) it describes
   }
 
@@ -279,10 +281,7 @@ data Release = Release
   , dcover :: !Text
   , dfolder :: Int
   , dformat :: Text
-  , dtidalid :: Maybe Text
-  , damid :: Maybe Text
-  , dqobuzid :: Maybe Text
-  , djellyfinid :: Maybe Text
+  , damid :: Maybe Text -- the Apple Music album: Tidal's by the store's lookup, an Apple library album's in the catalogue
   , dlocIdx :: Maybe Int
   , dlocation :: Maybe Text
   , dtags :: [Text]
@@ -303,10 +302,7 @@ data Album = Album
   , albumFolder :: Int
   , albumURL :: Text
   , albumFormat :: Text
-  , albumTidal :: Maybe Text
-  , albumAMusic :: Maybe Text
-  , albumQobuz :: Maybe Text
-  , albumJellyfin :: Maybe Text
+  , albumLookup :: Maybe AlbumKey -- the Apple Music album a store names for it: a Tidal album's by the Tidal store's lookup (a version of its album if Layer.lyApple says so), an Apple library album's own in the catalogue
   , albumLocIdx :: Maybe Int
   , albumLocation :: Maybe Text
   , albumTags :: [Text]
@@ -318,8 +314,6 @@ data Album = Album
   , albumWiki :: Maybe Text -- Wikipedia page (English, else German), from wikidata.json
   , albumAllMusic :: Maybe Text -- AllMusic page
   , albumArtists :: [ArtistRef] -- one per artist, with its links
-  , albumFiles :: [Text] -- Jellyfin ids of the file albums that are versions of this album: named in the
-  -- Discogs Location field, or linked in the collection log (Collection.attachLinks)
   }
   deriving (Show, Generic)
 
@@ -333,8 +327,14 @@ data ArtistRef = ArtistRef
   deriving (Show, Generic)
 instance ToJSON ArtistRef
 
--- facts about an album that are on disk but not in Album (Details.hs; docs/album-page-plan.md,
--- phase 1). Sent by /api/albumxq, not with every Album in a list.
+-- What is on disk about versions but not in Album (Details.hs): each version's own facts, and
+-- a length to stand in for one that is missing.
+data Facts = Facts
+  { ownFacts :: AlbumKey -> AlbumFacts
+  , standIn :: (AlbumKey -> AlbumFacts) -> [AlbumKey] -> AlbumKey -> Maybe (Int, Text) -- the facts as known now, the album's versions, the one without a length -> seconds, and whose they are ("on Tidal", "in the files")
+  }
+
+-- facts about a version, its own only
 data AlbumFacts = AlbumFacts
   { afLength :: Maybe Int -- seconds
   , afTracks :: Maybe Int

@@ -26,11 +26,15 @@
 --   {"ts":"…","op":"skip","version":"J32aa…","artist":"…","title":"…"}
 --
 -- One suggestion under an album page's "Same album as…" that is not the same album (× on
--- the page): that album is not suggested for this one again. "undo" (↺) brings it back;
--- the last line for the pair counts.
+-- the page): that album is not suggested for this one again, nor this one for that. "undo" (↺) brings it back;
+-- the last line for the two albums counts.
 --
 --   {"ts":"…","op":"notsame","version":"J097b…","key":"D1234","artist":"…","title":"…"}
 --   {"ts":"…","op":"notsame","version":"J097b…","key":"D1234","undo":true}
+--
+-- Each side names an album as the other marks do (Layer.lyMark): by its one version's key, or
+-- its id. What the line says is of the two albums, both ways (slice 13d), whichever version
+-- leads. (Lines from before 13d name the version that led then.)
 --
 -- Jellyfin gives a folder that was moved or renamed a new id. When a full update from the
 -- server (scripts/update-jellyfin-albums.py) finds that a file album clutter refers to has
@@ -74,13 +78,12 @@ module Collection (
   appendMerge,
   appendSkip,
   appendNotSame,
-  notSame,
   reviewedFiles,
   readMoves,
 ) where
 
 import qualified AlbumLayer as AL
-import Data.Aeson (Value, eitherDecodeStrict, encode, object, withObject, (.!=), (.:), (.:?), (.=))
+import Data.Aeson (Value, eitherDecodeStrict, encode, object, withObject, (.:), (.:?), (.=))
 import Data.Aeson.Types (Pair, Parser, parseEither)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
@@ -167,7 +170,7 @@ movesOf vs = AL.foldChain [m | v <- vs, Right (Just m) <- [parseEither movedLine
 
 -- the album layer as the log leaves it (AlbumLayer): versions, merges, aliases, keep
 -- marks, tags, ratings, lead lines, moves. A line this reader knows but cannot read is
--- skipped with a warning; lines it does not know (skip, notsame, …) are left to the others.
+-- skipped with a warning; lines it does not know (skip, …) are left to the others.
 readAlbumLog :: FilePath -> IO AL.AlbumLog
 readAlbumLog fn = do
   exists <- doesFileExist fn
@@ -210,6 +213,7 @@ buildLayer dropped al am =
     , lyRated = AL.alRated al
     , lyRefs = map AL.refText . AL.refsOf al . untwin
     , lyRefIndex = M.fromListWith (flip (<>)) [(AL.refText d, [AL.idOfName al n]) | (n, ds) <- M.toList (AL.alRefs al), d <- S.toList ds]
+    , lyNotSame = M.map (map (AL.idOfName al)) (byId (AL.alNotSame al))
     , lyLeadSet = S.fromList [n | (n, k) <- M.toList (byId (AL.alLead al)), k `elem` M.findWithDefault [] n heldOrdered]
     , lyStandIns = M.fromListWith (flip (<>)) [(n, [k]) | (k, n) <- M.toList aliased]
     , lyIds = S.fromList (M.keys (AL.albumsWithIds al)) <> S.fromList (map C (M.keys (AL.alMerges al) <> M.elems (AL.alMerges al)))
@@ -257,11 +261,11 @@ buildLayer dropped al am =
   -- lookup)
   appleOf =
     M.mapMaybe (\ns -> case ordNub ns of [n] -> Just n; _ -> Nothing) . M.fromListWith (flip (<>)) $
-      [ (A i, [n])
+      [ (i, [n])
       | (k@(T _), n) <- M.toList ownNames
-      , Just i <- [readMaybe . toString =<< albumAMusic =<< M.lookup k am]
-      , not (M.member (A i) (AL.alMember al))
-      , not (S.member (A i) (AL.alApart al))
+      , Just i <- [albumLookup =<< M.lookup k am]
+      , not (M.member i (AL.alMember al))
+      , not (S.member i (AL.alApart al))
       ]
   apple = M.fromListWith (flip (<>)) [(n, [a]) | (a, n) <- M.toList appleOf]
   leadOfName n = M.lookup n heldOrdered >>= viaNonEmpty head
@@ -274,11 +278,11 @@ buildLayer dropped al am =
   -- the Tidal album's row and counted as its album (plays, keep mark, collection), as the
   -- old server hid it behind the Tidal album
   twins =
-    [ (A i, k)
+    [ (i, k)
     | (k@(T _), a) <- M.toList am
-    , Just i <- [readMaybe . toString =<< albumAMusic a]
-    , held (A i)
-    , M.member (A i) appleOf
+    , Just i <- [albumLookup a]
+    , held i
+    , M.member i appleOf
     ]
   twinOf = M.fromList [(AL.idOfKey al t, M.findWithDefault k k ownNames) | (t, k) <- twins]
   -- the log knows a twin by its Tidal album
@@ -313,18 +317,15 @@ borrowed t = any (`T.isPrefixOf` t) ["provider.", "storage.", "tidal."]
 -- has it in another album or it was taken off, or several albums name it: Layer.lyApple)
 -- does not name it either
 settleLookups :: Layer -> Map AlbumKey Album -> Map AlbumKey Album
-settleLookups ly = M.mapWithKey $ \k a -> case (k, readMaybe . toString =<< albumAMusic a) of
-  (T _, Just i) | A i `notElem` allVersionsOf ly k -> a{albumAMusic = Nothing, albumTags = filter (/= "provider.applemusic") (albumTags a)}
+settleLookups ly = M.mapWithKey $ \k a -> case (k, albumLookup a) of
+  (T _, Just i) | i `notElem` allVersionsOf ly k -> a{albumLookup = Nothing, albumTags = filter (/= "provider.applemusic") (albumTags a)}
   _ -> a
 
 -- Put each album's versions on the albums clutter holds. The lead version is the album's
--- row: it gets the album's streams (albumTidal, albumAMusic, albumQobuz: the first of each
--- in the log, held or not), its file albums (albumFiles, albumJellyfin), the union of its
--- versions' own tags (an album with a vinyl and a CD is found under both formats), plus
+-- row: it gets the union of its versions' own tags (an album with a vinyl and a CD is found under both formats), plus
 -- provider.* for the streams clutter does not hold, and the Wikidata store keys of all
--- versions, the lead's first. Every other version keeps its own identity (a Tidal album's
--- albumTidal is its own) and its own tags, with the album's provider.*, storage.* and
--- tidal.* tags; it gets the album's streams and files too, so that its page shows them.
+-- versions, the lead's first. Every other version keeps its own tags, with the album's
+-- provider.*, storage.* and tidal.* tags. Which versions the album has is the layer's to say.
 -- Works on the albums as the readers give them (Env.baseR).
 attachAlbums :: Layer -> Map AlbumKey Album -> Map AlbumKey Album
 attachAlbums ly am = foldl' putAlbum am (M.elems (lyVersions ly))
@@ -337,29 +338,17 @@ attachAlbums ly am = foldl' putAlbum am (M.elems (lyVersions ly))
           (l : rest) ->
             let la = m M.! l
                 others = [m M.! k | k <- rest]
-                firstT = viaNonEmpty head [show n | T n <- vs]
-                firstA = viaNonEmpty head [show n | A n <- vs]
-                firstQ = viaNonEmpty head [q | Q q <- vs]
-                files = [j | J j <- hs]
                 unheld = filter (`notElem` hs) vs
                 streamTags = ["provider.tidal" | T _ <- unheld] <> ["provider.applemusic" | A _ <- unheld] <> ["provider.qobuz" | Q _ <- unheld]
                 streamWiki = ["t:" <> show n | T n <- unheld] <> ["a:" <> show n | A n <- unheld]
                 -- album-level tags (rated.*, …) come from one version (spreadAlbumTags), not the union
                 rowTags = ordNub (albumTags la <> filter (not . albumLevel) (concatMap albumTags others) <> streamTags)
-                withStreams a =
-                  a
-                    { albumTidal = case albumID a of T _ -> albumTidal a; _ -> firstT <|> albumTidal a
-                    , albumAMusic = case albumID a of A _ -> albumAMusic a; T _ -> albumAMusic a <|> firstA; _ -> firstA <|> albumAMusic a
-                    , albumQobuz = firstQ <|> albumQobuz a
-                    , albumFiles = case albumID a of J j -> filter (/= j) files; _ -> files
-                    , albumJellyfin = case albumID a of J _ -> albumJellyfin a; _ -> viaNonEmpty head files <|> albumJellyfin a
-                    }
                 lead =
-                  (withStreams la)
+                  la
                     { albumTags = rowTags
                     , albumWikiKeys = ordNub (albumWikiKeys la <> concatMap albumWikiKeys others <> streamWiki)
                     }
-                other a = (withStreams a){albumTags = ordNub (albumTags a <> filter borrowed rowTags)}
+                other a = a{albumTags = ordNub (albumTags a <> filter borrowed rowTags)}
              in foldl' (\m' a -> M.insert (albumID a) (other a) m') (M.insert l lead m) others
 
 -- albumListenedDates and the played.* tags, by album: a play counts for the album its
@@ -633,41 +622,16 @@ readMoves fn = do
       pure $ movesOf [v | l <- ls, "\"moved\"" `BS.isInfixOf` l, Right v <- [eitherDecodeStrict l]]
 
 -- append that a suggestion is not the same album as this one (True), or take that back
-appendNotSame :: FilePath -> ZonedTime -> AlbumKey -> Album -> Bool -> IO ()
-appendNotSame fn now this cand excluded =
+-- (this, that: the albums as Layer.lyMark names them; cand: that one, for its title)
+appendNotSame :: FilePath -> ZonedTime -> AlbumKey -> AlbumKey -> Album -> Bool -> IO ()
+appendNotSame fn now this that cand excluded =
   appendLine fn . object $
     [ "ts" .= stamp now
     , "op" .= ("notsame" :: Text)
     , "version" .= this
-    , "key" .= albumID cand
+    , "key" .= that
     ]
       <> (if excluded then named cand else ["undo" .= True])
-
--- the suggestions excluded for each album (both keys as they are now: moved file albums
--- under their new ids), in the order they were excluded
-notSame :: FilePath -> IO (Map AlbumKey [AlbumKey])
-notSame fn = do
-  exists <- doesFileExist fn
-  if not exists
-    then pure M.empty
-    else do
-      ls <- BS8.lines <$> readFileBS fn
-      let vs = [v | l <- ls, "\"notsame\"" `BS.isInfixOf` l || "\"moved\"" `BS.isInfixOf` l, Right v <- [eitherDecodeStrict l]]
-          k = movedKey (movesOf vs)
-          step m (this, cand, undo) = M.alter (\cs -> let cs' = filter (/= cand) (fromMaybe [] cs) in if undo then mfilter (not . null) (Just cs') else Just (cs' <> [cand])) this m
-      pure $
-        foldl'
-          step
-          M.empty
-          [ (k this, k cand, undo)
-          | v <- vs
-          , Right ("notsame", Just tv, Just cv, undo) <- [parseEither pairOf v]
-          , Just this <- [parseKey tv]
-          , Just cand <- [parseKey cv]
-          ]
- where
-  pairOf :: Value -> Parser (Text, Maybe Text, Maybe Text, Bool)
-  pairOf = withObject "collection event" $ \o -> (,,,) <$> o .: "op" <*> o .:? "version" <*> o .:? "key" <*> o .:? "undo" .!= False
 
 -- the file albums (Jellyfin ids, as they are now) that the log has decided: a link, unlink
 -- or skip line ("version"), or a version or split line ("key") for it — by hand or by the

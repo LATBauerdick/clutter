@@ -23,6 +23,8 @@
 --   {"op":"moved","from":"J…","to":"J…"}            a file album's new Jellyfin id
 --   {"op":"ref","album":…,"discogs":"release/123"}  a Discogs release or master that
 --                                                   describes the album (not owned); "value":false takes it off
+--   {"op":"notsame","version":"J…","key":"C…"}  two albums that are not the same one (nor
+--                                                   the other way round); "undo":true takes it back
 --
 -- Last line wins for version/split (per key), keep, rate and lead (per album, after
 -- resolving); tags are folded in order. Moves, aliases and merges are chains, followed to
@@ -61,7 +63,7 @@ module AlbumLayer (
   followChain,
 ) where
 
-import Data.Aeson (Value (Bool), withObject, (.!=), (.:), (.:!), (.:?))
+import Data.Aeson (Value (Bool), withObject, (.:), (.:!), (.:?))
 import Data.Aeson.Types (Parser)
 import Data.Bits (shiftR, (.&.))
 import qualified Data.ByteString as BS
@@ -84,6 +86,7 @@ data Event
   | Rate AlbumKey Int
   | Moved Text Text -- Jellyfin ids, lower case
   | Ref AlbumKey DRef Bool
+  | NotSame AlbumKey AlbumKey Bool -- two albums' names; False: taken back
   deriving (Eq, Show)
 
 -- a Discogs entry that describes an album without being owned (docs/album-layer-plan.md ›
@@ -103,7 +106,7 @@ parseRef t = case T.splitOn "/" (T.strip t) of
     _ -> Nothing
   _ -> Nothing
 
--- Nothing for a line this reader leaves to others (link, unlink, skip, notsame, …)
+-- Nothing for a line this reader leaves to others (link, unlink, skip, …)
 logEvent :: Value -> Parser (Maybe Event)
 logEvent = withObject "collection event" $ \o -> do
   op <- o .: "op"
@@ -153,6 +156,14 @@ logEvent = withObject "collection event" $ \o -> do
         Just (Bool b) -> pure b
         Just _ -> fail "value: true or false"
       pure (Just (Ref a d v))
+    "notsame" -> do
+      a <- key "version"
+      b <- key "key"
+      undo <- o .:? "undo" >>= \case
+        Nothing -> pure False
+        Just (Bool u) -> pure u
+        Just _ -> fail "undo: true or false"
+      pure (Just (NotSame a b (not undo)))
     _ -> pure Nothing
 
 -- the moves as the lines leave them: a line to an id takes off a line from it (a folder
@@ -188,6 +199,7 @@ data AlbumLog = AlbumLog
   , alLead :: Map AlbumKey AlbumKey -- by album: the version a lead line names
   , alRated :: Bool -- a rate line in the log: ratings are clutter's (seeded from Discogs), not Discogs's
   , alRefs :: Map AlbumKey (Set DRef) -- by album: the Discogs entries that describe it
+  , alNotSame :: Map AlbumKey [AlbumKey] -- by album: the albums LATB said it is not the same as (both ways), in the order he did
   , alUsed :: Set Text -- every C id a version or merge line names
   , alFirst :: Map Text Text -- a moved folder's Jellyfin id -> its first one, in the order of the log
   , alApart :: Set AlbumKey -- the keys last taken off an album (a split line)
@@ -316,7 +328,7 @@ foldLog es =
       mv = \case J j -> J (followChain moves j); k -> k
       aliases = foldLinks [(mv a, mv b) | Alias a b <- es]
       merges = foldLinks [(a, b) | Merge a b <- es]
-      base = AlbumLog True moves aliases merges M.empty M.empty M.empty M.empty M.empty M.empty False M.empty used firsts S.empty
+      base = AlbumLog True moves aliases merges M.empty M.empty M.empty M.empty M.empty M.empty False M.empty M.empty used firsts S.empty
       used = S.fromList (concat [case e of Version c _ -> [c]; Merge a b -> [a, b]; _ -> [] | e <- es])
       -- a -> b: b's first id is a's, unless b had one or is that first id (moved back)
       firsts = foldl' (\m (a, b) -> let f = M.findWithDefault a a m in if f == b || M.member b m then m else M.insert b f m) M.empty [(a, b) | Moved a b <- es]
@@ -337,6 +349,7 @@ foldLog es =
       r = resolveName al0
       -- a stand-in release describes the album it is read as
       standIns = M.fromListWith (<>) [(albumOfKey al0 d, S.singleton (DRelease n)) | d@(D n) <- M.keys aliases]
+      setApart v a b = M.filter (not . null) . M.alter (\cs -> Just (filter (/= b) (fromMaybe [] cs) <> [b | v])) a
       setRef v d = Just . (if v then S.insert d else S.delete d) . fromMaybe S.empty
       step al = \case
         KeepMark n v -> al{alKeep = M.alter (const v) (r n) (alKeep al)}
@@ -344,5 +357,7 @@ foldLog es =
         Rate n s -> al{alRate = M.alter (const (if s == 0 then Nothing else Just s)) (r n) (alRate al)}
         Lead n mk -> al{alLead = M.alter (const (canonical al0 <$> mk)) (r n) (alLead al)}
         Ref n d v -> al{alRefs = M.filter (not . S.null) (M.alter (setRef v d) (r n) (alRefs al))}
+        -- of two albums, so on both; two that are one album by now have nothing to say
+        NotSame a b v | r a /= r b -> al{alNotSame = setApart v (r a) (r b) (setApart v (r b) (r a) (alNotSame al))}
         _ -> al
    in foldl' step al0{alRefs = standIns} es

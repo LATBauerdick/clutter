@@ -22,10 +22,7 @@ album =
     , albumFolder = 3292597
     , albumURL = ""
     , albumFormat = "CD"
-    , albumTidal = Just "283130328"
-    , albumAMusic = Just "1556465220"
-    , albumQobuz = Nothing
-    , albumJellyfin = Nothing
+    , albumLookup = Nothing
     , albumLocIdx = Nothing
     , albumLocation = Nothing
     , albumTags = []
@@ -37,7 +34,6 @@ album =
     , albumWiki = Nothing
     , albumAllMusic = Nothing
     , albumArtists = []
-    , albumFiles = []
     }
 
 tidalAlbum :: Album
@@ -47,9 +43,7 @@ tidalAlbum =
     , albumInst = 0
     , albumFolder = fromEnum TTidal
     , albumFormat = "Tidal"
-    , albumTidal = Just "187293380"
-    , albumAMusic = Just "1556465220"
-    , albumJellyfin = Just "0123456789abcdef0123456789abcdef"
+    , albumLookup = Just (A 1556465220)
     }
 
 now :: ZonedTime
@@ -71,7 +65,7 @@ main = do
   let e1 = playEvent now album
       e2 = playEvent now tidalAlbum
       file = "0123456789abcdef0123456789abcdef"
-      e3 = playEvent now album{albumID = J file, albumInst = 0, albumJellyfin = Just file}
+      e3 = playEvent now album{albumID = J file, albumInst = 0}
   fn <- appendPlay dir e1
   _ <- appendPlay dir e2
   r1 <- readPlays dir
@@ -85,9 +79,9 @@ main = do
     sequence
       [ check "file is listened/2026.jsonl" (fn == dir </> "2026.jsonl")
       , check "ts carries the UTC offset" (peTs e1 == "2026-11-01T10:58:00-06:00")
-      , check "a record: its release and copy, not its Tidal and Apple albums" (eventKey e1 == Just (D 6715388) && peDiscogs e1 == Just 6715388 && peInst e1 == Just 2200131655 && isNothing (peTidal e1) && isNothing (peApple e1) && isNothing (peJellyfin e1))
+      , check "a record: its release and copy alone" (eventKey e1 == Just (D 6715388) && peDiscogs e1 == Just 6715388 && peInst e1 == Just 2200131655 && isNothing (peTidal e1) && isNothing (peApple e1) && isNothing (peJellyfin e1))
       , check "a file album: its Jellyfin id alone" (eventKey e3 == Just (J file) && isNothing (peDiscogs e3) && isNothing (peTidal e3) && isNothing (peApple e3))
-      , check "a Tidal album: its id alone" (eventKey e2 == Just (T 187293380) && peSrc e2 == "tidal" && isNothing (peApple e2) && isNothing (peJellyfin e2) && isNothing (peDiscogs e2) && isNothing (peInst e2))
+      , check "a Tidal album: its id alone, not the Apple album of the lookup" (eventKey e2 == Just (T 187293380) && peSrc e2 == "tidal" && isNothing (peApple e2) && isNothing (peJellyfin e2) && isNothing (peDiscogs e2) && isNothing (peInst e2))
       , check "round trip" (r1 == [e1, e2])
       , check "torn last line skipped" (r2 == [e1, e2])
       , check "append after torn line survives" (r3 == [e1, e2, e2])

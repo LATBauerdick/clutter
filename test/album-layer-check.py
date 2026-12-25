@@ -143,6 +143,15 @@ LOG = [
     {"op": "moved", "from": K4, "to": K6},
     {"op": "moved", "from": K7, "to": K8},
     {"op": "moved", "from": K8, "to": K9},
+    # not the same album: said of versions, meant of their albums, both ways; taken back from
+    # the other side and by other versions; two that are one album by now
+    {"op": "notsame", "version": "T600", "key": "D100"},
+    {"op": "notsame", "version": J1, "key": "T5"},
+    {"op": "notsame", "version": "T801", "key": "D300"},
+    {"op": "notsame", "version": "D301", "key": "T801", "undo": True},
+    {"op": "notsame", "version": "D100", "key": "T500"},
+    # by id: it stays with the album T801 was taken off
+    {"op": "notsame", "version": "Cjjjjjj", "key": "Cnnnnnn"},
     # lines left to other readers, and lines that cannot be read
     {"op": "skip", "version": J2},
     {"op": "notsame", "version": J2, "key": "D100"},
@@ -176,6 +185,11 @@ LINES = [
     {"op": "ref", "album": "T5", "discogs": "release/0"},
     {"op": "ref", "album": "T5", "discogs": "release/12a"},
     {"op": "ref", "album": "T5", "discogs": "release/5", "value": None},
+    {"op": "notsame", "version": "T5", "key": "D5"},
+    {"op": "notsame", "version": "T5", "key": "D5", "undo": "yes"},
+    {"op": "notsame", "version": "Ctttttt", "key": "D5"},
+    {"op": "notsame", "version": "Ctttttt", "key": "D5x"},
+    {"op": "skip", "version": "T5"},
 ]
 # version key -> its album's id (none of it in the log for an album of one version)
 IDS = {"T1": cl.computed_id("T1"), "D100": "Caaaaaa", "T50": H50b, "D51": H50, "D60": cl.computed_id("D60", 1),
@@ -183,6 +197,7 @@ IDS = {"T1": cl.computed_id("T1"), "D100": "Caaaaaa", "T50": H50b, "D51": H50, "
        K4: cl.computed_id(K4), K5: cl.computed_id(K5), K6: cl.computed_id(K4), K9: cl.computed_id(K7), K7: cl.computed_id(K7)}
 # computed once and for all: ids are not written down, so these may never change
 FIXED = {("T1", 0): "Ckcjsj5rc", ("D123", 0): "C34eg6pd9", ("D123", 1): "Ctbpej2tf", ("J" + "0123456789abcdef" * 2, 0): "C8v2hp7q5"}
+NOTSAME = {"D100": "Ceeeeee,T5,Ckkkkkk", "A700": "Caaaaaa", "T5": "Caaaaaa", J2: "Caaaaaa", "T801": "-", "T800": "Cpppppp", "D11": "Cjjjjjj", "Cgggggg": "-"}
 REFNAMES = ["D100", "Caaaaaa", "T801", "T800", "D900", "Ckkkkkk", "D39", "T41", "T5", "T600"]
 
 
@@ -207,11 +222,12 @@ def expected() -> list:
            "D49": "T42|T42|-|-|-|T42|T42", "T41": "T42|T42|-|-|-|T42|T42", "Ctttttt": "Ctttttt|-|-|-|-|-|-"}
     out = [f"{n}|{by[n]}" for n in NAMES] + ["format|True", "rated|True"]
     out += [f"play {','.join(p)}|{r}" for p, r in zip(PLAYS, ["T901", J3, "T500", "-", JY, "-"])]
-    out += [f"line {i}|{r}" for i, r in enumerate(["not read"] * 5 + ["read"] * 4 + ["not read"] * 3)]
+    out += [f"line {i}|{r}" for i, r in enumerate(["not read"] * 5 + ["read"] * 4 + ["not read"] * 3 + ["read", "not read", "read", "not read", "not read"])]
     refs = {"D100": "release/200,release/222", "Caaaaaa": "release/200,release/222", "T801": "master/801",
             "T800": "release/8000", "D900": "release/901", "Ckkkkkk": "release/901", "D39": "release/39",
             "T41": "release/49", "T5": "-", "T600": "-"}
     out += [f"refs {n}|{refs[n]}" for n in REFNAMES]
+    out += [f"notsame {k}|{v}" for k, v in NOTSAME.items()]
     out += [f"id {k}|{v}" for k, v in IDS.items()] + [f"hash {k} {n}|{v}" for (k, n), v in FIXED.items()]
     # the ids that lead to an album without being its name
     former = {H60: "Caaaaaa", cl.computed_id("D100"): "Caaaaaa", cl.computed_id("D51"): H50, cl.computed_id(K9): IDS[K9], cl.computed_id("T31"): IDS["T31"], "Cbbbbbb": "Caaaaaa"}
@@ -233,6 +249,7 @@ def python_answers(d: str) -> list:
     out += [f"play {','.join(p)}|{f(al.play_version(holds.__contains__, p))}" for p in PLAYS]
     out += [f"line {i}|{'read' if cl._event(e) else 'not read'}" for i, e in enumerate(LINES)]
     out += [f"refs {n}|{','.join(al.refs_of(n)) or '-'}" for n in REFNAMES]
+    out += [f"notsame {n}|{','.join(al.notsame_of(n)) or '-'}" for n in NOTSAME]
     out += [f"id {k}|{al.id_of(k)}" for k in IDS] + [f"hash {k} {n}|{cl.computed_id(k, n)}" for k, n in FIXED]
     out += [w for w in expected() if w.startswith("former ")]  # the server's alone (AlbumLayer.formerIds)
     for p in ("log.jsonl", "log-noformat.jsonl"):
@@ -242,6 +259,7 @@ def python_answers(d: str) -> list:
 
 
 GHCI = r'''
+:m
 :set -XOverloadedStrings
 import Prelude
 import qualified AlbumLayer as AL
@@ -277,6 +295,7 @@ albumLayerCheck = do
   mapM_ (\(i, l) -> out ("line " ++ show i ++ "|" ++ either (const "not read") (maybe "not read" (const "read")) (A.eitherDecode l >>= AT.parseEither AL.logEvent)))
     (zip [0 :: Int ..] LINES)
   mapM_ (\n -> out ("refs " ++ ks n ++ "|" ++ csv (map (T.unpack . AL.refText) (AL.refsOf al n)))) (mapMaybe parseKey (T.words "REFNAMES"))
+  mapM_ (\n -> out ("notsame " ++ ks n ++ "|" ++ csv (map ks (M.findWithDefault [] (AL.resolveName al n) (AL.alNotSame al))))) (mapMaybe parseKey (T.words "APARTKEYS"))
   mapM_ (\k -> out ("id " ++ ks k ++ "|" ++ ks (AL.idOfKey al k))) (mapMaybe parseKey (T.words "IDKEYS"))
   mapM_ (\(t, n) -> out ("hash " ++ T.unpack t ++ " " ++ show n ++ "|" ++ maybe "-" (\k -> 'C' : T.unpack (AL.computedId k n)) (parseKey t))) HASHES
   let former = AL.formerIds al (mapMaybe parseKey (T.words "IDKEYS"))
@@ -288,7 +307,7 @@ albumLayerCheck
 
 def haskell_answers(d: str) -> list:
     script = (GHCI.replace("DIR", d).replace("REFNAMES", " ".join(REFNAMES)).replace("NAMES", " ".join(NAMES))
-              .replace("IDKEYS", " ".join(IDS)).replace("HASHES", "[" + ", ".join(f'("{k}", {n} :: Int)' for k, n in FIXED) + "]")
+              .replace("APARTKEYS", " ".join(NOTSAME)).replace("IDKEYS", " ".join(IDS)).replace("HASHES", "[" + ", ".join(f'("{k}", {n} :: Int)' for k, n in FIXED) + "]")
               .replace("FORMER", " ".join(w[7:].split("|")[0] for w in expected() if w.startswith("former "))).replace("HOLDS", " ".join(HOLDS))
               .replace("PLAYS", " ".join(",".join(p) for p in PLAYS))
               .replace("LINES", "[" + ", ".join("LB.pack " + json.dumps(json.dumps(e)) for e in LINES) + "]")

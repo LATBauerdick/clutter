@@ -112,10 +112,7 @@ jellyfinAlbums (JellyfinStore web as) = uncurry toAlbum <$> M.toList as
       , albumFolder = fromEnum TJellyfin
       , albumURL = if have then web <> "/web/#/details?id=" <> i else ""
       , albumFormat = "Jellyfin"
-      , albumTidal = Nothing
-      , albumAMusic = Nothing
-      , albumQobuz = Nothing
-      , albumJellyfin = Just i
+      , albumLookup = Nothing
       , albumLocIdx = Nothing
       , albumLocation = Nothing
       , albumTags = "provider.jellyfin" : ["storage." <> jaStorage a | not (T.null (jaStorage a))]
@@ -130,7 +127,6 @@ jellyfinAlbums (JellyfinStore web as) = uncurry toAlbum <$> M.toList as
           [ ArtistRef{arName = n, arKey = "", arWiki = Nothing, arAllMusic = Nothing}
           | n <- if null (jaArtists a) then [jaArtist a | not (T.null (jaArtist a))] else jaArtists a
           ]
-      , albumFiles = []
       }
 
 -- Jellyfin as the server reaches its API: the store's "api" (what the update script used),

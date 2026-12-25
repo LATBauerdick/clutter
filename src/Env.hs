@@ -59,7 +59,7 @@ import Provider (
  )
 
 import Wikidata (attachWiki, readWikiStore)
-import Details (attachLength, factsFor, readDetailStore)
+import Details (attachLength, factsOf, readDetailStore)
 import Tracks (cachedRefCover)
 import qualified Data.Text as TX
 import Control.Exception (try)
@@ -76,7 +76,7 @@ import Types (
   AMusic (..),
   AMusicInfo (..),
   Album (..),
-  AlbumFacts,
+  Facts,
   AlbumKey (..),
   AppM,
   Discogs (..),
@@ -183,7 +183,7 @@ envTidalReload = do
   (tidalCached, _, _, _) <- liftIO getProviders
   vta <- liftIO $ readTidalAlbums tidalCached
   liftIO readWikiStore >>= writeIORef (wikiLinksR env) . attachWiki
-  liftIO readDetailStore >>= writeIORef (albumFactsR env) . factsFor
+  liftIO readDetailStore >>= writeIORef (albumFactsR env) . factsOf
   let tidalAlbums = M.fromList $ (\a -> (albumID a, a)) <$> V.toList vta
   -- an album removed from clutter is in the store, marked, and no longer among its albums
   dropped <- liftIO readTidalDropped
@@ -209,7 +209,7 @@ envJellyfinReload :: AppM (Int, Int, Int, Int)
 envJellyfinReload = do
   env <- ask
   jstore <- liftIO readJellyfinStore
-  liftIO readDetailStore >>= writeIORef (albumFactsR env) . factsFor
+  liftIO readDetailStore >>= writeIORef (albumFactsR env) . factsOf
   moves <- liftIO $ collectionFile >>= readMoves
   let isFile a = case albumID a of
         J _ -> True
@@ -270,7 +270,7 @@ envLinksReload :: AppM ()
 envLinksReload = do
   env <- ask
   liftIO readWikiStore >>= writeIORef (wikiLinksR env) . attachWiki
-  liftIO readDetailStore >>= writeIORef (albumFactsR env) . factsFor
+  liftIO readDetailStore >>= writeIORef (albumFactsR env) . factsOf
   rebuild
 
 -- create list of [ <albumID>, (locList name, locList position) ]
@@ -302,7 +302,7 @@ derive ::
   AL.AlbumLog ->
   [PlayEvent] ->
   (Map AlbumKey Album -> Map AlbumKey Album) ->
-  (Album -> AlbumFacts) ->
+  Facts ->
   Map AlbumKey Album ->
   (Layer, Map AlbumKey Album, Map AlbumKey [Text])
 derive dropped alog es wl fa base0 =
@@ -312,7 +312,7 @@ derive dropped alog es wl fa base0 =
         attachCollection ly base
           . attachCurated alog ly
           . spreadAlbumTags ly
-          . attachLength fa
+          . attachLength ly fa
           . wl
           . attachAlbumPlays ly es
           . attachAlbums ly
@@ -405,7 +405,7 @@ envInit = do
         <> "(scripts/album-layer-migrate.py --write), so no album here has two versions"
   let plays' = plays0
   dropped <- readTidalDropped
-  let (layer', albums', shelfTags') = derive dropped alog plays' (attachWiki wstore) (factsFor dstore) albums''
+  let (layer', albums', shelfTags') = derive dropped alog plays' (attachWiki wstore) (factsOf dstore) albums''
   hPutStrLn stderr $ "album layer: " <> show (M.size (lyVersions layer')) <> " albums, " <> show (M.size (lyRow layer')) <> " versions under another row"
 
   -- create the Tags index
@@ -432,7 +432,7 @@ envInit = do
   tr <- newIORef tagsMap
   fr <- newIORef []
   wlr <- newIORef (attachWiki wstore)
-  afr <- newIORef (factsFor dstore)
+  afr <- newIORef (factsOf dstore)
   bsr <- newIORef albums''
   lyr <- newIORef layer'
   str <- newIORef (buildTagsWith shelfTags' albums')

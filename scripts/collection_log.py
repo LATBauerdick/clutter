@@ -109,8 +109,13 @@ def read(path: str | None = None) -> dict:
     return {"streams": {k: v for k, v in streams.items() if v}, "files": files, "touched": touched}
 
 
+def editions_of_releases(links: dict) -> dict:
+    """Discogs release id (int) -> the Tidal editions of its album (ints), from release_links()"""
+    return {int(k[1:]): [int(t) for t in v["T"] if t.isdigit()] for k, v in links["streams"].items() if k[:1] == "D" and v.get("T")}
+
+
 def tidal_of_release(log: dict) -> dict:
-    """Discogs release id (int) -> Tidal album id (int)"""
+    """Discogs release id (int) -> Tidal album id (int), from read() (the old log)"""
     return {int(k[1:]): int(v["T"]) for k, v in log["streams"].items() if k[:1] == "D" and v.get("T", "").isdigit()}
 
 
@@ -226,6 +231,9 @@ def _event(e: dict):
     if op == "ref":
         a, d, v = k(e.get("album")), parse_ref(e.get("discogs")), e.get("value", True)
         return ("ref", a, d, v) if a and d and isinstance(v, bool) else None
+    if op == "notsame":
+        a, b, undo = k(e.get("version")), k(e.get("key")), e.get("undo")
+        return ("notsame", a, b, not undo) if a and b and (undo is None or isinstance(undo, bool)) else None
     return None
 
 
@@ -285,6 +293,8 @@ class AlbumLog:
         # album -> set of Discogs references: first those a stand-in release gives (an alias
         # from a D key describes the album it is read as), then the ref lines in order
         self.refs: dict = {}
+        # album -> the albums it is not the same as (both ways), in the order it was said
+        self.notsame: dict = {}
         for d in self.aliases:
             if d[0] == "D":
                 self.refs.setdefault(self.album_of(d), set()).add((1, int(d[1:])))
@@ -313,6 +323,12 @@ class AlbumLog:
                 (rs.add if e[3] else rs.discard)(e[2])
                 if not rs:
                     del self.refs[a]
+            elif e[0] == "notsame":
+                a, b = self.resolve(e[1]), self.resolve(e[2])
+                for x, y in ((a, b), (b, a)) if a != b else ():
+                    ns = [n for n in self.notsame.pop(x, []) if n != y] + ([y] if e[3] else [])
+                    if ns:
+                        self.notsame[x] = ns
             elif e[0] == "lead":
                 a = self.resolve(e[1])
                 if e[2] is None:
@@ -379,6 +395,10 @@ class AlbumLog:
         """the album's Discogs references, "master/…" first, then "release/…", each by id"""
         return [ref_text(d) for d in sorted(self.refs.get(self.resolve(name), set()))]
 
+    def notsame_of(self, name: str) -> list:
+        """the albums that were said not to be the same as this one"""
+        return self.notsame.get(self.resolve(name), [])
+
     def lead_of(self, name: str, added=lambda k: None):
         """the version that leads: a lead line's, if still a version; else records (the
         earliest added; no date last), Tidal, files, Apple Music, Qobuz, each by when it
@@ -421,10 +441,10 @@ def has_format(path: str | None = None) -> bool:
 
 def release_links(path: str | None = None) -> dict:
     """what each key has through its album, in the shape the scripts use:
-        {"streams": {"D123": {"T": "5201052", "A": "…", "Q": "…"}},
+        {"streams": {"D123": {"T": ["5201052", …], "A": […], "Q": […]}},
          "files": {"D123": ["<jellyfin id>", …]}}
-    In the album format (album_log()): the other versions of the key's album — the first
-    of each stream service by when it joined, every file album; a release aliased away (a
+    In the album format (album_log()): the other versions of the key's album, every one of
+    them, in the order they joined; a release aliased away (a
     Streaming or Files stand-in) gets those of the album it now belongs to, including the
     key it was aliased to. Before it: read(), the links of the old log. Keys other than D
     (a Tidal album with file albums) are there too; scripts that want releases take D."""
@@ -433,7 +453,7 @@ def release_links(path: str | None = None) -> dict:
         by_holder: dict = {}
         for jid, holder in old["files"].items():
             by_holder.setdefault(holder, []).append(jid)
-        return {"streams": old["streams"], "files": by_holder}
+        return {"streams": {k: {s: [v] for s, v in st.items()} for k, st in old["streams"].items()}, "files": by_holder}
     al = album_log(path)
     holders = {k for vs in al.albums.values() for k, _ in vs} | set(al.aliases)
     streams: dict = {}
@@ -445,7 +465,7 @@ def release_links(path: str | None = None) -> dict:
             if v == h:
                 continue
             if v[0] in "TAQ":
-                st.setdefault(v[0], v[1:])
+                st.setdefault(v[0], []).append(v[1:])
             elif v[0] == "J":
                 js.append(v[1:])
         if st:

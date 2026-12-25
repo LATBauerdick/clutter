@@ -8,9 +8,10 @@
 #
 #   {"secs": 2920, "tracks": 12, "source": "discogs", "checked": "2026-12-24"}
 #
-# Many vinyl entries have no durations at Discogs: "secs" is null then. If the album has a
-# Tidal version that is not in the Tidal store (tidal-albums.json, which the server reads
-# itself), that one's figures are kept beside it, as what they are:
+# Many vinyl entries have no durations at Discogs: "secs" is null then. If the album has Tidal
+# editions, but none with the record's track count in the Tidal store (tidal-albums.json, which
+# the server reads itself), the figures of another edition are kept beside it, as what they
+# are: the first with that track count, else the first that has any:
 #   "tidal": {"id": 31849193, "secs": 2920, "tracks": 12}
 #
 # Until 2026-12-24 Tidal was asked first and its figures stored as the record's ("source":
@@ -55,26 +56,26 @@ def read_collection():
     return coll
 
 
-_TIDAL_OF = None
+_EDITIONS = None
 
 
-def tidal_of(release):
-    """the Tidal album of the release, from clutter's collection log (until 2026-11-25:
-    from the Location field in Discogs), if any"""
-    global _TIDAL_OF
-    if _TIDAL_OF is None:
-        _TIDAL_OF = collection_log.tidal_of_release(collection_log.release_links())
-    return _TIDAL_OF.get(release.get("id"))
+def tidal_editions(rid):
+    """the Tidal editions of the release's album, from clutter's collection log"""
+    global _EDITIONS
+    if _EDITIONS is None:
+        _EDITIONS = collection_log.editions_of_releases(collection_log.release_links())
+    return _EDITIONS.get(rid, [])
 
 
-def tidal_store_lengths():
-    """Tidal album ids whose length the server already has from the album store"""
+def tidal_store_tracks():
+    """Tidal album id -> track count, of those whose length the server has from the album store
+    (not the ones removed from clutter)"""
     try:
         albums = json.load(open(TIDAL_STORE)).get("albums", {})
     except (OSError, ValueError):
-        return set()
-    return {int(k) for k, e in albums.items()
-            if k.isdigit() and ((e.get("album") or {}).get("duration") or 0) > 0}
+        return {}
+    return {int(k): (e.get("album") or {}).get("numberOfTracks") for k, e in albums.items()
+            if k.isdigit() and not e.get("dropped") and ((e.get("album") or {}).get("duration") or 0) > 0}
 
 
 def discogs_token():
@@ -205,7 +206,7 @@ def main():
     except OSError:
         print("update-lengths: another run is at work; nothing done")
         return
-    known_tidal = tidal_store_lengths()
+    known_tidal = tidal_store_tracks()
     store = read_store()
     rel = store["releases"]
     today = dt.date.today().isoformat()
@@ -233,16 +234,28 @@ def main():
             continue
         old = rel.get(str(rid)) or {}
         entry = {"secs": d[0], "tracks": d[1], "source": "discogs", "checked": today}
-        tid = tidal_of(coll[rid])
-        if d[0] is None and tid is not None and tid not in known_tidal:
-            if old.get("source") == f"tidal:{tid}":
-                entry["tidal"] = {"id": tid, "secs": old.get("secs"), "tracks": old.get("tracks")}
-            elif (old.get("tidal") or {}).get("id") == tid:
-                entry["tidal"] = old["tidal"]
-            else:
-                t = fetch_tidal(tid)
-                if isinstance(t, tuple) and t[0]:
-                    entry["tidal"] = {"id": tid, "secs": t[0], "tracks": t[1]}
+        editions = tidal_editions(rid)
+
+        def fits(tracks):  # as the server decides (Details.standInLength)
+            return d[1] is None or tracks == d[1]
+
+        if d[0] is None and not any(t in known_tidal and fits(known_tidal[t]) for t in editions):
+            for tid in editions:
+                if tid in known_tidal:
+                    continue
+                if old.get("source") == f"tidal:{tid}":
+                    other = {"id": tid, "secs": old.get("secs"), "tracks": old.get("tracks")}
+                elif (old.get("tidal") or {}).get("id") == tid:
+                    other = old["tidal"]
+                else:
+                    t = fetch_tidal(tid)
+                    if not (isinstance(t, tuple) and t[0]):
+                        continue
+                    other = {"id": tid, "secs": t[0], "tracks": t[1]}
+                if fits(other.get("tracks")):
+                    entry["tidal"] = other
+                    break
+                entry.setdefault("tidal", other)
         rel[str(rid)] = entry
         got += 1 if entry["secs"] else 0
         if n % 50 == 0:

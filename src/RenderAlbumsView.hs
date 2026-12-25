@@ -106,8 +106,6 @@ rbIndex idx = do
 renderBadges :: Album -> L.Html ()
 renderBadges a = do
   rbFormat a
-  rbTidal a
-  rbAMusic a
   rbRating a
   rbPlays a
 
@@ -154,23 +152,6 @@ rbFormat a = do
 
     L.span_ [L.class_ "hovtext"] $ do
       "Format " <> show (albumFormat a) <> "."
-rbTidal :: Album -> L.Html ()
-rbTidal a =
-  case albumTidal a of
-    Nothing -> ""
-    Just tid -> L.div_ [L.class_ "cover-obackground1"] $ do
-      L.a_ [L.href_ ("https://listen.tidal.com/album/" <> tid)] $ do
-        L.img_ [L.src_ "/icons/tidal-icon.png", L.alt_ "T", L.class_ "cover-oimage"]
-rbAMusic :: Album -> L.Html ()
-rbAMusic a =
-  case albumAMusic a of
-    Nothing -> ""
-    Just amid -> L.div_ [L.class_ "cover-obackground3"]
-      $ do
-        if T.take 2 amid == "l."
-          then L.a_ [L.href_ ("https://music.apple.com/library/albums/" <> amid)]
-          else L.a_ [L.href_ ("https://music.apple.com/us/album/" <> amid)]
-      $ do L.img_ [L.src_ "/icons/am-icon.png", L.alt_ "A", L.class_ "cover-oimage"]
 rbRating :: Album -> L.Html ()
 rbRating a = do
   case albumRating a of

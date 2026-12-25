@@ -1034,12 +1034,12 @@ render state =
                     , HH.div [ cls "av-tracks" ] (trackRows d.drTracks)
                     ] ])
 
-    -- the album strips: other versions, more by the artists, similar albums; all from the library
+    -- the album strips: more by the artists, similar albums; all from the library, each
+    -- opened by its id
     stripsView = case _.xrelated <$> detail of
       Nothing -> []
       Just rel ->
-        strip "Other versions" "in my library" rel.relVersions
-        <> strip artistNames "in my library" rel.relByArtist
+        strip artistNames "in my library" rel.relByArtist
         <> strip "Similar albums" ("in my library · " <> S.drop 6 rel.relSimilarName <> " · longest not played first") rel.relSimilar
     strip title sub refs =
       if null refs then [] else
@@ -1051,7 +1051,7 @@ render state =
     card :: AlbumRef -> H.ComponentHTML Action () m
     card r =
       let fmt = fromMaybe "" (head (S.split (Pattern ",") r.rFormat)) in
-      HH.button [ cls (if r.rId == a.albumID || elem r.rId (map _.veKey vers) then "av-card av-card-this" else "av-card"), HE.onClick \_ -> ShowAlbum r.rId, HP.title (r.rArtist <> " – " <> r.rTitle) ] $
+      HH.button [ cls "av-card", HE.onClick \_ -> ShowAlbum r.rId, HP.title (r.rArtist <> " – " <> r.rTitle) ] $
         [ HH.img [ HP.src (if r.rCover == "" then "/icons/no-cover.png" else r.rCover), HP.alt "" ]
         , HH.span [ cls "av-card-y" ] [ HH.text (S.joinWith " · " (filter (_ /= "") [ r.rYear, fmt ])) ]
         , HH.span [ cls "av-card-t" ] [ HH.text r.rTitle ]
