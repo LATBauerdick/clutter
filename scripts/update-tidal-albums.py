@@ -534,7 +534,7 @@ def main():
                          "non-favourite is (album layer slice 6: what a retired stand-in release stood for)")
     ap.add_argument("--found-only", action="store_true",
                     help="with --take: leave out an album Tidal does not have (an id typed in by hand), "
-                         "instead of keeping it as missing; exit 1 if none was taken")
+                         "instead of keeping it as missing (but a version an album has, without --arrived, is noted as missing); exit 1 if nothing was written")
     ap.add_argument("--arrived", action="store_true",
                     help="with --take: the albums are new to clutter, now is their date added (not for "
                          "a version an album has in the log already, or one linked by hand)")
@@ -575,12 +575,8 @@ def main():
         ok = True
         now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         for tid in a.drop or []:
-            e = albums.get(str(tid))
-            if e is None:
-                print(f"update-tidal-albums: no album {tid} in the store", file=sys.stderr)
-                ok = False
-            else:
-                e["dropped"] = now
+            # (also a linked one the store has no entry for)
+            albums.setdefault(str(tid), {"favorite": None})["dropped"] = now
         for tid in a.undrop or []:
             if albums.get(str(tid), {}).pop("dropped", None) is None:
                 print(f"update-tidal-albums: album {tid} is not removed", file=sys.stderr)
@@ -604,12 +600,21 @@ def main():
         # held from now on without a favourite or a play: the entry stays in the store like a
         # played one; "taken" says why. Albums the store has already are left as they are.
         tids = [w for w in open(a.take).read().split() if w.lstrip("T").isdigit()]
-        new = [t.lstrip("T") for t in tids if t.lstrip("T") not in albums]
-        fetched = failed = 0
+        def known(t):
+            e = albums.get(t) or {}
+            return bool(e.get("album") or e.get("missing"))
+        new = [t.lstrip("T") for t in tids if not known(t.lstrip("T"))]
+        fetched = failed = noted = 0
         for tid in new:
             if a.dry_run:
                 continue
             r = fetch_album(tid)
+            # a version an album has already (not --arrived) that Tidal does not have: noted, so
+            # that clutter shows it as gone; an unknown id typed in by hand is not taken
+            if a.found_only and not a.arrived and r is not None and r.get("_error") == 404:
+                albums.setdefault(tid, {"favorite": None}).update(missing=404, fetched=today)
+                noted += 1
+                continue
             if r is None or (a.found_only and "_error" in r):
                 failed += 1  # no answer (run again), or not at Tidal and --found-only: not taken
                 continue
@@ -627,10 +632,10 @@ def main():
                 e["album"] = r
                 fetched += 1
         print(f"update-tidal-albums: take {len(tids)} albums: {len(tids) - len(new)} in the store already, "
-              f"{fetched} fetched, {failed} not (gone from Tidal or no answer)" + (" — dry run" if a.dry_run else ""))
-        if not a.dry_run and (fetched or not a.found_only):
+              f"{fetched} fetched, {noted + failed} not (gone from Tidal or no answer)" + (" — dry run" if a.dry_run else ""))
+        if not a.dry_run and (fetched or noted or not a.found_only):
             write_store(store)
-        sys.exit(1 if a.found_only and new and not fetched and not a.dry_run else 0)
+        sys.exit(1 if a.found_only and new and not (fetched or noted) and not a.dry_run else 0)
     before = len(albums)
 
     coll = read_collection()

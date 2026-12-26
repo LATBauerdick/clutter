@@ -764,7 +764,7 @@ render state =
     --    cover, year and date added the album's card shows. The rule picks it (record,
     --    Tidal, files, Apple Music, Qobuz); "Use as album cover" on another version
     --    clutter holds chooses it instead, and the rule can be had back;
-    --  - an Apple Music edition, and a Tidal one clutter holds or Tidal does not have, can be removed: it leaves clutter, its plays stay
+    --  - a Tidal or Apple Music edition, held or only linked, can be removed: it leaves clutter, its plays stay
     --    with the album;
     --  - a version that is not this album is taken off: an album of its own again, its
     --    plays with it.
@@ -784,7 +784,7 @@ render state =
             [ HH.button [ cls "av-vrow-x", HE.onClick \_ -> TogglePop ("x:" <> k), HP.title "This version: album cover, remove, not this album" ] [ HH.text "⋯" ]
             , HH.div [ cls (pop ("x:" <> k) <> " pop-right") ] $
                 cover
-                <> (if kindOf v == "A" || (kindOf v == "T" && (v.veHeld || v.veGone)) then [ item (RemoveEdition a.albumID k) "This edition leaves clutter; its plays stay with the album" "Remove this edition" ] else [])
+                <> (if kindOf v == "A" || kindOf v == "T" then [ item (RemoveEdition a.albumID k) "This edition leaves clutter; its plays stay with the album" "Remove this edition" ] else [])
                 <> [ item (SplitVersion a.albumID k) "Not this album: an album of its own again; its plays go with it" "Not this album" ]
             ] ]
     versionsPane =
