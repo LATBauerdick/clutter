@@ -3138,12 +3138,47 @@ discogsDone new gone = do
 -- in also after a failure: the store may have changed before it.
 refreshTidal :: AppM (Either Text Text)
 refreshTidal = do
-  ran <- liftIO $ runScript "./update-json" ["--tidal"]
+  ran <- liftIO $ runScript "./update-json" ["--tidal-only"]
   new <- envTidalReload
   liftIO listsChanged -- an open Inbox reads itself anew
+  env <- ask
+  when (isRight ran) . void . liftIO . forkIO $ lookUpNew env
   pure $ case ran of
     Left e -> Left ("Update from Tidal failed: " <> e)
     Right _ -> Right (show new <> (if new == 1 then " new album" else " new albums") <> " from Tidal")
+
+-- What is looked up elsewhere for new albums, after a Tidal refresh and beside everything else
+-- (LATB 2026-12-26: 40 new albums had made him wait two minutes): each one's Apple Music album
+-- by its barcode, one question every four seconds; then the Apple Music store, the Wikipedia
+-- links, lengths and years; then the stores are read again. The store lock is held for one
+-- question at a time, so a click that writes a store does not wait. One run at a time: a
+-- refresh meanwhile has its new albums taken by the run that is going, or by the next one.
+lookUpNew :: Env -> IO ()
+lookUpNew env = do
+  go <- atomicModifyIORef' lookingUp (\r -> (True, r)) <&> not
+  when go . (`finally` writeIORef lookingUp False) $ do
+    n <- apples (0 :: Int)
+    r <- runScript "./update-json" ["--lookups"]
+    whenLeft_ r $ \e -> hPutStrLn stderr ("lookups: " <> toString e)
+    done <- runApp env (Right <$> envTidalReload)
+    hPutStrLn stderr $ "lookups: " <> show n <> " new albums asked for at Apple Music" <> either (const "; the stores could not be read again") (const "") done
+ where
+  -- (a limit only against a script that never gets to 0)
+  apples n
+    | n >= 1000 = pure n
+    | otherwise =
+        try (withStoreLock (readProcessWithExitCode "python3" ["scripts/update-tidal-albums.py", "--apple-next"] "")) >>= \case
+          Right (ExitSuccess, out, _) -> case mapMaybe (readMaybe . toString) (TX.words (toText out)) of
+            [asked, left]
+              | left > 0 -> threadDelay 4000000 >> apples (n + asked)
+              | otherwise -> pure (n + asked)
+            _ -> pure n
+          Right (_, _, err) -> hPutStrLn stderr ("lookups: " <> err) $> n
+          Left (e :: SomeException) -> hPutStrLn stderr ("lookups: " <> show e) $> n
+
+{-# NOINLINE lookingUp #-}
+lookingUp :: IORef Bool
+lookingUp = unsafePerformIO (newIORef False)
 
 -- the file server: scripts/update-jellyfin-albums.py asks Jellyfin for its albums -- the
 -- new ones, or with --full all of them -- and writes clutter's store; then the store is

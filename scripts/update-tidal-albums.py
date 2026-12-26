@@ -189,9 +189,9 @@ def apple_entry(album, res, today):
     return {"genre": x.get("primaryGenreName"), "id": x.get("collectionId"), "checked": today}
 
 
-def apple_lookup(entries, today):
+def apple_lookup(entries, today, singles=APPLE_SINGLES):
     """Apple Music's album and genre for albums with a UPC. Apple's answer does not say which
-    barcode an album belongs to, so each is asked for alone, at most APPLE_SINGLES a run. Many
+    barcode an album belongs to, so each is asked for alone, at most singles a run. Many
     at once (a new store) are asked in batches first; there an answer counts only if exactly
     one album fits, and is no other's; the rest are asked alone, in this run and the next"""
     asked = found = 0
@@ -210,7 +210,7 @@ def apple_lookup(entries, today):
                     e["apple"] = apple_entry(e["album"], f, today)
                     asked, found = asked + 1, found + 1
         todo = [e for e in todo if "apple" not in e]
-    for n, e in enumerate(todo[:APPLE_SINGLES]):
+    for n, e in enumerate(todo[:singles]):
         if n:
             time.sleep(APPLE_PAUSE)
         res = ask_apple([e["album"]["upc"]])
@@ -219,6 +219,31 @@ def apple_lookup(entries, today):
         e["apple"] = apple_entry(e["album"], res, today)
         asked, found = asked + 1, found + bool(res)
     return asked, found
+
+
+def apple_due(albums):
+    return sum(1 for e in albums.values() if e.get("album") and e["album"].get("upc") and "apple" not in e)
+
+
+def apple_next(store, today):
+    """--apple-next: one barcode at Apple, and the store written; the server runs this again and
+    again after a Tidal refresh, with the pause between two runs, so that nobody waits for it and
+    no other change to the store does. Prints how many were asked for and how many are left; False if Apple did not answer"""
+    albums = store["albums"]
+    before = {t for t, e in albums.items() if "apple" in e}
+    new = []
+    if apple_due(albums):
+        apple_lookup(albums.values(), today, 1)
+        new = [e for t, e in albums.items() if "apple" in e and t not in before]
+        if not new:
+            print("Apple did not answer", file=sys.stderr)
+            return False
+        performers = classical_performers(read_collection())
+        for e in new:
+            e["genre"] = genre_of(e, performers)
+        write_store(store)
+    print(len(new), apple_due(albums))
+    return True
 
 
 def recheck_apple(dry_run, today, limit=None):
@@ -567,6 +592,10 @@ def main():
     ap.add_argument("--later-changed", action="store_true",
                     help="only say whether Tidal's Save for later list is another than the store has: "
                          "changed or same, the last word on stderr (the server asks every two minutes)")
+    ap.add_argument("--no-apple", action="store_true",
+                    help="a regular run without the Apple Music lookup of new albums (the server: --apple-next after it)")
+    ap.add_argument("--apple-next", action="store_true",
+                    help="only look up the next new album at Apple Music; prints how many were asked for and are left")
     ap.add_argument("--recheck-apple", action="store_true",
                     help="only ask Apple again, one by one, about the pairs that look wrong (minutes)")
     ap.add_argument("--max", type=int, metavar="N", help="with --recheck-apple: at most N questions, the clearest cases first")
@@ -597,6 +626,8 @@ def main():
     if a.apple:
         sys.exit(0 if set_apple(store, a.apple, a.dry_run, today) else 1)
     albums = store["albums"]
+    if a.apple_next:
+        sys.exit(0 if apple_next(store, today) else 1)
     if a.favourite or a.unfavourite:
         sys.exit(0 if note_favourite(albums, str(a.favourite or a.unfavourite), bool(a.favourite), a.dry_run, today, store) else 1)
     if a.drop or a.undrop or a.date_from:
@@ -784,7 +815,7 @@ def main():
         e["fetched"] = today
 
     # the genre: Apple Music's by UPC, else the text rule for classical
-    asked, found = (0, 0) if a.dry_run else apple_lookup(albums.values(), today)
+    asked, found = (0, 0) if a.dry_run or a.no_apple else apple_lookup(albums.values(), today)
     for e in albums.values():
         if e.get("album"):
             e["genre"] = genre_of(e, performers)

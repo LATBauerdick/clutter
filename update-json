@@ -6,6 +6,9 @@
 # ./update-json --tidal    Tidal: token, favourites (cache/traw.json), the album store
 #                          (incl. the Apple Music lookup by UPC), the Apple Music album
 #                          store, then --links
+# ./update-json --tidal-only   the same without what is looked up elsewhere for new albums
+#                          (Apple Music, links): the server does that after it, in the background
+# ./update-json --lookups  the Apple Music album store, then --links
 # ./update-json --links    new Wikidata links and playing times (asks only new keys)
 #
 # The clutter server runs these itself (src/Refresh.hs: at start when a snapshot is stale,
@@ -19,13 +22,15 @@ set -uo pipefail
 
 # LINKS_SOFT: a links failure is a warning, not a failed run (after --tidal, whose snapshot
 # and store are in by then)
-DISCOGS=; TIDAL=; LINKS=; LINKS_SOFT=
+DISCOGS=; TIDAL=; APPLE=; LINKS=; LINKS_SOFT=
 case "${1:-}" in
-    "") DISCOGS=1; TIDAL=1; LINKS=1; LINKS_SOFT=1 ;;
+    "") DISCOGS=1; TIDAL=1; APPLE=1; LINKS=1; LINKS_SOFT=1 ;;
     --discogs) DISCOGS=1 ;;
-    --tidal) TIDAL=1; LINKS=1; LINKS_SOFT=1 ;;
+    --tidal) TIDAL=1; APPLE=1; LINKS=1; LINKS_SOFT=1 ;;
+    --tidal-only) TIDAL=1 ;;
+    --lookups) APPLE=1; LINKS=1; LINKS_SOFT=1 ;;
     --links) LINKS=1 ;;
-    *) echo "usage: ./update-json [--discogs | --tidal | --links]" >&2; exit 2 ;;
+    *) echo "usage: ./update-json [--discogs | --tidal | --tidal-only | --lookups | --links]" >&2; exit 2 ;;
 esac
 
 cd "$(dirname "$0")" || exit 1
@@ -114,7 +119,14 @@ if [ -n "$TIDAL" ]; then
     # was ever a favourite, so favourites can be deleted in the Tidal app; fetches played
     # non-favourites and the Save for later list
     # its own last line on stderr says why it failed: no line of ours after it
-    (cd ./cache && python3 ../scripts/update-tidal-albums.py) || exit 1
+    if [ -n "$APPLE" ]; then
+        (cd ./cache && python3 ../scripts/update-tidal-albums.py) || exit 1
+    else
+        (cd ./cache && python3 ../scripts/update-tidal-albums.py --no-apple) || exit 1
+    fi
+fi
+
+if [ -n "$APPLE" ]; then
     # what Apple's public lookup says of the Apple Music albums clutter knows
     # (~/Sync/clutter/apple-albums.json): new ones, and each again once a month. A failure
     # is a warning: the Tidal store is in
