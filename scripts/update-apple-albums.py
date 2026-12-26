@@ -38,11 +38,12 @@ SYNC = os.path.join(os.path.expanduser("~"), "Sync", "clutter")
 STORE = os.environ.get("CLUTTER_APPLE_ALBUMS") or os.path.join(SYNC, "apple-albums.json")
 TIDAL = os.environ.get("CLUTTER_TIDAL_ALBUMS") or os.path.join(SYNC, "tidal-albums.json")
 LOOKUP = "https://itunes.apple.com/lookup?country=US&id="
-BATCH = 100
+BATCH = 95  # and the CONTROLS
 PAUSE = 4  # seconds between requests: Apple allows about 20 a minute
 WAITS = (30, 60)  # after a refusal (403, 429)
 RECHECK_DAYS = 30
 RECHECK = 3  # requests a run
+CONTROLS = 5  # albums Apple had when last asked, sent along: is an answer to be believed?
 FIELDS = ("collectionName", "artistName", "artistId", "releaseDate", "primaryGenreName", "copyright",
           "trackCount", "artworkUrl100", "collectionExplicitness", "collectionViewUrl")
 
@@ -148,6 +149,12 @@ def due(albums, ids, today):
     return new + sorted(missed, key=int), again[:RECHECK * BATCH]
 
 
+def controls(albums, batch):
+    """albums Apple had when last asked, the latest first, none of this batch"""
+    good = [i for i, e in albums.items() if e.get("album") and not e.get("missed") and not e.get("gone") and i not in batch]
+    return sorted(good, key=lambda i: (albums[i].get("checked") or "", int(i)), reverse=True)[:CONTROLS]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", help="say what would be asked; ask and write nothing")
@@ -199,13 +206,18 @@ def main():
         if n:
             time.sleep(PAUSE)
         try:
-            got = ask(b)
+            sure = controls(albums, set(b))
+            got = ask(b + sure)
         except NoAnswer as e:
             why = str(e)
             break
-        # an answer without most of the albums is no word on those missing
-        if len(b) >= 20 and len(got) * 2 < len(b):
-            why = f"only {len(got)} of {len(b)} albums in an answer"
+        # an answer without most of the albums it must have (the controls; in a new store,
+        # with none yet, of all albums) is no word on those missing. Not by the share of the
+        # batch alone: one of missed albums only comes back empty (seen 2026-12-26)
+        asked_for = sure or b
+        back = sum(1 for i in asked_for if i in got)
+        if back * 2 < len(asked_for):
+            why = f"only {back} of {len(asked_for)} albums that should be there in an answer"
             break
         for i in b:
             w = take_answer(albums, i, got.get(i), today)

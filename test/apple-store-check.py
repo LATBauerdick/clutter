@@ -69,7 +69,7 @@ def run(ids, answer, *args):
 
 ids = [str(i) for i in range(1, 251)]
 asked, code, st = run(ids, lambda b: {})
-check("an empty answer is no word on 100 albums", asked == [100] and code and st == {})
+check("an empty answer is no word on a new store's albums", asked == [95] and code and st == {})
 
 
 def then_refused(b, n=[0]):
@@ -80,11 +80,19 @@ def then_refused(b, n=[0]):
 
 
 asked, code, st = run(ids, then_refused)
-check("refused in the middle: what came stays, the run ends", asked == [100, 100] and code and len(st) == 100)
+check("refused in the middle: what came stays, the run ends", asked == [95, 100] and code and len(st) == 95)
 asked, code, st = run(ids, lambda b: {i: al("t") for i in b})
-check("the next run asks only for the rest", asked == [100, 50] and code == 0 and len(st) == 250)
+check("the next run asks only for the rest", asked == [100, 65] and code == 0 and len(st) == 250)
 asked, code, st = run(ids, lambda b: {})
 check("nothing due: nothing asked", asked == [] and code == 0)
+old = json.load(open(m.STORE))
+for i in range(1, 41):
+    old["albums"][str(i)]["missed"] = D1
+json.dump(old, open(m.STORE, "w"))
+asked, code, st = run(ids, lambda b: {})
+check("missed ones asked again, nothing at all comes back: not believed", code and not any(e.get("gone") for e in st.values()))
+asked, code, st = run(ids, lambda b: {i: al("t") for i in b if int(i) > 40})
+check("40 missed ones asked again, only the controls come back: gone", asked == [45] and code == 0 and sum(1 for e in st.values() if e.get("gone") == D1) == 40)
 run(ids, None, "--drop", "A7")
 check("--drop", "dropped" in json.load(open(m.STORE))["albums"]["7"])
 run(ids, None, "--undrop", "7")
