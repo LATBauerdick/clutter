@@ -683,10 +683,24 @@ data RowL = RowL
   { rwId :: AlbumKey
   , rwOpen :: AlbumKey
   , rwKey :: AlbumKey -- whose title and cover the row shows: the lead version, or the record; not sent (albumID)
+  , rwLength :: Maybe (Int, Maybe Text) -- its length in seconds, for the hover card; whose it is where it stands in for a missing one ("on Tidal")
   }
   deriving (Eq, Show)
 instance ToJSON RowL where
-  toJSON r = object ["id" .= rwId r, "open" .= rwOpen r]
+  toJSON r = object ["id" .= rwId r, "open" .= rwOpen r, "secs" .= (fst <$> rwLength r), "secsFrom" .= (snd =<< rwLength r)]
+
+rowL :: AlbumKey -> AlbumKey -> AlbumKey -> RowL
+rowL i o k = RowL i o k Nothing
+
+-- a row with its length: in a list of one kind of version (Tidal, Server) that of the version
+-- a click opens, where it has one; else that of the version whose title the row shows, its own
+-- or what stands in for it, as on the album page and in the length.* tags
+withLength :: Layer -> Facts -> RowL -> RowL
+withLength ly facts r = r{rwLength = opened <|> own (rwKey r) <|> standsIn}
+ where
+  opened = case rwOpen r of C _ -> Nothing; k -> own k
+  own k = (,Nothing) <$> afLength (ownFacts facts k)
+  standsIn = second Just <$> standIn facts (ownFacts facts) (versionsOfKey ly (rwKey r)) (rwKey r)
 
 -- AlbumsJ plus, row by row, the time of that play (same JSON keys as AlbumsJ)
 data ListenedJ = ListenedJ
@@ -857,7 +871,7 @@ clutterServer sd =
         so = if mso == Just "Desc" then Desc else Asc
         doSort = getSort env am sn
     case versionKind ln of
-      Nothing -> pure . V.map (\k -> let i = if shelf then k else nameOf ly k in RowL i i k) . doSort so $ aids
+      Nothing -> pure . V.map (\k -> let i = if shelf then k else nameOf ly k in rowL i i k) . doSort so $ aids
       -- a list of one kind of version: each album on the one it opens on, newest first by
       -- that version's own date, not the lead's (one that is only linked has none: then the
       -- lead's); by artist or title as the other lists
@@ -869,7 +883,7 @@ clutterServer sd =
             sorted
               | sn `elem` ["Default", "Added"] = case so of Asc -> newestFirst; Desc -> V.reverse newestFirst
               | otherwise = doSort so aids
-        pure (V.map (\k -> let i = nameOf ly k in RowL i (fromMaybe i (open k)) k) sorted)
+        pure (V.map (\k -> let i = nameOf ly k in rowL i (fromMaybe i (open k)) k) sorted)
 
   -- the lists of one kind of version, and which versions those are; for one storage
   -- location of the server its name
@@ -942,6 +956,7 @@ clutterServer sd =
     env <- ask
     es <- readIORef (playsR env)
     ly <- readIORef (layerR env)
+    facts <- readIORef (albumFactsR env)
     envr <- envGetEnvr
     let my = if y == "all" then Nothing else Just y
         rows = listenedRows my es (fmap (rowOfName ly) . lyPlay ly) (albums envr)
@@ -963,7 +978,7 @@ clutterServer sd =
         { ljName = if y == "all" then "Listened" else "Listened " <> y
         , ljAlbums = [(a, albumID a `M.lookup` locs envr) | (_, a) <- ordered]
         , ljPlayed = peTs . fst <$> ordered
-        , ljRows = [let k = albumID a; i = nameOf ly k in RowL i i k | (_, a) <- ordered]
+        , ljRows = [let k = albumID a; i = nameOf ly k in withLength ly facts (rowL i i k) | (_, a) <- ordered]
         , ljVersions = [versionLabels ly (albums envr) (albumID a) | (_, a) <- ordered]
         }
 
@@ -978,6 +993,7 @@ clutterServer sd =
     envr <- envGetEnvr
     ly <- asks layerR >>= readIORef
     apple <- asks appleR >>= readIORef
+    facts <- asks albumFactsR >>= readIORef
     let am = albums envr
         -- the Tidal and Apple Music lists show the cover of the version a click opens (LATB
         -- 12-25), the album's where that one has none; title and artist stay the album's
@@ -992,7 +1008,7 @@ clutterServer sd =
       AlbumsJ
         { listName = ln
         , lalbums = [(a, M.lookup (rwKey r) (locs envr)) | (r, a) <- shown]
-        , lrows = map fst shown
+        , lrows = map (withLength ly facts . fst) shown
         , lversions = [versionLabels ly am (rwKey r) | (r, _) <- shown]
         }
 

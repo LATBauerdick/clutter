@@ -279,8 +279,8 @@ render state =
   renderHovAlbumInfo :: forall m. Album -> H.ComponentHTML Action () m
   renderHovAlbumInfo a =
     -- a card under the tile while the pointer is on it: title and artist in full (the
-    -- lines under the cover cut them off), then year and versions, the plays, and the
-    -- location -- a click shows that shelf
+    -- lines under the cover cut them off) with the year, the versions, length and plays on
+    -- one line (LATB 12-26), and the location -- a click shows that shelf
     let np = length a.albumListenedDates
         year = if a.albumReleased == "0" then "" else S.take 4 a.albumReleased
         -- the versions as on the card, each with its mark and full name ("Files · imspl")
@@ -290,8 +290,16 @@ render state =
         vers = [ HH.p [ tc "hov-meta hov-vers" ]
                    (concat (mapWithIndex (\i v -> (if i == 0 then [] else [ HH.span [ tc "ver-sep" ] [ HH.text " · " ] ]) <> [ versionMark v v.l ]) vs0)) ]
         plays = if np == 0 then (if a.albumPlays > 0 then "played before the log" else "not played yet")
-                else "played " <> show np <> (if np == 1 then " time" else " times") <> " · last "
-                     <> S.take 10 (fromMaybe "" (head a.albumListenedDates))
+                else if np == 1 then "played once" else "played " <> show np <> "×"
+        -- "48 min", "1h10"; one that stands in for a missing length says whose it is
+        row = rowRef a
+        len = case row.secs of
+          Just s | s > 0 ->
+            let m = (s + 30) / 60
+                mm = mod m 60
+            in (if m < 60 then show m <> " min" else show (m / 60) <> "h" <> (if mm < 10 then "0" else "") <> show mm)
+               <> maybe "" (" " <> _) row.secsFrom
+          _ -> ""
         loc = case a.albumShelf of
           Just (Tuple shelf i) ->
             [ HH.p [ tc "hov-meta" ]
@@ -302,11 +310,10 @@ render state =
     in
     HH.div [ tc "hov-album-info" ] $
            [ HH.p [ tc "hov-title" ] [ HH.text a.albumTitle ]
-           , HH.p [ tc "hov-artist" ] [ HH.text (artistOf a) ]
+           , HH.p [ tc "hov-artist" ] ([ HH.text (artistOf a) ] <> (if year == "" then [] else [ HH.span [ tc "hov-year" ] [ HH.text (" · " <> year) ] ]))
            ]
-           <> meta year
            <> vers
-           <> meta plays
+           <> meta (S.joinWith " · " (filter (_ /= "") [ len, plays ]))
            <> loc
 
   -- the album page, laid out after Roon's (docs/album-page-plan.md, design A, phase 0):

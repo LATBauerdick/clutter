@@ -9,6 +9,25 @@ export const initHistory = () => {
   // links that only carry an onClick (href="#", so they look and act like links): the
   // browser must not follow "#" -- that adds a history entry without state, and popstate
   // then reads it as entry 0, the start page. The onClick still runs.
+  // the card under a cover in a list opens upwards where there is no room below: the lowest
+  // rows, above the window's end or the Now Playing band (LATB 12-26). Where it does not fit
+  // above either (a low window) it stays below, moved up as far as it must.
+  document.addEventListener("mouseover", (e) => {
+    const tile = e.target instanceof Element && e.target.closest(".tile");
+    const card = tile && tile.querySelector(".hov-album-info");
+    if (!card || card.contains(e.target)) return;
+    const t = tile.getBoundingClientRect(), h = card.offsetHeight + 8;
+    const band = document.querySelector(".np-bar"), head = document.querySelector(".head");
+    const end = (band ? band.getBoundingClientRect().top : window.innerHeight) - 4;
+    const over = t.bottom + h - end;
+    const up = over > 0 && t.top - h > (head ? head.getBoundingClientRect().bottom : 0);
+    card.classList.toggle("hov-up", up);
+    card.classList.toggle("hov-moved", over > 0 && !up);
+    card.style.marginTop = over > 0 && !up ? `${-over}px` : "";
+    // in the last column it must not run off the window's right edge
+    const wide = t.left + 14 + card.offsetWidth - (document.documentElement.clientWidth - 6);
+    card.style.marginLeft = wide > 0 ? `${-wide}px` : "";
+  });
   document.addEventListener("click", (e) => {
     const a = e.target && e.target.closest && e.target.closest('a[href="#"]');
     if (a) e.preventDefault();

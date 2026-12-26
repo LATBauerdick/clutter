@@ -75,7 +75,7 @@ pLocList (AlbumList xx) = maybe false xxx xx where
 
 -- a list's row for an album drawn there
 rowRef :: Album -> RowRef
-rowRef a = fromMaybe { id: a.albumID, open: a.albumID } a.albumRow
+rowRef a = fromMaybe { id: a.albumID, open: a.albumID, secs: Nothing, secsFrom: Nothing } a.albumRow
 
 type Album =      { albumID :: String
                   , albumArtist :: String
@@ -99,8 +99,9 @@ type Album =      { albumID :: String
                   , albumRow :: Maybe RowRef -- set from the list's lrows
                   }
 -- a row of a list: the album's id (on a shelf the record's key), and what a click opens: the
--- same, or in the Tidal and Server lists the version the row stands for
-type RowRef = { id :: String, open :: String }
+-- same, or in the Tidal and Server lists the version the row stands for; and its length in
+-- seconds, with whose it is where it stands in for a missing one ("on Tidal")
+type RowRef = { id :: String, open :: String, secs :: Maybe Int, secsFrom :: Maybe String }
 -- one version of an album as the list names it: its key (D…, T…, A…, Q…, J…) and label
 type VersionRef = { k :: String, l :: String }
 type ArtistRef =  { arName :: String -- without the Discogs "(n)" suffix
