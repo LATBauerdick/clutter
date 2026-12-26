@@ -48,11 +48,14 @@ import shutil
 import re
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.request
+from collections import Counter
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOME = os.path.expanduser("~")
+APPLE_STORE = os.environ.get("CLUTTER_APPLE_ALBUMS") or os.path.join(HOME, "Sync", "clutter", "apple-albums.json")
 STORE = os.environ.get("CLUTTER_TIDAL_ALBUMS") or os.path.join(HOME, "Sync", "clutter", "tidal-albums.json")
 SNAPSHOTS = os.path.join(HOME, "Sync", "clutter", "tidal-favorites")
 LISTENED = os.environ.get("CLUTTER_LISTENED") or os.path.join(HOME, "Sync", "clutter", "listened")
@@ -142,37 +145,134 @@ def norm_title(t):
     return re.sub(r"\W+", "", t)
 
 
+APPLE_SINGLES = 40  # barcodes asked one by one in a run, APPLE_PAUSE seconds apart
+APPLE_PAUSE = 4
+APPLE_BATCH = 100
+
+
+def words(s):
+    s = "".join(c for c in unicodedata.normalize("NFKD", (s or "").casefold()) if not unicodedata.combining(c))
+    return {w for w in re.findall(r"\w+", s) if len(w) > 2 and w not in ("the", "and", "orchestra", "various", "artists")}
+
+
+def same_release(album, x):
+    """can Apple's album x be this Tidal album? The artist (or, where one of the two names
+    others, as many tracks) and the title have to fit; Apple may count a booklet as a track.
+    "Fantasia" by Levit is not "Mozart: 8 Piano Sonatas; Rondos, Fantasia" by Hamelin"""
+    t, n = norm_title(album.get("title", "")), norm_title(x.get("collectionName", ""))
+    if not (t == n or (min(len(t), len(n)) >= 6 and (n in t or t in n))):
+        return False
+    diff = (x.get("trackCount") or 0) - (album.get("numberOfTracks") or 0)
+    names = " ".join(a.get("name", "") for a in album.get("artists") or [album.get("artist") or {}])
+    theirs = x.get("artistName", "")
+    artist = words(theirs) & (words(names) | words(album.get("title")))
+    joined = [re.sub(r"\W+", "", v.casefold()) for v in (names, theirs)]  # Jlin, J-lin
+    return diff in (0, 1) and bool(artist or joined[0] == joined[1] or t == n)
+
+
+def ask_apple(upcs):
+    """Apple's albums of these barcodes; None if it did not answer"""
+    url = "https://itunes.apple.com/lookup?entity=album&country=US&upc=" + ",".join(upcs)
+    try:
+        with urllib.request.urlopen(url, timeout=60) as r:
+            return [x for x in json.load(r).get("results", []) if x.get("wrapperType") == "collection"]
+    except (urllib.error.URLError, TimeoutError, ValueError):
+        return None
+
+
+def apple_entry(album, res, today):
+    """what the store notes of Apple's answer to this album's barcode alone: no guess, the
+    answer is that release (of several, the one with the nearest number of tracks)"""
+    if not res:
+        return {"checked": today}
+    x = min(res, key=lambda x: (not same_release(album, x), abs((x.get("trackCount") or 0) - (album.get("numberOfTracks") or 0))))
+    return {"genre": x.get("primaryGenreName"), "id": x.get("collectionId"), "checked": today}
+
+
 def apple_lookup(entries, today):
-    """Apple Music's genre for albums with a UPC, 100 per request; the answers carry no UPC,
-    so they are matched back by title (and artist when titles repeat)"""
+    """Apple Music's album and genre for albums with a UPC. Apple's answer does not say which
+    barcode an album belongs to, so each is asked for alone, at most APPLE_SINGLES a run. Many
+    at once (a new store) are asked in batches first; there an answer counts only if exactly
+    one album fits, and is no other's; the rest are asked alone, in this run and the next"""
     asked = found = 0
     todo = [e for e in entries if e.get("album") and e["album"].get("upc") and "apple" not in e]
-    for i in range(0, len(todo), 100):
-        batch = todo[i:i + 100]
-        url = "https://itunes.apple.com/lookup?entity=album&upc=" + ",".join(e["album"]["upc"] for e in batch)
-        try:
-            with urllib.request.urlopen(url, timeout=60) as r:
-                res = [x for x in json.load(r).get("results", []) if x.get("wrapperType") == "collection"]
-        except (urllib.error.URLError, TimeoutError, ValueError):
-            continue  # asked again next run
-        asked += len(batch)
-        for e in batch:
-            t = norm_title(e["album"]["title"])
-            cands = [x for x in res if norm_title(x.get("collectionName", "")) == t]
-            if not cands and len(t) >= 6:  # "Bach: Goldberg Variations" vs "Goldberg Variations"
-                cands = [x for x in res if (n := norm_title(x.get("collectionName", ""))) and len(n) >= 6
-                         and (n in t or t in n)]
-            if len(cands) > 1:
-                artist = ((e["album"].get("artist") or {}).get("name") or "").casefold()
-                cands = [x for x in cands if artist and artist in x.get("artistName", "").casefold()] or cands[:1]
-            if cands:
-                x = cands[0]
-                e["apple"] = {"genre": x.get("primaryGenreName"), "id": x.get("collectionId"), "checked": today}
-                found += 1
-            else:
-                e["apple"] = {"checked": today}
-        time.sleep(3)
+    if len(todo) > 3 * APPLE_SINGLES:
+        for i in range(0, len(todo), APPLE_BATCH):
+            batch = todo[i:i + APPLE_BATCH]
+            res = ask_apple([e["album"]["upc"] for e in batch])
+            time.sleep(APPLE_PAUSE)
+            if res is None:
+                break
+            fits = [[x for x in res if same_release(e["album"], x)] for e in batch]
+            claims = Counter(x["collectionId"] for f in fits for x in f)
+            for e, f in zip(batch, fits):
+                if len(f) == 1 and claims[f[0]["collectionId"]] == 1:
+                    e["apple"] = apple_entry(e["album"], f, today)
+                    asked, found = asked + 1, found + 1
+        todo = [e for e in todo if "apple" not in e]
+    for n, e in enumerate(todo[:APPLE_SINGLES]):
+        if n:
+            time.sleep(APPLE_PAUSE)
+        res = ask_apple([e["album"]["upc"]])
+        if res is None:
+            break  # asked again next run
+        e["apple"] = apple_entry(e["album"], res, today)
+        asked, found = asked + 1, found + bool(res)
     return asked, found
+
+
+def recheck_apple(dry_run, today, limit=None):
+    """--recheck-apple: the pairs made by title in batches (until 2026-12-25) that look wrong,
+    each asked again by its barcode alone: another artist or number of tracks, or an Apple
+    album that Tidal albums of several barcodes have. The store is read again before it is written: this
+    takes minutes, and the server writes it too"""
+    albums = json.load(open(STORE, encoding="utf-8"))["albums"]
+    known = json.load(open(APPLE_STORE, encoding="utf-8"))["albums"]
+    codes = {}  # an Apple album -> the barcodes of the Tidal albums that have it
+    for e in albums.values():
+        codes.setdefault((e.get("apple") or {}).get("id"), set()).add((e.get("album") or {}).get("upc", "").lstrip("0"))
+    todo = []
+    for tid, e in albums.items():
+        i = (e.get("apple") or {}).get("id")
+        if not i or e["apple"].get("manual") or not (e.get("album") or {}).get("upc"):
+            continue
+        x = (known.get(str(i)) or {}).get("album")
+        if len(codes[i] - {""}) > 1 or (x and not same_release(e["album"], x)):
+            off = abs((x.get("trackCount") or 0) - (e["album"].get("numberOfTracks") or 0)) if x else 0
+            named = x and same_release(e["album"], dict(x, trackCount=e["album"].get("numberOfTracks")))
+            todo.append((bool(named), len(codes[i] - {""}) <= 1, -off, tid))
+    # the clearest first: another artist, an album of several, then by the difference in tracks
+    todo = [t[-1] for t in sorted(todo)][:limit]
+    print(f"update-tidal-albums: {len(todo)} pairs to ask Apple about again", file=sys.stderr)
+    if dry_run:
+        return
+    said = {}
+    for n, tid in enumerate(todo):
+        if n:
+            time.sleep(APPLE_PAUSE)
+        res = ask_apple([albums[tid]["album"]["upc"]])
+        if res is None:
+            print("update-tidal-albums: Apple did not answer; stopped", file=sys.stderr)
+            break
+        said[tid] = apple_entry(albums[tid]["album"], res, today), res
+    store = json.load(open(STORE, encoding="utf-8"))
+    performers = classical_performers(read_collection())
+    same = 0
+    for tid, (new, res) in said.items():
+        e = store["albums"].get(tid)
+        if not e or not e.get("album"):
+            continue
+        old = (e.get("apple") or {}).get("id")
+        e["apple"] = new
+        e["genre"] = genre_of(e, performers)
+        if old == new.get("id"):
+            same += 1
+            continue
+        x = next((x for x in res if x.get("collectionId") == new.get("id")), {})
+        print(f"T{tid} {e['album'].get('title')} ({(e['album'].get('artist') or {}).get('name')}): A{old} -> "
+              + (f"A{new['id']} {x.get('collectionName')} ({x.get('artistName')})" if new.get("id") else "none"))
+    write_store(store)
+    print(f"update-tidal-albums: asked about {len(said)}: {same} were right, {len(said) - same} changed", file=sys.stderr)
 
 
 # ---------------------------------------------------------------- inputs
@@ -441,6 +541,9 @@ def main():
     ap.add_argument("--later-changed", action="store_true",
                     help="only say whether Tidal's Save for later list is another than the store has: "
                          "changed or same, the last word on stderr (the server asks every two minutes)")
+    ap.add_argument("--recheck-apple", action="store_true",
+                    help="only ask Apple again, one by one, about the pairs that look wrong (minutes)")
+    ap.add_argument("--max", type=int, metavar="N", help="with --recheck-apple: at most N questions, the clearest cases first")
     ap.add_argument("--track-album", type=int, metavar="TRACK",
                     help="only print the id of the album this Tidal track is on")
     a = ap.parse_args()
@@ -457,6 +560,9 @@ def main():
         print(said, file=sys.stderr)
         return
     today = dt.date.today().isoformat()
+    if a.recheck_apple:
+        recheck_apple(a.dry_run, today, a.max)
+        return
     log = []
 
     store = {"albums": {}}
