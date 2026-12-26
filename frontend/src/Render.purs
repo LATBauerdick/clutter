@@ -636,7 +636,7 @@ render state =
       | otherwise = [ HH.button [ cls "av-heart", HE.onClick \_ -> TidalAdd a.albumID (S.drop 1 v.veKey)
                                 , HP.title ("Not a Tidal favourite. Click: add it to your Tidal favourites · " <> v.veKey) ] [ HH.text "♡" ] ]
     -- the hearts after the rating stars (LATB 12-24): in front the edition on show's (with a
-    -- record on show the one ▶ plays), a click sets it or takes it off; behind it, staggered,
+    -- record or an Apple Music album on show the one ▶ plays), a click sets it or takes it off; behind it, staggered,
     -- a second one where another edition of the album is a favourite, whatever version is on
     -- show: a click opens Versions, where each edition has its own. No Tidal edition on
     -- show: the second one alone. None before the details say which editions are favourites
@@ -647,7 +647,7 @@ render state =
                       , HP.title ((if length otherFavs == 1 then "Another edition is a Tidal favourite: " else "Other editions are Tidal favourites: ") <> S.joinWith ", " otherFavs <> ". Click: the versions, each with its own heart") ] [ HH.text "♥" ] ])
     heartOf = case shownKind of
       "T" -> Just shown
-      "D" -> head (filter (\v -> kindOf v == "T") (fromMaybe [] (map (\v -> [ v ]) playV)))
+      k | k == "D" || k == "A" -> head (filter (\v -> kindOf v == "T") (fromMaybe [] (map (\v -> [ v ]) playV)))
       _ -> Nothing
     shownTidalBtn = maybe [] tidalBtn heartOf
     otherFavs = filter (\k -> Just k /= map _.veKey heartOf) (map _.veKey (filter _.veFav tidals))
