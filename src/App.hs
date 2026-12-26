@@ -2106,13 +2106,22 @@ clutterServer sd =
         liftIO $ hPutStrLn stderr (toString e)
         pure sj{reqInfo = e, reqResult = 0}
       Right (ExitSuccess, _, _) -> do
-        env <- ask
-        -- after a Tidal refresh that is running now (it may have fetched the favourites
-        -- before this one was added), not instead of it
-        refreshed <- liftIO $ refreshAfter (runSource env) Tidal
-        pure $ case refreshed of
-          Right _ -> sj{reqInfo = done}
-          Left e -> sj{reqInfo = done <> ", but " <> e, reqResult = 0}
+        -- noted in the store for this one album, and the store read again (12-25: before, the
+        -- whole Tidal refresh, 3 to 44 s; the regular one compares with Tidal's list anyway).
+        -- The store lock makes it wait for a refresh that is running, which may have read
+        -- the favourites before this change: so this is written after it
+        noted <- liftIO $ runScript "python3" ["scripts/update-tidal-albums.py", if off then "--unfavourite" else "--favourite", show tid]
+        case noted of
+          Right _ -> do
+            _ <- envTidalReload
+            liftIO listsChanged
+            pure sj{reqInfo = done}
+          Left _ -> do
+            env <- ask
+            refreshed <- liftIO $ refreshAfter (runSource env) Tidal
+            pure $ case refreshed of
+              Right _ -> sj{reqInfo = done}
+              Left e -> sj{reqInfo = done <> ", but " <> e, reqResult = 0}
 
   serveNodeplay :: Int -> Maybe Text -> Maybe Text -> AppM ReqJ
   serveNodeplay tid mm mplayer = do

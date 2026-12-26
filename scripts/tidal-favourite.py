@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 #
 # Add one album to the Tidal collection (the favourites), with the token in tok.json
-# (scope w_usr). The album page's "+ Tidal" button: the server runs this, then
-# update-json --tidal, so the album comes back as a favourite with its date added.
+# (scope w_usr). The heart on the album page: the server runs this, then notes it in the
+# album store (update-tidal-albums.py --favourite | --unfavourite).
 #
 #   scripts/tidal-favourite.py TID
 #   scripts/tidal-favourite.py --remove TID    take it off the favourites again (the page's

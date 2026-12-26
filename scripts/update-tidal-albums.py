@@ -514,6 +514,28 @@ def update_albums(albums, ids, dry_run, today, store):
     return ok
 
 
+def note_favourite(albums, tid, on, dry_run, today, store):
+    """one album's favourite, as a regular run would write it after reading the whole list"""
+    e = albums.setdefault(tid, {"favorite": None})
+    fav = e.get("favorite")
+    if on:
+        if not e.get("album"):
+            r = fetch_album(tid)
+            if r is None or "_error" in r:
+                print(f"T{tid}: no details from Tidal", file=sys.stderr)
+                return False
+            e["album"], e["fetched"] = r, today
+            e.pop("missing", None)
+        now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000+0000")
+        e["favorite"] = {**fav, "until": None} if fav else {"since": now, "until": None}
+        e.pop("dropped", None)  # favourited again after it was removed: back
+    elif fav and not fav.get("until"):
+        fav["until"] = today
+    if not dry_run:
+        write_store(store)
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", help="report, write nothing")
@@ -523,6 +545,10 @@ def main():
                     help="only mark a Tidal album as removed from clutter")
     ap.add_argument("--undrop", action="append", type=int, metavar="TID",
                     help="only take a removed Tidal album back")
+    ap.add_argument("--favourite", type=int, metavar="TID",
+                    help="only note that an album was just made a Tidal favourite (scripts/tidal-favourite.py)")
+    ap.add_argument("--unfavourite", type=int, metavar="TID",
+                    help="only note that an album was just taken off the Tidal favourites")
     ap.add_argument("--date-from", action="append", default=[], metavar="NEW=OLD",
                     help="only give edition NEW the date added of OLD, whose place it takes (with or without --drop)")
     ap.add_argument("--check-gone", action="store_true",
@@ -571,6 +597,8 @@ def main():
     if a.apple:
         sys.exit(0 if set_apple(store, a.apple, a.dry_run, today) else 1)
     albums = store["albums"]
+    if a.favourite or a.unfavourite:
+        sys.exit(0 if note_favourite(albums, str(a.favourite or a.unfavourite), bool(a.favourite), a.dry_run, today, store) else 1)
     if a.drop or a.undrop or a.date_from:
         ok = True
         now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
