@@ -25,7 +25,7 @@ import Web.Event.Event as Event
 
 import Data.Argonaut.Decode (JsonDecodeError, decodeJson, parseJson)
 
-import Types  (Album, NowJ, Player, VersionRef, AlbumJ, AlbumXJ, AlbumTJ, RefJ, CandV, TidalFindJ, AlbumsJ, ListenedJ, ReviewJ, State, ParamsJ, AlbumList(..), Action(..), SortOrder(..), View(..), RowRef, pageSize)
+import Types  (Album, NowJ, Player, VersionRef, AlbumJ, AlbumXJ, AlbumTJ, RefJ, CandV, CatFindJ, AlbumsJ, ListenedJ, ReviewJ, State, ParamsJ, AlbumList(..), Action(..), SortOrder(..), View(..), RowRef, pageSize)
 import Data.Array (filter, find, head, last, length, mapMaybe, mapWithIndex, null) as A
 import Data.String.CodeUnits (takeWhile) as CU
 import Data.Foldable (any, all, elem, traverse_)
@@ -256,34 +256,34 @@ handleAction = case _ of
       Right cs -> H.modify_ \st -> if map _.albumID st.album /= Just aid then st
                                    else st { found = cs, notice = if cs == [] then Just ("Nothing found for “" <> q <> "”") else Nothing }
       Left _ -> H.modify_ _ { notice = Just "Find: no answer" }
-  -- "Find on Tidal" (docs/tidal-search-plan.md): a few seconds; the answer counts only on the
+  -- "Find on Tidal", "Find on Apple Music" (docs/tidal-search-plan.md, apple-music-plan.md): a few seconds; the answer counts only on the
   -- page it was asked from
-  SetTidalQ s -> H.modify_ _ { tidalQ = s }
-  MoreTidal -> H.modify_ _ { tidalAll = true }
-  FindTidal aid own -> do
+  SetCatQ s -> H.modify_ _ { catQ = s }
+  MoreCat -> H.modify_ _ { catAll = true }
+  FindCat svc aid own -> do
     st <- H.get
-    H.modify_ _ { tidalBusy = true, tidalAll = false }
-    r <- H.liftAff $ getUrl (st.apiUrl <> "tidalfind/" <> aid <> "?on=" <> _encodeURIComponent st.version
-                             <> (if own == "own" && trim st.tidalQ /= "" then "&q=" <> _encodeURIComponent (trim st.tidalQ) else "")
+    H.modify_ _ { catBusy = true, catAll = false, catSvc = svc, catF = if svc == st.catSvc then st.catF else Nothing, catQ = if svc == st.catSvc then st.catQ else "" }
+    r <- H.liftAff $ getUrl (st.apiUrl <> (if svc == "A" then "applefind/" else "tidalfind/") <> aid <> "?on=" <> _encodeURIComponent st.version
+                             <> (if own == "own" && trim st.catQ /= "" then "&q=" <> _encodeURIComponent (trim st.catQ) else "")
                              <> (if own == "all" then "&all=1" else ""))
-    let got = case (decodeJson =<< parseJson r) :: Either JsonDecodeError TidalFindJ of
+    let got = case (decodeJson =<< parseJson r) :: Either JsonDecodeError CatFindJ of
           Right f -> f
-          Left _ -> { tfWords: "", tfHits: [], tfError: "no answer" }
-    H.modify_ \s -> if map _.albumID s.album /= Just aid then s
-                    else s { tidalBusy = false, tidalF = Just got, tidalQ = if got.tfWords == "" then s.tidalQ else got.tfWords }
-  -- "+ Add" on a hit: one more version, linked as from the box (nothing is written to Tidal).
+          Left _ -> { cfWords: "", cfHits: [], cfError: "no answer" }
+    H.modify_ \s -> if map _.albumID s.album /= Just aid || s.catSvc /= svc then s
+                    else s { catBusy = false, catF = Just got, catQ = if got.cfWords == "" then s.catQ else got.cfWords }
+  -- "+ Add" on a hit: one more version, linked as from the box (nothing is written to Tidal or Apple).
   -- "Replace" for an edition that is gone (LATB 12-25): then that one leaves clutter, its
   -- plays stay with the album -- only once the new one is there
-  AddTidal aid new old -> do
+  AddCat aid new old -> do
     st <- H.get
     let api = st.apiUrl
         name = maybe aid _.xname st.albumX
         answer t = case (decodeJson =<< parseJson t) :: Either JsonDecodeError { reqInfo :: String, reqResult :: Int } of
           Right a -> a
           Left _ -> { reqInfo: "no answer", reqResult: 0 }
-    H.modify_ _ { tidalBusy = true }
+    H.modify_ _ { catBusy = true }
     r <- answer <$> H.liftAff (getUrl (api <> "albumstream/" <> aid <> "?ref=" <> new <> "&op=link"))
-    if r.reqResult /= 1 then H.modify_ _ { tidalBusy = false, notice = Just ("Link: " <> r.reqInfo) } else do
+    if r.reqResult /= 1 then H.modify_ _ { catBusy = false, notice = Just ("Link: " <> r.reqInfo) } else do
       -- the album now, by any of its versions (a one-version album gets a new id with the link)
       rx <- H.liftAff $ getUrl (api <> "albumxq/" <> new <> "?player=" <> st.player)
       let there = case (decodeJson =<< parseJson rx) :: Either JsonDecodeError AlbumXJ of
@@ -951,7 +951,7 @@ handleAction = case _ of
     -- drawn again); "" lets the page choose (loadDetail)
     showAlbumAt :: forall output' m'. MonadAff m' => String -> String -> H.HalogenM State Action () output' m' Unit
     showAlbumAt at aid = do
-      H.modify_ _ { album = Nothing, albumX = Nothing, albumT = Nothing, aboutT = Nothing, aboutOpen = false, aboutLong = false, version = "", loading = true, listName = AlbumList Nothing, nodeMsg = Nothing, findQ = "", found = [], streamRef = "", tidalQ = "", tidalF = Nothing, tidalBusy = false, tidalAll = false }
+      H.modify_ _ { album = Nothing, albumX = Nothing, albumT = Nothing, aboutT = Nothing, aboutOpen = false, aboutLong = false, version = "", loading = true, listName = AlbumList Nothing, nodeMsg = Nothing, findQ = "", found = [], streamRef = "", catSvc = "", catQ = "", catF = Nothing, catBusy = false, catAll = false }
       now <- H.liftAff getNow
       api <- H.gets _.apiUrl
       r <- H.liftAff $ getUrl (api <> "albumq/" <> aid)

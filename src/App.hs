@@ -55,6 +55,7 @@ import Env (
   envUpdateMenuParams,
  )
 import qualified AlbumLayer as AL
+import AppleSearch (findOnApple)
 import Collection (appendLead, appendMark, appendMerge, appendNotSame, appendRate, appendRef, parseDiscogsRef, appendSkip, appendSplit, appendTag, appendVersion, collectionFile, readCurated, followMove, parseStreamRef, readMoves, reviewedFiles, sameKind)
 import qualified Data.Text as TX
 import Listened (appendPlay, listenedDir, listenedName, listenedRows, playAlbum, playEvent)
@@ -504,34 +505,44 @@ type API24 =
       :> QueryParam "q" Text
       :> QueryParam "on" AlbumKey
       :> QueryParam "all" Text -- not only what the barcode finds: the other versions too
-      :> Get '[JSON] TidalFindJ
+      :> Get '[JSON] CatFindJ
+    -- "Find on Apple Music": the same with Apple's public search (src/AppleSearch.hs)
+    :<|> "api"
+      :> "applefind"
+      :> Capture "aid" AlbumKey
+      :> QueryParam "q" Text
+      :> QueryParam "on" AlbumKey
+      :> QueryParam "all" Text
+      :> Get '[JSON] CatFindJ
 
-data TidalFindJ = TidalFindJ
-  { tfWords :: Text -- the words asked for (the first query)
-  , tfHits :: [TidalHitJ]
-  , tfError :: Text -- why there is no answer, "" if there is one
+-- what a catalogue (Tidal's or Apple's) has for an album, best first
+data CatFindJ = CatFindJ
+  { cfWords :: Text -- the words asked for (the first query)
+  , cfHits :: [CatHitJ]
+  , cfError :: Text -- why there is no answer, "" if there is one
   }
   deriving (Show, Generic)
-instance ToJSON TidalFindJ
+instance ToJSON CatFindJ
 
--- an album at Tidal
-data TidalHitJ = TidalHitJ
-  { thKey :: AlbumKey -- T<id>
-  , thTitle :: Text
-  , thArtist :: Text
-  , thReleased :: Text
-  , thTracks :: Int
-  , thSecs :: Int
-  , thQuality :: Text
-  , thCover :: Text
-  , thExplicit :: Bool
-  , thKind :: Text -- "special edition", "radio edit", "clean version"; "" for the plain album
-  , thBarcode :: Bool -- the barcode of a gone edition of this album
-  , thHere :: Bool -- a version of this album already
-  , thElse :: Bool -- in clutter as another album, or a version of one
+-- an album at Tidal or Apple Music
+data CatHitJ = CatHitJ
+  { chKey :: AlbumKey -- T<id>, A<id>
+  , chTitle :: Text
+  , chArtist :: Text
+  , chReleased :: Text
+  , chTracks :: Int
+  , chSecs :: Int -- 0: not known
+  , chQuality :: Text
+  , chCover :: Text
+  , chExplicit :: Bool
+  , chKind :: Text -- "special edition", "radio edit", "clean version"; "" for the plain album
+  , chBarcode :: Bool -- found by the barcode: of a gone Tidal edition of this album; at Apple, of its Tidal editions
+  , chHere :: Bool -- a version of this album already
+  , chElse :: Bool -- in clutter as another album, or a version of one
+  , chFrom :: Text -- the album whose Tidal edition has this Apple Music album by the lookup: it moves here
   }
   deriving (Show, Generic)
-instance ToJSON TidalHitJ
+instance ToJSON CatHitJ
 
 -- curated tags and rating (docs/album-layer-plan.md › Slices, 5):
 --   /api/albumtag/:aid?tag=my.piano&value=true|false   put a curated tag on aid's album, or take it off
@@ -804,7 +815,7 @@ clutterServer sd =
     :<|> (serveAlbumskip :<|> serveAlbumnotsame)
     :<|> serveAlbumskeep
     :<|> serveNodeplayfiles
-    :<|> (serveAlbumjoin :<|> serveAlbumsplit :<|> serveAlbumlead :<|> serveAlbumfind :<|> serveTidalfind)
+    :<|> (serveAlbumjoin :<|> serveAlbumsplit :<|> serveAlbumlead :<|> serveAlbumfind :<|> serveCatfind False :<|> serveCatfind True)
     :<|> (serveAlbumtag :<|> serveAlbumrate :<|> serveCurated)
     :<|> (serveAlbumref :<|> serveAlbumrefq)
     :<|> serveAlbumupdate
@@ -965,8 +976,17 @@ clutterServer sd =
     rows <- decodeListQuery ln msb mso fs
     envr <- envGetEnvr
     ly <- asks layerR >>= readIORef
+    apple <- asks appleR >>= readIORef
     let am = albums envr
-        shown = [(r, a) | r <- V.toList rows, Just a <- [M.lookup (rwKey r) am]]
+        -- the Tidal and Apple Music lists show the cover of the version a click opens (LATB
+        -- 12-25), the album's where that one has none; title and artist stay the album's
+        ownCover r a
+          | ln `elem` ["Tidal", "Apple Music"]
+          , Just v <- M.lookup (rwOpen r) am <|> M.lookup (rwOpen r) apple
+          , not (T.null (albumCover v)) =
+              a{albumCover = albumCover v}
+          | otherwise = a
+        shown = [(r, ownCover r a) | r <- V.toList rows, Just a <- [M.lookup (rwKey r) am]]
     pure
       AlbumsJ
         { listName = ln
@@ -1805,21 +1825,27 @@ clutterServer sd =
             [b | b <- M.elems am, rowOf ly (albumID b) == albumID b, hit b, nameAny ly (albumID b) /= me]
 
   -- the album's title and artist (the lead's), the length and track count of the version on show
-  serveTidalfind :: AlbumKey -> Maybe Text -> Maybe AlbumKey -> Maybe Text -> AppM TidalFindJ
-  serveTidalfind i0 mq mon mall = do
+  -- (atApple: Apple's catalogue, else Tidal's)
+  serveCatfind :: Bool -> AlbumKey -> Maybe Text -> Maybe AlbumKey -> Maybe Text -> AppM CatFindJ
+  serveCatfind atApple i0 mq mon mall = do
     i <- keyOf i0
     am <- asks albumsR >>= readIORef
     ly <- asks layerR >>= readIORef
     base <- asks baseR >>= readIORef
     facts <- asks albumFactsR >>= readIORef
     case M.lookup (rowOf ly i) am of
-      Nothing -> pure TidalFindJ{tfWords = "", tfHits = [], tfError = "Not in clutter"}
+      Nothing -> pure CatFindJ{cfWords = "", cfHits = [], cfError = "Not in clutter"}
       Just a -> do
-        let vs = versionsOfKey ly i
+        apple <- asks appleR >>= readIORef
+        let vs = allVersionsOf ly i
             shown = fromMaybe i (mfilter (`elem` vs) mon)
             f = ownFacts facts shown
-        counted <- if isRecordKey shown || isFileKey shown then liftIO (cachedLength shown) else pure Nothing
+        counted <- if isRecordKey shown || isFileKey shown || isAppleKey shown then liftIO (cachedLength shown) else pure Nothing
         let gone k = maybe False (("tidal.gone" `elem`) . albumTags) (M.lookup k base)
+            -- an Apple Music version that Apple still has: then its barcode need not be asked for
+            onApple = or [M.member k apple && isNothing (afGone (ownFacts facts k)) | k@(A _) <- vs]
+            asked k = if atApple then not onApple else gone k
+            byLookup k = [n | atApple, (n, ks) <- M.toList (lyApple ly), k `elem` ks, n /= nameOf ly i]
             want =
               Want
                 { waArtists = case map arName (albumArtists a) of
@@ -1828,29 +1854,30 @@ clutterServer sd =
                 , waTitle = albumTitle a
                 , waTracks = (snd <$> counted) <|> afTracks f
                 , waSecs = (counted >>= fst) <|> afLength f
-                , waBarcodes = [c | k@(T _) <- vs, gone k, Just c <- [afUpc (ownFacts facts k)]]
+                , waBarcodes = [c | k@(T _) <- vs, asked k, Just c <- [afUpc (ownFacts facts k)]]
                 }
             hitJ (h, coded, kind) =
-              let k = T (hiId h)
-               in TidalHitJ
-                    { thKey = k
-                    , thTitle = hiTitle h
-                    , thArtist = TX.intercalate ", " (hiArtists h)
-                    , thReleased = hiReleased h
-                    , thTracks = hiTracks h
-                    , thSecs = hiSecs h
-                    , thQuality = fromMaybe "" (hiQuality h)
-                    , thCover = maybe "" (\c -> "https://resources.tidal.com/images/" <> TX.replace "-" "/" c <> "/320x320.jpg") (hiCover h)
-                    , thExplicit = hiExplicit h
-                    , thKind = case kind of Plain -> ""; Special -> "special edition"; Edited -> "radio edit"; Clean -> "clean version"
-                    , thBarcode = coded
-                    , thHere = k `elem` vs
-                    , thElse = k `notElem` vs && (M.member k am || length (versionsOfKey ly k) > 1)
+              let k = (if atApple then A else T) (hiId h)
+               in CatHitJ
+                    { chKey = k
+                    , chTitle = hiTitle h
+                    , chArtist = TX.intercalate ", " (hiArtists h)
+                    , chReleased = hiReleased h
+                    , chTracks = hiTracks h
+                    , chSecs = hiSecs h
+                    , chQuality = fromMaybe "" (hiQuality h)
+                    , chCover = maybe "" (\c -> if atApple then c else "https://resources.tidal.com/images/" <> TX.replace "-" "/" c <> "/320x320.jpg") (hiCover h)
+                    , chExplicit = hiExplicit h
+                    , chKind = case kind of Plain -> ""; Special -> "special edition"; Edited -> "radio edit"; Clean -> "clean version"
+                    , chBarcode = coded
+                    , chHere = k `elem` vs
+                    , chElse = k `notElem` vs && (M.member k am || length (versionsOfKey ly k) > 1)
+                    , chFrom = maybe "" albumTitle (viaNonEmpty head (byLookup k) >>= \n -> M.lookup (rowOfName ly n) am)
                     }
-        (ws, r) <- liftIO $ findOnTidal (isJust mall) mq want
+        (ws, r) <- liftIO $ (if atApple then findOnApple else findOnTidal) (isJust mall) mq want
         pure $ case r of
-          Left e -> TidalFindJ{tfWords = ws, tfHits = [], tfError = e}
-          Right hs -> TidalFindJ{tfWords = ws, tfHits = map hitJ hs, tfError = ""}
+          Left e -> CatFindJ{cfWords = ws, cfHits = [], cfError = e}
+          Right hs -> CatFindJ{cfWords = ws, cfHits = map hitJ hs, cfError = ""}
 
   serveAlbumkeep :: AlbumKey -> Maybe Text -> AppM ReqJ
   serveAlbumkeep i0 mv = do

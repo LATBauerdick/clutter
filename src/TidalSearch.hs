@@ -18,9 +18,13 @@ module TidalSearch (
   Hit (..),
   Kind (..),
   findOnTidal,
-  -- pure, for the test
+  -- the words and the order, also for Apple's catalogue (AppleSearch)
   queries,
   score,
+  related,
+  kindOfHit,
+  below,
+  uniqHits,
   folded,
 ) where
 
@@ -46,7 +50,7 @@ data Want = Want
   }
   deriving (Show)
 
--- an album at Tidal
+-- an album at Tidal, or at Apple Music (AppleSearch)
 data Hit = Hit
   { hiId :: Int
   , hiTitle :: Text
@@ -57,6 +61,7 @@ data Hit = Hit
   , hiQuality :: Maybe Text
   , hiCover :: Maybe Text
   , hiExplicit :: Bool
+  , hiCleaned :: Bool -- Apple says so itself
   , hiUpc :: Text
   , hiStreams :: Bool
   }
@@ -71,7 +76,7 @@ data Kind = Plain | Special | Edited | Clean
 kindOfHit :: [Hit] -> Hit -> Kind
 kindOfHit hs h
   | any (`T.isInfixOf` t) [" radio edit", " radio version", " radio mix", " edited", " clean version"] = Edited
-  | not (hiExplicit h) && any twin hs = Clean
+  | hiCleaned h || not (hiExplicit h) && any twin hs = Clean
   | specialTitle (hiTitle h) = Special
   | otherwise = Plain
  where
@@ -82,6 +87,21 @@ specialTitle :: Text -> Bool
 specialTitle title = any (`elem` T.words t) ["deluxe", "expanded", "anniversary", "collector", "collectors", "bonus"] || any (`T.isInfixOf` t) ["special edition", "limited edition", "legacy edition", "extended edition"]
  where
   t = folded title
+
+-- how much further down each kind stands (a special edition does not where one is looked for)
+below :: Want -> Kind -> Double
+below w = \case
+  Plain -> 0
+  Special -> if specialTitle (waTitle w) then 0 else 0.6
+  _ -> 2
+
+uniqHits :: [Hit] -> [Hit]
+uniqHits = go S.empty
+ where
+  go _ [] = []
+  go seen (h : hs)
+    | hiId h `S.member` seen = go seen hs
+    | otherwise = h : go (S.insert (hiId h) seen) hs
 
 -- The words asked for, the hits best first (with: the same barcode as a gone edition), or why
 -- there are none. Own words are asked as they are and keep Tidal's order.
@@ -106,22 +126,12 @@ findOnTidal everything mown w = do
   let same h = any (`sameCode` hiUpc h) (waBarcodes w)
       ranked hs
         | isJust own = hs
-        | otherwise = sortOn (\h -> Down (score w h - below (kindOfHit hs h))) hs
+        | otherwise = sortOn (\h -> Down (score w h - below w (kindOfHit hs h))) hs
       out hs =
-        let every = uniq (filter hiStreams (coded <> hs))
+        let every = uniqHits (filter hiStreams (coded <> hs))
             (a, b) = partition same every
          in take 20 [(h, c, kindOfHit every h) | (h, c) <- map (,True) a <> map (,False) (ranked b)]
-      below = \case
-        Plain -> 0
-        Special -> if specialTitle (waTitle w) then 0 else 0.6
-        _ -> 2
   pure (fromMaybe "" (viaNonEmpty head qs), out <$> found)
- where
-  uniq = go S.empty
-  go _ [] = []
-  go seen (h : hs)
-    | hiId h `S.member` seen = go seen hs
-    | otherwise = h : go (S.insert (hiId h) seen) hs
 
 -- a barcode with or without its leading zeros
 sameCode :: Text -> Text -> Bool
@@ -185,6 +195,7 @@ hit = withObject "tidal album" $ \o -> do
     <*> pure (qualityText (if null tags then maybeToList aq else tags))
     <*> o .:? "cover"
     <*> o .:? "explicit" .!= False
+    <*> pure False
     <*> o .:? "upc" .!= ""
     <*> pure (ready && allowed)
 
@@ -233,21 +244,34 @@ noBrackets t = case T.break (`elem` ("([" :: String)) t of
 -- the order -------------------------------------------------------------------------------
 
 score :: Want -> Hit -> Double
-score w h = 1.2 * per both (min (S.size tw) (S.size hw)) + 0.8 * per both (S.size (S.union tw hw)) + 1.5 * per known (length who) + agree
+score w h = 1.2 * per both (min (S.size tw) (S.size hw)) + 0.8 * per both (S.size (S.union tw hw)) + 1.5 * per known who + agree
  where
-  tw = S.union (ws (firstTitle (waTitle w))) (ws (waTitle w))
-  hw = ws (hiTitle h)
-  both = S.size (S.intersection tw hw)
-  hitWords = S.union hw (ws (T.unwords (hiArtists h)))
-  who = case people (waArtists w) of
-    (_ : _, ps@(_ : _)) -> ps
-    _ -> waArtists w
-  known = length (filter ((`S.member` hitWords) . surname) who)
+  (tw, hw, both, known, who) = shared w h
   agree =
     (if maybe False (\s -> s > 0 && 200 * abs (s - hiSecs h) <= 3 * s) (waSecs w) then 0.4 else 0)
       + (if waTracks w == Just (hiTracks h) then 0.1 else 0)
   per :: Int -> Int -> Double
   per a b = fromIntegral a / fromIntegral (max 1 b)
+
+-- Can it be the album at all? One of the performers in common; else (a name spelled in another
+-- way, a sampler) the whole title and as many tracks. No karaoke and no tribute.
+related :: Want -> Hit -> Bool
+related w h = (known > 0 || (both > 0 && both == min (S.size tw) (S.size hw) && waTracks w == Just (hiTracks h))) && not (any imitation ["karaoke", "tribute", "in the style of", "made famous by"])
+ where
+  (tw, hw, both, known, _) = shared w h
+  imitation x = x `T.isInfixOf` folded (T.unwords (hiTitle h : hiArtists h)) && not (x `T.isInfixOf` folded (waTitle w))
+
+-- the title's words, the hit's, how many they share; how many of the performers the hit
+-- names, and how many there are
+shared :: Want -> Hit -> (Set Text, Set Text, Int, Int, Int)
+shared w h = (tw, hw, S.size (S.intersection tw hw), length (filter ((`S.member` hitWords) . surname) who), length who)
+ where
+  tw = S.union (ws (firstTitle (waTitle w))) (ws (waTitle w))
+  hw = ws (hiTitle h)
+  hitWords = S.union hw (ws (T.unwords (hiArtists h)))
+  who = case people (waArtists w) of
+    (_ : _, ps@(_ : _)) -> ps
+    _ -> waArtists w
   ws = S.fromList . filter (`notElem` ["the", "a", "of", "and", "in", "for", "no", "op"]) . T.words . folded
 
 surname :: Text -> Text

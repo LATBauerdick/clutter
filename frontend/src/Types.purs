@@ -14,8 +14,8 @@ module Types  ( Album
               , RefJ
               , DiscogsRefJ
               , CandV
-              , TidalFindJ
-              , TidalHit
+              , CatFindJ
+              , CatHit
               , Curated
               , ReviewRow
               , ReviewJ
@@ -210,24 +210,25 @@ type DiscogsRefJ = { drRef :: String
                    , drCover :: Maybe String -- the release's main image (an album with no cover of its own shows it)
                    }
 -- an album a file album may be a version of
--- /api/tidalfind: what Tidal's catalogue has for an album, best first
-type TidalFindJ = { tfWords :: String -- the words asked for
-                  , tfHits :: Array TidalHit
-                  , tfError :: String -- why there is no answer, "" if there is one
+-- /api/tidalfind, /api/applefind: what Tidal's or Apple's catalogue has for an album, best first
+type CatFindJ = { cfWords :: String -- the words asked for
+                  , cfHits :: Array CatHit
+                  , cfError :: String -- why there is no answer, "" if there is one
                   }
-type TidalHit =   { thKey :: String -- T<id>
-                  , thTitle :: String
-                  , thArtist :: String
-                  , thReleased :: String
-                  , thTracks :: Int
-                  , thSecs :: Int
-                  , thQuality :: String
-                  , thCover :: String
-                  , thExplicit :: Boolean
-                  , thKind :: String -- special edition, radio edit, clean version; "" for the plain album
-                  , thBarcode :: Boolean -- the barcode of a gone edition of the album
-                  , thHere :: Boolean -- a version of the album already
-                  , thElse :: Boolean -- in clutter with another album
+type CatHit =   { chKey :: String -- T<id>, A<id>
+                  , chTitle :: String
+                  , chArtist :: String
+                  , chReleased :: String
+                  , chTracks :: Int
+                  , chSecs :: Int -- 0: not known
+                  , chQuality :: String
+                  , chCover :: String
+                  , chExplicit :: Boolean
+                  , chKind :: String -- special edition, radio edit, clean version; "" for the plain album
+                  , chBarcode :: Boolean -- found by the barcode of a gone Tidal edition; at Apple, of any of its Tidal editions
+                  , chHere :: Boolean -- a version of the album already
+                  , chElse :: Boolean -- in clutter with another album
+                  , chFrom :: String -- the album that has it by the barcode lookup (it moves here), "" if none
                   }
 type CandV =      { cvKey :: String
                   , cvTitle :: String
@@ -322,10 +323,11 @@ type State =      { apiUrl :: String
                   , refsX :: Maybe (Tuple String (Array RefJ)) -- album id, what its Discogs references say (/api/albumrefq)
                   , findQ :: String -- the album page's "Same album as…" search box
                   , found :: Array CandV -- what that search found (/api/albumfind)
-                  , tidalQ :: String -- "Find on Tidal": the words in its box
-                  , tidalF :: Maybe TidalFindJ -- what Tidal answered (/api/tidalfind)
-                  , tidalBusy :: Boolean -- asked, no answer yet
-                  , tidalAll :: Boolean -- all hits, not the first five
+                  , catSvc :: String -- "Find on Tidal" (T) or "Find on Apple Music" (A): the one asked
+                  , catQ :: String -- the words in its box
+                  , catF :: Maybe CatFindJ -- what it answered (/api/tidalfind, /api/applefind)
+                  , catBusy :: Boolean -- asked, no answer yet
+                  , catAll :: Boolean -- all hits, not the first five
                   , curated :: Array Curated -- the curated tags clutter offers (/api/curated): the sidebar's views, the album page's picker
                   , views :: Array View
                   , pos :: Int
@@ -444,10 +446,10 @@ data Action = ToggleSortOrder
             | LoadCurated -- fetch the curated tags and their counts again
             | SetFindQ String
             | FindAlbums String -- album: search any album for "Same album as…"
-            | SetTidalQ String
-            | FindTidal String String -- album: ask Tidal's catalogue for it; "", "own" = with the words in the box, "all" = also its other versions, where the barcode found it
-            | MoreTidal -- all the hits, not the first five
-            | AddTidal String String String -- album, Tidal album (T…), a gone edition it takes the place of ("" = none)
+            | SetCatQ String
+            | FindCat String String String -- service (T, A), album: ask its catalogue for it; "", "own" = with the words in the box, "all" = also its other versions, where the barcode found it
+            | MoreCat -- all the hits, not the first five
+            | AddCat String String String -- album, Tidal or Apple Music album (T…, A…), a gone edition it takes the place of ("" = none)
             | ShowTab String -- the album page's tab: tracks | credits | versions | plays
             | ShowVersion String -- the album page shows this version of the album (its key)
             | RefreshTracks -- fetch the tracks, credits and review of the album again

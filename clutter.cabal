@@ -45,6 +45,7 @@ library
       Render
       Signal
       TidalSearch
+      AppleSearch
       Tracks
       Types
       Wikidata
