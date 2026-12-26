@@ -56,6 +56,11 @@ export const historyForward = () => { history.forward(); };
 export const onPopState = (cb) => () => {
   window.addEventListener("popstate", (e) => cb((e.state && e.state.i) || 0)());
 };
+// whole minutes since a time in the play log ("2026-12-19T11:19:32-06:00"); -1 if it is none
+export const minutesSince = (ts) => () => {
+  const m = Math.floor((Date.now() - Date.parse(ts)) / 60000);
+  return Number.isFinite(m) ? m : -1;
+};
 // focus the first element matching the selector, once it is drawn
 export const focusSel = (sel) => () => {
   requestAnimationFrame(() => { const e = document.querySelector(sel); if (e) e.focus(); });

@@ -29,6 +29,7 @@ import Types (Album, VersionRef, AlbumRef, ReviewJ, Track, State, AlbumList(..),
 import RenderPlayer (hasNow, nowLink, renderBar, renderNow)
 import RenderTopMenu (renderSide, renderTop, renderTools, shownAlbums)
 import Quality (bestVersion, kindOf, versionOnShow)
+import Links (Added(..), addedOf)
 
 render :: forall m0. State -> H.ComponentHTML Action () m0
 render state =
@@ -690,19 +691,19 @@ render state =
           -- one that clutter holds, and a Tidal edition also if it is only linked: showing it takes it in
           pickable = (kind == "T" && (v.veHeld || not v.veGone)) || (v.veHeld && (kind == "D" || kind == "J" || kind == "A")) || v.veKey == a.albumID
           vk = { k: v.veKey, l: if kind == "D" then firstFormat v.veFormat else v.veFormat }
-          line t = if t == "" then [] else [ HH.text t ]
           small t = if t == "" then [] else [ HH.small_ [ HH.text t ] ]
           year = let y = S.take 4 v.veReleased in if y == "0" || y == "0000" then "" else y -- Discogs gives 0 where it has none
           ext url label hint = HH.a [ HP.href url, HP.target "_blank", HP.title hint ] [ HH.text (label <> " ↗") ]
           appl url label hint = HH.a [ HP.href url, HP.title hint ] [ HH.text (label <> " ↗") ]
           name = dots case kind of
             "D" -> [ firstFormat v.veFormat, year ]
-            "T" -> [ "Tidal", year, if v.veGone then "gone from Tidal" else "" ]
+            "T" -> [ "Tidal", year ]
             "J" -> [ "Files", v.veStorage ]
-            "A" -> [ "Apple Music", year, if v.veGone then "gone from Apple Music" else "" ]
+            "A" -> [ "Apple Music", year ]
             "Q" -> [ "Qobuz", year ]
             _ -> [ v.veFormat ]
           tip | v.veHeld = v.veTitle <> " — " <> v.veArtist <> " · " <> v.veKey
+              | kind == "A" && not v.veGone = v.veKey <> ": Apple did not have it when asked, or was not asked yet"
               | otherwise = v.veKey <> ": linked; clutter has no details of it"
           -- under the name: the label or copyright line (which tells the editions apart), a
           -- title other than the album's, the date added
@@ -710,10 +711,10 @@ render state =
                                 , if v.veTitle /= a.albumTitle then v.veTitle else ""
                                 , if v.veAdded == "" then "" else "added " <> S.take 10 v.veAdded
                                 , if v.veLater then "saved for later on Tidal" else "" ]
-              | kind == "T" && v.veGone = "Tidal does not have it any more; clutter has no details of it"
-              | kind == "T" = "no details yet — click the name to fetch them from Tidal"
-              | kind == "A" = if v.veGone then "Apple does not have it any more; clutter has no details of it" else "no details: Apple did not have it when asked, or was not asked yet"
-              | otherwise = "linked only: no tracks or quality here"
+              | kind == "T" && v.veGone = "No details"
+              | kind == "T" = "No details yet · click to fetch"
+              | kind == "A" = if v.veGone then "No details" else "No details from Apple"
+              | otherwise = "Linked only"
           qual = dots [ if kind == "D" then S.joinWith ", " (map S.trim (drop 1 (S.split (Pattern ",") v.veFormat))) else fromMaybe "" v.veQuality
                       , if v.veExplicit then "explicit" else "" ]
           len = dots [ maybe "" (\n -> show n <> " tracks") v.veTracks, maybe "" (\s -> minutes s v.veSecsFrom) v.veSecs ]
@@ -728,7 +729,10 @@ render state =
           open label = case versionOpen vk of
             Just o -> [ (if o.app then appl else ext) o.href label o.title ]
             Nothing -> []
-          links = place <> storage <> case kind of
+          again = if not v.veGone then [] else
+            [ HH.button [ cls "pill av-on", HP.type_ HP.ButtonButton, HP.disabled state.catBusy, HE.onClick \_ -> FindAgain kind a.albumID v.veKey
+                        , HP.title ("Ask " <> svcName kind <> " for an edition to take its place") ] [ HH.text "Find it again" ] ]
+          links = again <> place <> storage <> if v.veGone then [] else case kind of
             "D" -> open "Discogs"
             "T" -> open "Tidal app" <> [ ext ("https://listen.tidal.com/album/" <> S.drop 1 v.veKey) "Tidal web" "Open in Tidal's web player" ]
             "J" -> open "Jellyfin"
@@ -747,11 +751,11 @@ render state =
                        [ HH.img [ HP.src ("/icons/" <> fromMaybe "record-icon.svg" (versionIcon vk)), HP.alt "" ] ] ]
         , HH.div [ cls "av-vrow-what" ] $
             (if on then [ HH.div [ cls "av-vrow-showing" ] [ HH.text "Showing" ] ] else [])
-            <> [ HH.span [ cls "av-vrow-name", HP.title tip ] [ HH.text name ] ]
+            <> [ HH.span [ cls "av-vrow-name", HP.title tip ] ([ HH.text name ] <> (if v.veGone then [ HH.span [ cls "av-gone" ] [ HH.text (" · gone from " <> svcName kind) ] ] else [])) ]
             <> (if sub == "" then [] else [ HH.div [ cls "av-vrow-sub" ] [ HH.text sub ] ])
             <> [ HH.div [ cls "av-ids" ]
                    [ HH.span [ cls "av-id", HP.title "Click to select; type it into the search (loupe) to open it" ] [ HH.text v.veKey ] ] ]
-        , HH.div [ cls "av-vrow-q" ] (line qual <> small len)
+        , HH.div [ cls "av-vrow-q" ] ((if qual == "" then [] else [ HH.span_ [ HH.text qual ] ]) <> small len)
         , HH.div [ cls "av-vrow-links" ] links
         , HH.div [ cls "av-vrow-acts" ] ((if kind == "T" then tidalBtn v else []) <> rowMenu v)
         ]
@@ -795,26 +799,97 @@ render state =
                  [ HH.h2_ [ HH.text (show n <> (if n == 1 then " version" else " versions") <> " of this album") ]
                  , HH.span [ cls "av-ids" ] [ HH.span [ cls "av-id", HP.title "The album's id: type it into the search (loupe) to open it" ] [ HH.text (maybe "" _.xname detail) ] ] ] ]
           <> map versionRow (sortWith order vers)
-          <> [ HH.div [ cls "av-sect-head av-add-head" ] [ HH.h2_ [ HH.text "Add a version" ] ]
-             , catView
-             , HH.div [ cls "av-add" ] [ sameAsView, streamView ]
-             ]
+          <> refsLine
+          <> [ HH.div [ cls "av-sect-head av-add-head" ] [ HH.h2_ [ HH.text "Add a version" ] ] ]
+          <> suggestions <> addBox <> hitsPanel
       ]
 
-    -- "Find on Tidal", "Find on Apple Music" (docs/tidal-search-plan.md, apple-music-plan.md):
-    -- the service's catalogue, asked only on the click; one answer at a time.
-    -- Each hit has its tracks and length beside those of the version on show. "Replace" where
-    -- the version on show is an edition gone from the service, else "+ Add"; for Apple Music
-    -- also where another version is (those Apple never answered for cannot be shown).
-    catView =
+    svcName svc = if svc == "A" then "Apple Music" else "Tidal"
+
+    -- the Discogs releases and masters that describe the album without being owned
+    -- (docs/album-layer-plan.md › Discogs references): one line under the versions (LATB 12-25)
+    refsLine =
+      let refs = maybe [] _.xrefs detail
+          label ref = if S.take 7 ref == "master/" then "Discogs master " <> S.drop 7 ref else "Discogs release " <> S.drop 8 ref
+          one ref =
+            HH.span_
+              [ HH.a [ HP.href ("https://www.discogs.com/" <> ref), HP.target "_blank", HP.title "Open on discogs.com" ] [ HH.text (label ref) ]
+              , HH.button [ cls "av-tag", HE.onClick \_ -> DropRef a.albumID ref, HP.title "Does not describe this album: take it off" ] [ HH.text "×" ] ]
+          look = if any (\v -> kindOf v == "D") vers then [] else
+            [ HH.a [ HP.href ("https://www.discogs.com/search/?q=" <> enc (a.albumArtist <> " - " <> a.albumTitle) <> "&type=all"), HP.target "_blank"
+                   , HP.title "A release or master that describes this album: paste its address below" ] [ HH.text "find on Discogs ↗" ] ]
+      in if null refs && null look then [] else
+        [ HH.div [ cls "av-refs" ] ((if null refs then [] else [ HH.span_ [ HH.text "Described by" ] ]) <> map one refs <> look) ]
+
+    -- an album clutter has, as a hit: "+ Add" makes the two one album (nothing is replaced)
+    clutterHit suggested c =
+      HH.div [ cls "av-thit" ]
+        [ if c.cvCover == "" then HH.span [ cls "av-thit-img" ] [] else HH.img [ HP.src c.cvCover, HP.alt "", cls "av-thit-img" ]
+        , HH.div [ cls "av-thit-what" ] $
+            [ HH.a [ HP.href "#", HE.onClick \_ -> ShowAlbum c.cvKey, HP.title "Open this album" ] [ HH.text c.cvTitle ]
+            , HH.div_ [ HH.text (dots [ c.cvArtist, c.cvFormat, S.take 4 c.cvReleased ]) ] ]
+            <> (if c.cvHas == "" then [] else [ HH.div_ [ HH.text ("has " <> c.cvHas <> ", which stays as a second edition") ] ])
+        , HH.div [ cls "av-hit-acts" ] $
+            [ HH.button [ cls "pill", HP.type_ HP.ButtonButton, HE.onClick \_ -> JoinAlbum c.cvKey a.albumID, HP.title "The same album: join them (every version of both)" ] [ HH.text "+ Add" ] ]
+            <> (if not suggested then [] else
+                  [ HH.button [ cls "av-tag", HE.onClick \_ -> NotSame a.albumID c.cvKey true, HP.title "Not the same album: don't suggest it again" ] [ HH.text "×" ] ])
+        ]
+
+    -- unasked: the albums this one may be the same as; and those said not to be, folded away
+    suggestions =
+      let cands = maybe [] _.xcandidates detail
+          notSame = maybe [] _.xnotsame detail
+          back c =
+            HH.p_ [ HH.text (c.cvTitle <> " — " <> c.cvArtist <> " ")
+                  , HH.button [ cls "av-tag", HE.onClick \_ -> NotSame a.albumID c.cvKey false, HP.title "Suggest it again" ] [ HH.text "↺" ] ]
+      in (if null cands then [] else
+            [ HH.div [ cls "av-group av-suggest" ] ([ HH.div [ cls "av-group-head" ] [ HH.b_ [ HH.text "May be the same album" ] ] ] <> map (clutterHit true) cands) ])
+         <> (if null notSame then [] else
+            [ HH.details [ cls "av-notsame" ] ([ HH.summary_ [ HH.text (show (length notSame) <> " marked not the same") ] ] <> map back notSame) ])
+
+    -- One box for words, an id or a link (LATB 12-25; mockup docs/versions-mockup.html). An id
+    -- or a link is added as it is; for words three places can be asked, Tidal and Apple Music
+    -- only on the click. With LATB's own words they are asked for those, else for this album.
+    addBox =
+      let q = S.trim state.addQ
+          added = addedOf q
+          how = if state.addOwn && q /= "" then "own" else ""
+          place svc label act off tip =
+            HH.button [ cls (if state.catSvc == svc then "pill av-on" else "pill"), HP.type_ HP.ButtonButton, HP.disabled (state.catBusy || off), HE.onClick \_ -> act, HP.title tip ] [ HH.text label ]
+          ask svc = place svc ("on " <> svcName svc) (FindCat svc a.albumID how) false
+                      (if how == "own" then "Ask " <> svcName svc <> " for these words" else "Ask " <> svcName svc <> " for this album")
+          add label = HH.button [ cls "pill av-on", HP.type_ HP.ButtonButton, HE.onClick \_ -> LinkStream a.albumID ] [ HH.text label ]
+          buttons = case added of
+            Stream k -> [ add ("+ Add this " <> (if S.take 1 k == "Q" then "Qobuz" else svcName (S.take 1 k)) <> " album") ]
+            Reference _ -> [ add "+ Add as a reference", HH.span_ [ HH.text "describes the album; not a version" ] ]
+            NoAlbum -> [ HH.span_ [ HH.text "Not the link of a Tidal, Apple Music or Qobuz album or a Discogs release" ] ]
+            Words -> [ HH.span_ [ HH.text "Find" ], place "C" "in clutter" (FindAlbums a.albumID) (q == "") "Albums clutter has: words of the title and the artist (beginnings are enough)", ask "T", ask "A" ]
+          -- Return: what is pasted is added; words go to the place asked last, else to clutter
+          enter | state.catBusy || q == "" = NowKey
+                | otherwise = case added of
+                    Words -> if state.catSvc == "T" || state.catSvc == "A" then FindCat state.catSvc a.albumID how else FindAlbums a.albumID
+                    NoAlbum -> NowKey
+                    _ -> LinkStream a.albumID
+      in
+      [ HH.div [ cls "av-find" ]
+          [ HH.input [ HP.value state.addQ, HP.placeholder "Words, an id or a link", HE.onValueInput SetAddQ
+                     , HE.onKeyDown \e -> if KE.key e == "Enter" then enter else NowKey
+                     , HP.title "Words to look for; or T<id>, A<id>, Q<id> or a link of a Tidal, Apple Music or Qobuz album; or a Discogs release or master that describes the album ([r<id>], [m<id>] or its address)" ]
+          , HH.div [ cls "av-find-in", HP.tabIndex (-1) ] buttons
+          ] ]
+      <> (if q == "" then [ HH.p [ cls "av-hint" ] [ HH.text "Empty: Tidal and Apple Music are asked for this album." ] ] else [])
+
+    -- What was found, wherever it was looked for: one place, one kind of row. A service's hit
+    -- has its tracks and length beside those of the version on show. "Replace" where an edition
+    -- is gone from the service: the one whose "Find it again" was clicked, else the one on
+    -- show; for Apple Music also any other (those Apple never answered for cannot be shown).
+    hitsPanel =
       let shownV = find (\v -> v.veKey == state.version) vers
-          goneOf svc = case shownV of
-            Just v | v.veGone && kindOf v == svc -> v.veKey
-            _ | svc == "A" -> maybe "" _.veKey (find (\v -> v.veGone && kindOf v == "A") vers)
-              | otherwise -> ""
-          svcName svc = if svc == "A" then "Apple Music" else "Tidal"
+          isGone v = v.veGone && kindOf v == state.catSvc
           onA = state.catSvc == "A"
-          gone = goneOf state.catSvc
+          gone = maybe "" _.veKey (find (\v -> isGone v && v.veKey == state.catGone) vers
+                                   <|> find (\v -> isGone v && v.veKey == state.version) vers
+                                   <|> (if onA then find isGone vers else Nothing))
           num n one = show n <> " " <> one <> (if n == 1 then "" else "s")
           abs' n = if n < 0 then negate n else n
           tracksOf h = case shownV >>= _.veTracks of
@@ -841,111 +916,36 @@ render state =
                              <> (if h.chElse then [ HH.text " · in clutter as another album (they become one)" ] else [])
                              <> (if h.chFrom == "" || h.chElse || h.chHere then [] else [ HH.text (" · now with “" <> h.chFrom <> "” (it moves here)") ])) ]
               , if h.chHere then HH.span [ cls "av-note" ] [ HH.text "a version already" ]
-                else HH.button [ cls "pill", HP.type_ HP.ButtonButton, HP.disabled state.catBusy, HE.onClick \_ -> AddCat a.albumID h.chKey gone
+                else HH.button [ cls (if gone /= "" && h.chBarcode then "pill av-on" else "pill"), HP.type_ HP.ButtonButton, HP.disabled state.catBusy, HE.onClick \_ -> AddCat a.albumID h.chKey gone
                                , HP.title (if gone == "" then "One more version of this album; nothing is changed on " <> svcName state.catSvc
                                            else "Take it in, and the gone edition (" <> gone <> ") out of clutter; its plays stay with the album") ]
                                [ HH.text (if gone == "" then "+ Add" else "Replace") ]
               ]
-          box =
-            HH.div [ cls "av-streambox" ]
-              [ HH.input [ HP.value state.catQ, HP.placeholder "Other words", HE.onValueInput SetCatQ
-                         , HE.onKeyDown \e -> if KE.key e == "Enter" && S.trim state.catQ /= "" && not state.catBusy then FindCat state.catSvc a.albumID "own" else NowKey
-                         , HP.title "The words asked for first; change them and ask again" ]
-              , HH.button [ cls "pill", HP.type_ HP.ButtonButton, HP.disabled (state.catBusy || S.trim state.catQ == ""), HE.onClick \_ -> FindCat state.catSvc a.albumID "own" ] [ HH.text "Ask again" ]
-              ]
-          askBtn svc =
-            HH.button [ cls "pill", HP.type_ HP.ButtonButton, HP.disabled state.catBusy, HE.onClick \_ -> FindCat svc a.albumID ""
-                      , HP.title ("Ask " <> svcName svc <> "'s catalogue for this album") ]
-                      [ HH.text (if state.catBusy && state.catSvc == svc then "Asking " <> svcName svc <> "…"
-                                 else if goneOf svc == "" then "Find on " <> svcName svc else "Find it again on " <> svcName svc) ]
-      in
-      HH.div [ cls "av-files av-tfind" ] $ case state.catF of
-        Nothing -> [ HH.div [ cls "av-tfind-ask" ] [ askBtn "T", askBtn "A" ] ]
-        Just f ->
-          [ HH.h3_ [ HH.text ("On " <> svcName state.catSvc <> (if state.catBusy then " …" else "")) ] ]
-          <> (if f.cfError /= "" then [ HH.p [ cls "av-note" ] [ HH.text f.cfError ] ]
-              else if null f.cfHits then [ HH.p [ cls "av-note" ] [ HH.text "Nothing found; try other words." ] ]
-              else map hit (if state.catAll then f.cfHits else take 5 f.cfHits))
-          <> (if length f.cfHits > 5 && not state.catAll
-                then [ HH.button [ cls "av-linkbtn", HE.onClick \_ -> MoreCat ] [ HH.text (show (length f.cfHits - 5) <> " more") ] ] else [])
-          <> (if not (null f.cfHits) && not (any (\h -> not h.chBarcode) f.cfHits)
-                then [ HH.p_ [ HH.button [ cls "av-linkbtn", HP.disabled state.catBusy, HE.onClick \_ -> FindCat state.catSvc a.albumID "all", HP.title "Ask with words too: other editions of this album" ] [ HH.text ("Other versions on " <> svcName state.catSvc) ] ] ] else [])
-          <> [ box, HH.div [ cls "av-tfind-ask" ] [ askBtn (if onA then "T" else "A") ] ]
-
-    -- one box for what the album is linked to by hand (kept in clutter's log, nothing is
-    -- written to Discogs): any album gets its Tidal / Apple Music / Qobuz
-    -- album (T<id>, A<id>, Q<id> or a share link), and any album a Discogs release or master
-    -- that describes it without being owned (D<id>, a discogs.com address;
-    -- docs/album-layer-plan.md › Discogs references). Each can be taken off (×).
-    streamView =
-      let refs = maybe [] _.xrefs detail
-          -- where to look for one
-          qry = enc (a.albumArtist <> " - " <> a.albumTitle)
-          lookFor =
-            HH.p [ cls "av-src" ] $
-              (if any (\v -> kindOf v == "D") vers then [] else
-                 [ HH.a [ HP.href ("https://www.discogs.com/search/?q=" <> qry <> "&type=all"), HP.target "_blank" ] [ HH.text "find on Discogs ↗" ], HH.text "  " ])
-          refLabel ref = (if S.take 7 ref == "master/" then "Discogs master " <> S.drop 7 ref else "Discogs release " <> S.drop 8 ref)
-          oneRef ref =
-            HH.p [ cls "av-file" ]
-              [ HH.a [ HP.href ("https://www.discogs.com/" <> ref), HP.target "_blank", HP.title "Open on discogs.com" ] [ HH.text (refLabel ref) ]
-              , HH.button [ cls "av-tag av-unlink", HE.onClick \_ -> DropRef a.albumID ref
-                          , HP.title "Does not describe this album: take it off" ] [ HH.text "×" ] ]
-          box =
-            HH.div [ cls "av-streambox" ]
-              [ HH.input [ HP.value state.streamRef
-                         , HP.placeholder "T<id>, A<id>, Q<id>, [r<id>] or a link"
-                         , HE.onValueInput SetStreamRef
-                         -- Return links, as the button does
-                         , HE.onKeyDown \e -> if KE.key e == "Enter" && S.trim state.streamRef /= "" then LinkStream a.albumID else NowKey
-                         , HP.title ("A Tidal, Apple Music or Qobuz album (another edition is added beside the ones it has), or "
-                                     <> "a Discogs release or master that describes this album: credits, label, year. Nothing is added to the Discogs collection.") ]
-              , HH.button [ cls "pill", HP.type_ HP.ButtonButton, HE.onClick \_ -> LinkStream a.albumID, HP.disabled (S.trim state.streamRef == "") ]
-                          [ HH.text "Link" ]
-              ]
-      in
-      if detail == Nothing then HH.text "" else
-        HH.div [ cls "av-files" ] $
-          [ HH.h3_ [ HH.text "A stream or a Discogs release" ] ]
-          <> map oneRef refs <> [ box, lookFor ]
-
-    -- the albums this one may be the same as, and a search for any other; Join makes the two one album (nothing is
-    -- replaced: a version that does not belong is taken off with × in Versions)
-    sameAsView =
-      let cands = maybe [] _.xcandidates detail
-          joinBtn c =
-            HH.button [ cls "pill", HE.onClick \_ -> JoinAlbum c.cvKey a.albumID
-                      , HP.title "The same album: join them (every version of both)" ] [ HH.text "+ Add" ]
-          name c =
-            [ HH.a [ HP.href "#", HE.onClick \_ -> ShowAlbum c.cvKey, HP.title "Open this album" ]
-                   [ HH.text (c.cvTitle <> " — " <> c.cvArtist) ]
-            , HH.small_ [ HH.text (" " <> c.cvFormat <> (if c.cvReleased == "" then "" else " · " <> S.take 4 c.cvReleased)
-                                   <> (if c.cvHas == "" then "" else " · has " <> c.cvHas <> " (it stays: a second edition)")) ] ]
-          one c =
-            HH.p [ cls "av-file" ] $
-              [ joinBtn c ] <> name c <>
-              [ HH.button [ cls "av-tag av-unlink", HE.onClick \_ -> NotSame a.albumID c.cvKey true
-                          , HP.title "Not the same album: don't suggest it again" ] [ HH.text "×" ]
-              ]
-          hit c = HH.p [ cls "av-file" ] ([ joinBtn c ] <> name c)
-          box =
-            HH.div [ cls "av-streambox" ]
-              [ HH.input [ HP.value state.findQ, HP.placeholder "Find another album: title, artist", HE.onValueInput SetFindQ
-                         , HE.onKeyDown \e -> if KE.key e == "Enter" && S.trim state.findQ /= "" then FindAlbums a.albumID else NowKey
-                         , HP.title "Words of the title and the artist (beginnings are enough)" ]
-              , HH.button [ cls "pill", HP.type_ HP.ButtonButton, HE.onClick \_ -> FindAlbums a.albumID, HP.disabled (S.trim state.findQ == "") ]
-                          [ HH.text "Find" ]
-              ]
-          -- those marked × , small, each with ↺ to suggest it again
-          notSame = maybe [] _.xnotsame detail
-          gone c =
-            HH.p [ cls "av-file av-notsame" ]
-              [ HH.text ("not " <> c.cvTitle <> " — " <> c.cvArtist <> " ")
-              , HH.button [ cls "av-tag", HE.onClick \_ -> NotSame a.albumID c.cvKey false
-                          , HP.title "Suggest it again" ] [ HH.text "↺" ] ]
-      in
-      if detail == Nothing then HH.text "" else
-        HH.div [ cls "av-files" ] ([ HH.h3_ [ HH.text "An album clutter has" ] ] <> map one cands <> map gone notSame <> [ box ] <> map hit state.found)
+          panel title n rows =
+            [ HH.div [ cls "av-group" ] $
+                [ HH.div [ cls "av-group-head" ]
+                    [ HH.span_ ([ HH.b_ [ HH.text title ], HH.text (if n == 0 then "" else if n == 20 then " · the first 20 albums" else " · " <> num n "album") ]
+                                <> (if gone == "" || n == 0 then [] else [ HH.text " · ", HH.span [ cls "av-gone" ] [ HH.text ("Replace takes one in and the gone " <> gone <> " out; its plays stay") ] ]))
+                    , HH.button [ cls "av-linkbtn", HE.onClick \_ -> CloseFind ] [ HH.text "Close" ] ] ]
+                <> rows ]
+          none = [ HH.p [ cls "av-note" ] [ HH.text "Nothing found; try other words." ] ]
+          more f =
+            (if length f.cfHits > 5 && not state.catAll
+               then [ HH.button [ cls "av-linkbtn", HE.onClick \_ -> MoreCat ] [ HH.text (show (length f.cfHits - 5) <> " more") ] ] else [])
+            <> (if not (null f.cfHits) && not (any (\h -> not h.chBarcode) f.cfHits)
+                  then [ HH.button [ cls "av-linkbtn", HP.disabled state.catBusy, HE.onClick \_ -> FindCat state.catSvc a.albumID "all", HP.title "Ask with words too: other editions of this album" ] [ HH.text ("Other versions on " <> svcName state.catSvc) ] ] else [])
+          small' xs = if null xs then [] else [ HH.p [ cls "av-small" ] xs ]
+      in case state.catSvc of
+        "C" -> case state.found of
+          Just cs -> panel "In clutter" (length cs) (if null cs then none else map (clutterHit false) cs)
+          Nothing -> []
+        "" -> []
+        svc -> case state.catF of
+          Nothing -> panel ("Asking " <> svcName svc <> "…") 0 []
+          Just f -> panel (if state.catBusy then "Asking " <> svcName svc <> "…" else "On " <> svcName svc) (length f.cfHits) $
+            if f.cfError /= "" then [ HH.p [ cls "av-note" ] [ HH.text f.cfError ] ]
+            else if null f.cfHits then none
+            else map hit (if state.catAll then f.cfHits else take 5 f.cfHits) <> small' (more f)
 
     -- no cover of its own: the image of its first Discogs reference that has one, as soon as
     -- the references are there (the server shows it on the list cards from then on; a cover

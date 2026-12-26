@@ -235,6 +235,7 @@ type CandV =      { cvKey :: String
                   , cvArtist :: String
                   , cvFormat :: String
                   , cvReleased :: String
+                  , cvCover :: String
                   , cvHas :: String -- the release's present album of that service, "" if none
                   }
 -- /api/curated: a curated tag ("my.piano"), its name ("Piano"), and how many album rows have it
@@ -319,12 +320,12 @@ type State =      { apiUrl :: String
                   , search :: String
                   , searchOpen :: Boolean -- the top bar's loupe opened its box (a list: search it; anywhere: an id)
                   , tagFilter :: String
-                  , streamRef :: String -- the album page's "link a stream" box: T<id>, A<id> or a share link
+                  , addQ :: String -- the box "Add a version": words, an id or a link
+                  , addOwn :: Boolean -- LATB typed or changed it (else it is empty, or holds the words clutter asked with)
                   , refsX :: Maybe (Tuple String (Array RefJ)) -- album id, what its Discogs references say (/api/albumrefq)
-                  , findQ :: String -- the album page's "Same album as…" search box
-                  , found :: Array CandV -- what that search found (/api/albumfind)
-                  , catSvc :: String -- "Find on Tidal" (T) or "Find on Apple Music" (A): the one asked
-                  , catQ :: String -- the words in its box
+                  , found :: Maybe (Array CandV) -- the albums found in clutter (/api/albumfind)
+                  , catSvc :: String -- where was asked last: C clutter, T Tidal, A Apple Music, "" nowhere
+                  , catGone :: String -- the gone edition whose "Find it again" was clicked, "" = none
                   , catF :: Maybe CatFindJ -- what it answered (/api/tidalfind, /api/applefind)
                   , catBusy :: Boolean -- asked, no answer yet
                   , catAll :: Boolean -- all hits, not the first five
@@ -407,7 +408,6 @@ data Action = ToggleSortOrder
             | SetPlayer String -- choose the player ▶ and the transport buttons use
             | DacAsk Boolean -- the chosen player's DAC: true = give it to this player, false = ask who has it
             | UpdateDiscogs
-            | SetStreamRef String
             | LinkStream String -- release id: link the stream named in the box
             | AddRef String String -- album id, a Discogs release or master (address or release/…): it describes the album
             | DropRef String String -- album id, reference ("release/…"): take it off
@@ -444,9 +444,10 @@ data Action = ToggleSortOrder
             | ShowCurated String -- the view of a curated tag: All, focused on that tag
             | ShowSaved (Array (Tuple String Boolean)) -- a saved focus (Never-played vinyl): All, with that focus
             | LoadCurated -- fetch the curated tags and their counts again
-            | SetFindQ String
+            | SetAddQ String
+            | CloseFind -- the hits away
+            | FindAgain String String String -- service, album, its gone edition: ask for one to take its place
             | FindAlbums String -- album: search any album for "Same album as…"
-            | SetCatQ String
             | FindCat String String String -- service (T, A), album: ask its catalogue for it; "", "own" = with the words in the box, "all" = also its other versions, where the barcode found it
             | MoreCat -- all the hits, not the first five
             | AddCat String String String -- album, Tidal or Apple Music album (T…, A…), a gone edition it takes the place of ("" = none)

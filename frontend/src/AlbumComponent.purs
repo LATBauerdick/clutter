@@ -1,16 +1,16 @@
 module AlbumComponent (
-  aComponent, streamLinkId, looksLikeId
+  aComponent
   ) where
 
 import Prelude
 import Data.Newtype (unwrap)
 import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
-import Data.Int (fromString, round)
+import Data.Int (round)
 import Data.Number (fromString) as N
 import Data.Tuple (Tuple(..), fst, snd)
 import Data.Either (Either(..))
 import Data.Map as M
-import Data.String (contains, stripPrefix, length, joinWith, toLower, trim)
+import Data.String (contains, stripPrefix, length, joinWith, trim)
 import Data.String (take, drop, split) as S
 import Data.String.Pattern (Pattern(..), Replacement(..))
 import Data.String.Common (replaceAll)
@@ -26,15 +26,14 @@ import Web.Event.Event as Event
 import Data.Argonaut.Decode (JsonDecodeError, decodeJson, parseJson)
 
 import Types  (Album, NowJ, Player, VersionRef, AlbumJ, AlbumXJ, AlbumTJ, RefJ, CandV, CatFindJ, AlbumsJ, ListenedJ, ReviewJ, State, ParamsJ, AlbumList(..), Action(..), SortOrder(..), View(..), RowRef, pageSize)
-import Data.Array (filter, find, head, last, length, mapMaybe, mapWithIndex, null) as A
-import Data.String.CodeUnits (takeWhile) as CU
-import Data.Foldable (any, all, elem, traverse_)
-import Data.String.CodeUnits (toCharArray)
+import Data.Array (filter, find, head, length, mapMaybe, mapWithIndex, null) as A
+import Data.Foldable (any, elem, traverse_)
 import Data.Set as Set
 import RenderTopMenu (shownAlbums)
-import GetStuff (confirmBox, getUrl, postStrings, getNow, _encodeURIComponent, initHistory, takeOpenParam, pushHistory, historyBack, historyForward, onPopState, onNearBottom, setProgress, isHidden, focusSel, isClamped, saveView, loadView, saveSetting, loadSetting, listenSignal)
+import GetStuff (confirmBox, getUrl, postStrings, getNow, _encodeURIComponent, initHistory, takeOpenParam, pushHistory, historyBack, historyForward, onPopState, onNearBottom, setProgress, isHidden, focusSel, minutesSince, isClamped, saveView, loadView, saveSetting, loadSetting, listenSignal)
 import Render (render)
 import Quality (bestVersion)
+import Links (Added(..), addedOf, looksLikeId, streamLinkId, trackLinkId)
 
 aComponent :: forall query input output m. MonadAff m => State -> H.Component query input output m
 aComponent is =
@@ -43,41 +42,6 @@ aComponent is =
   , render
   , eval: H.mkEval $ H.defaultEval { handleAction = handleAction, initialize = Just LoadNodeName }
   }
-
--- shaped like an album key: D/T/A and digits (a record, a Tidal or an Apple Music album),
--- C and six lower-case letters or digits (an album), J and 32 hex digits (a file album)
--- a pasted stream link → its id, anything else unchanged (the links Collection.parseStreamRef
--- takes on the server): https://tidal.com/album/378695864/u, https://listen.tidal.com/album/…,
--- https://tidal.com/browse/album/…?u, tidal://album/… → T…;
--- https://music.apple.com/us/album/before-the-flood/399275146?i=…, music://…, itunes.apple.com/…/id… → A…;
--- https://www.qobuz.com/us-en/album/<title>/<id>, https://open.qobuz.com/album/<id> → Q…
-streamLinkId :: String -> String
-streamLinkId q =
-  let low = toLower q
-      path = CU.takeWhile (\c -> c /= '?' && c /= '#') q
-      pieces = A.filter (_ /= "") (S.split (Pattern "/") path)
-      isDigit c = c >= '0' && c <= '9'
-      digitsOf = CU.takeWhile isDigit
-      unId p = fromMaybe p (stripPrefix (Pattern "id") p)
-      isAppleId p = unId p /= "" && all isDigit (toCharArray (unId p))
-      tidalParts = S.split (Pattern "album/") path
-  in if contains (Pattern "qobuz.com") low then maybe q ("Q" <> _) (A.last pieces)
-     else if (contains (Pattern "tidal.com") low || S.take 8 low == "tidal://") then
-       case A.last tidalParts of
-         Just rest | A.length tidalParts > 1 && digitsOf rest /= "" -> "T" <> digitsOf rest
-         _ -> q
-     else if contains (Pattern "music.apple.com") low || contains (Pattern "itunes.apple.com") low
-             || S.take 8 low == "music://" then
-       maybe q (\p -> "A" <> unId p) (A.last (A.filter isAppleId pieces))
-     else q
-
--- the id of a Tidal track link (…/track/<id>, no album in it); "" for anything else
-trackLinkId :: String -> String
-trackLinkId q =
-  let parts = S.split (Pattern "track/") q
-      digitsOf = CU.takeWhile (\c -> c >= '0' && c <= '9')
-  in if (contains (Pattern "tidal.com") (toLower q) || S.take 8 (toLower q) == "tidal://") && not (looksLikeId (streamLinkId q)) && A.length parts > 1
-       then maybe "" digitsOf (A.last parts) else ""
 
 -- as streamLinkId; for a Tidal track link the server is asked which album it is on
 resolveLink :: forall o m. MonadAff m => String -> H.HalogenM State Action () o m String
@@ -89,19 +53,6 @@ resolveLink q = case trackLinkId q of
     pure case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String, reqResult :: Int } of
       Right { reqInfo: k, reqResult: 1 } -> k
       _ -> q
-
-looksLikeId :: String -> Boolean
-looksLikeId q = case S.take 1 q of
-  "D" -> digits
-  "T" -> digits
-  "A" -> digits
-  "Q" -> length q > 1 && all (\c -> (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') rest
-  "C" -> (length q == 7 || length q == 9) && all (\c -> (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) rest
-  "J" -> length q == 33 && all (\c -> (c >= 'a' && c <= 'f') || (c >= '0' && c <= '9')) rest
-  _ -> false
-  where
-  rest = toCharArray (S.drop 1 q)
-  digits = length q > 1 && all (\c -> c >= '0' && c <= '9') rest
 
 handleAction :: forall output m. MonadAff m => Action -> H.HalogenM State Action () output m Unit
 handleAction = case _ of
@@ -115,13 +66,9 @@ handleAction = case _ of
     H.liftAff $ Console.logShow f
     let mffs :: M.Map String Boolean
         mffs = M.fromFoldable ffs
-    let doAlter :: Maybe Boolean -> Maybe Boolean
-        doAlter mv = if mv == Nothing
-                          then Just true
-                          else if mv == Just true then Just false
-                                                  else Nothing
+    -- has the tag, has it not, and back; only the × of its chip takes it out (LATB 12-25)
     let nffs :: Array (Tuple String Boolean)
-        nffs = M.toUnfoldable $ M.alter doAlter f mffs
+        nffs = M.toUnfoldable $ M.alter (Just <<< maybe true not) f mffs
     H.modify_ _ { menu { ffs = nffs }}
     updateAlbumList
   SetSort sn -> do
@@ -180,7 +127,7 @@ handleAction = case _ of
       Right { rjInfo: i, rjResult: 1, rjRow: row } -> do
         pushView
         showAgain row
-        H.modify_ _ { notice = Just i, findQ = "", found = [] }
+        H.modify_ _ { notice = Just i }
         handleAction LoadCurated -- the sidebar's counts: two albums are one now
       Right { rjInfo: i } -> H.modify_ _ { notice = Just i }
       Left _ -> H.modify_ _ { notice = Just "Join: no answer" }
@@ -240,10 +187,14 @@ handleAction = case _ of
     case (decodeJson =<< parseJson r) :: Either JsonDecodeError (Array { ctTag :: String, ctName :: String, ctCount :: Int }) of
       Right cs -> H.modify_ _ { curated = cs }
       Left _ -> H.liftAff $ Console.log ("curated: " <> r)
-  SetFindQ s -> H.modify_ _ { findQ = s }
+  -- the box "Add a version": words count as LATB's own once they are typed or changed, so a
+  -- button asks for the album itself while the box is empty or holds what clutter put there
+  SetAddQ s -> H.modify_ _ { addQ = s, addOwn = trim s /= "" }
+  CloseFind -> H.modify_ \st -> st { catSvc = "", catF = Nothing, catBusy = false, catAll = false, catGone = "", found = Nothing, addQ = if st.addOwn then st.addQ else "" }
   FindAlbums aid -> do
     api <- H.gets _.apiUrl
-    q <- H.gets _.findQ
+    q <- H.gets (trim <<< _.addQ)
+    H.modify_ _ { catSvc = "C", catF = Nothing, catAll = false, catGone = "" }
     let enc = replaceAll (Pattern " ") (Replacement "%20")
           <<< replaceAll (Pattern "+") (Replacement "%2B")
           <<< replaceAll (Pattern "&") (Replacement "%26")
@@ -253,24 +204,28 @@ handleAction = case _ of
     r <- H.liftAff $ getUrl (api <> "albumfind/" <> aid <> "?q=" <> enc q)
     case (decodeJson =<< parseJson r) :: Either JsonDecodeError (Array CandV) of
       -- only on the page it was asked from
-      Right cs -> H.modify_ \st -> if map _.albumID st.album /= Just aid then st
-                                   else st { found = cs, notice = if cs == [] then Just ("Nothing found for “" <> q <> "”") else Nothing }
+      Right cs -> H.modify_ \st -> if map _.albumID st.album /= Just aid || st.catSvc /= "C" then st else st { found = Just cs }
       Left _ -> H.modify_ _ { notice = Just "Find: no answer" }
   -- "Find on Tidal", "Find on Apple Music" (docs/tidal-search-plan.md, apple-music-plan.md): a few seconds; the answer counts only on the
   -- page it was asked from
-  SetCatQ s -> H.modify_ _ { catQ = s }
   MoreCat -> H.modify_ _ { catAll = true }
+  -- how "own": with LATB's own words; "": for this album; "all": also its other versions
+  -- "Find it again" in the row of a gone edition: that one is replaced, whichever is on show
+  FindAgain svc aid k -> do
+    H.modify_ _ { catGone = k, addQ = "", addOwn = false }
+    H.liftEffect (focusSel ".av-find-in")
+    handleAction (FindCat svc aid "")
   FindCat svc aid own -> do
     st <- H.get
-    H.modify_ _ { catBusy = true, catAll = false, catSvc = svc, catF = if svc == st.catSvc then st.catF else Nothing, catQ = if svc == st.catSvc then st.catQ else "" }
+    H.modify_ _ { catBusy = true, catAll = false, catSvc = svc, found = Nothing, catF = if svc == st.catSvc then st.catF else Nothing }
     r <- H.liftAff $ getUrl (st.apiUrl <> (if svc == "A" then "applefind/" else "tidalfind/") <> aid <> "?on=" <> _encodeURIComponent st.version
-                             <> (if own == "own" && trim st.catQ /= "" then "&q=" <> _encodeURIComponent (trim st.catQ) else "")
+                             <> (if own == "own" && trim st.addQ /= "" then "&q=" <> _encodeURIComponent (trim st.addQ) else "")
                              <> (if own == "all" then "&all=1" else ""))
     let got = case (decodeJson =<< parseJson r) :: Either JsonDecodeError CatFindJ of
           Right f -> f
           Left _ -> { cfWords: "", cfHits: [], cfError: "no answer" }
     H.modify_ \s -> if map _.albumID s.album /= Just aid || s.catSvc /= svc then s
-                    else s { catBusy = false, catF = Just got, catQ = if got.cfWords == "" then s.catQ else got.cfWords }
+                    else s { catBusy = false, catF = Just got, addQ = if s.addOwn || got.cfWords == "" then s.addQ else got.cfWords }
   -- "+ Add" on a hit: one more version, linked as from the box (nothing is written to Tidal or Apple).
   -- "Replace" for an edition that is gone (LATB 12-25): then that one leaves clutter, its
   -- plays stay with the album -- only once the new one is there
@@ -439,10 +394,20 @@ handleAction = case _ of
               "J" -> "the files"
               "A" -> "the Apple Music version"
               _ -> "this version"
-    ok <- H.liftAff (confirmBox ("Log a play of " <> t <> " now: " <> what <> "?\n\nIt goes into the play log, an Obsidian note and a Day One entry."))
+        dest = "It goes into the play log, an Obsidian note and a Day One entry."
+    -- one logged in the last ten minutes is said first (LATB 12-25: a second click had logged
+    -- an album twice). Asked of the server: the page may be older than that play
+    api <- H.gets _.apiUrl
+    r0 <- H.liftAff $ getUrl (api <> "albumq/" <> key)
+    let lastPlay = case (decodeJson =<< parseJson r0) :: Either JsonDecodeError AlbumJ of
+          Right { album: al } -> fromMaybe "" (A.head al.albumListenedDates)
+          Left _ -> ""
+    ago <- H.liftEffect (minutesSince lastPlay)
+    ok <- H.liftAff (confirmBox (if ago >= 0 && ago < 10
+            then "Already logged at " <> S.take 5 (S.drop 11 lastPlay) <> ". Log a second play of " <> t <> "?\n\n" <> dest
+            else "Log a play of " <> t <> " now: " <> what <> "?\n\n" <> dest))
     when ok do
       H.modify_ _ { notice = Just "Logging the play…" }
-      api <- H.gets _.apiUrl
       r <- H.liftAff $ getUrl (api <> "albump/" <> key)
       case (decodeJson =<< parseJson r) :: Either JsonDecodeError AlbumJ of
         Right _ -> do
@@ -594,7 +559,6 @@ handleAction = case _ of
     H.modify_ _ { notice = Just msg, listName = alist, loading = true, menu { ln = fromMaybe "Nothing" <<< unwrap $ alist } }
     updateAlbumList
 
-  SetStreamRef s -> H.modify_ _ { streamRef = s }
   -- a Discogs release or master describes the album (not owned): the backend appends a ref
   -- line to the collection log and answers with the album's row
   AddRef aid ref -> do
@@ -603,7 +567,7 @@ handleAction = case _ of
     case (decodeJson =<< parseJson r) :: Either JsonDecodeError { rjInfo :: String, rjResult :: Int, rjRow :: String } of
       Right { rjInfo: i, rjResult: 1, rjRow: row } -> do
         showAgain row
-        H.modify_ _ { notice = Just i, streamRef = "" }
+        H.modify_ _ { notice = Just i, addQ = "", addOwn = false }
       Right { rjInfo: i } -> H.modify_ _ { notice = Just i }
       Left _ -> H.modify_ _ { notice = Just "Discogs: no answer" }
   DropRef aid ref -> do
@@ -623,31 +587,19 @@ handleAction = case _ of
   -- share link; the backend parses it and appends the link to the collection log); a
   -- Discogs address there is a reference (AddRef)
   LinkStream aid -> do
-   ref0 <- H.gets _.streamRef
-   let low = toLower (trim ref0)
-       -- D<id> (r<id>) a release, m<id> a master; "release/…", "master/…"; a discogs.com
-       -- address; the code Discogs shows on a page, "[r123]" / "[m456]", also as "D[r123]"
-       bare = replaceAll (Pattern "[") (Replacement "") (replaceAll (Pattern "]") (Replacement "") (replaceAll (Pattern " ") (Replacement "") low))
-       code = if S.take 2 bare == "dr" || S.take 2 bare == "dm" then S.drop 1 bare else bare
-       short = (S.take 1 code == "d" || S.take 1 code == "r" || S.take 1 code == "m") && isJust (fromString (S.drop 1 code))
-   if contains (Pattern "discogs") low || S.take 8 low == "release/" || S.take 7 low == "master/" || short
-     then handleAction (AddRef aid (if short then code else ref0)) else do
-    api <- H.gets _.apiUrl
-    ref <- H.gets _.streamRef
-    let enc = replaceAll (Pattern " ") (Replacement "%20")
-          <<< replaceAll (Pattern "+") (Replacement "%2B")
-          <<< replaceAll (Pattern "=") (Replacement "%3D")
-          <<< replaceAll (Pattern "&") (Replacement "%26")
-          <<< replaceAll (Pattern "#") (Replacement "%23")
-          <<< replaceAll (Pattern "?") (Replacement "%3F")
-          <<< replaceAll (Pattern "%") (Replacement "%25")
-    r <- H.liftAff $ getUrl (api <> "albumstream/" <> aid <> "?ref=" <> enc ref <> "&op=link")
-    case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String, reqResult :: Int } of
-      Right { reqInfo: i, reqResult: 1 } -> do
-        showAgain aid
-        H.modify_ _ { notice = Just i, streamRef = "" }
-      Right { reqInfo: i } -> H.modify_ _ { notice = Just i }
-      Left _ -> H.modify_ _ { notice = Just "Link: no answer" }
+   ref0 <- H.gets _.addQ
+   case addedOf ref0 of
+    Reference ref -> handleAction (AddRef aid ref)
+    Stream ref -> do
+     api <- H.gets _.apiUrl
+     r <- H.liftAff $ getUrl (api <> "albumstream/" <> aid <> "?ref=" <> _encodeURIComponent ref <> "&op=link")
+     case (decodeJson =<< parseJson r) :: Either JsonDecodeError { reqInfo :: String, reqResult :: Int } of
+       Right { reqInfo: i, reqResult: 1 } -> do
+         showAgain aid
+         H.modify_ _ { notice = Just i, addQ = "", addOwn = false }
+       Right { reqInfo: i } -> H.modify_ _ { notice = Just i }
+       Left _ -> H.modify_ _ { notice = Just "Link: no answer" }
+    _ -> pure unit
   -- the keep mark: the backend appends it to the collection log and re-tags the album;
   -- the page stays, with the album as it now is
   KeepAlbum aid value -> do
@@ -951,7 +903,7 @@ handleAction = case _ of
     -- drawn again); "" lets the page choose (loadDetail)
     showAlbumAt :: forall output' m'. MonadAff m' => String -> String -> H.HalogenM State Action () output' m' Unit
     showAlbumAt at aid = do
-      H.modify_ _ { album = Nothing, albumX = Nothing, albumT = Nothing, aboutT = Nothing, aboutOpen = false, aboutLong = false, version = "", loading = true, listName = AlbumList Nothing, nodeMsg = Nothing, findQ = "", found = [], streamRef = "", catSvc = "", catQ = "", catF = Nothing, catBusy = false, catAll = false }
+      H.modify_ _ { album = Nothing, albumX = Nothing, albumT = Nothing, aboutT = Nothing, aboutOpen = false, aboutLong = false, version = "", loading = true, listName = AlbumList Nothing, nodeMsg = Nothing, addQ = "", addOwn = false, catGone = "", found = Nothing, catSvc = "", catF = Nothing, catBusy = false, catAll = false }
       now <- H.liftAff getNow
       api <- H.gets _.apiUrl
       r <- H.liftAff $ getUrl (api <> "albumq/" <> aid)

@@ -11,6 +11,7 @@ module GetStuff ( confirmBox
                 , onPopState
                 , onNearBottom
                 , focusSel
+                , minutesSince
                 , isClamped
                 , saveView
                 , saveSetting
@@ -71,6 +72,9 @@ foreign import onPopState :: (Int -> Effect Unit) -> Effect Unit
 foreign import onNearBottom :: Effect Unit -> Effect Unit
 -- focus the first element matching a CSS selector, once it is drawn
 foreign import focusSel :: String -> Effect Unit
+
+-- whole minutes since a time in the play log; -1 if it is none
+foreign import minutesSince :: String -> Effect Int
 
 -- is the element (a CSS selector) cut off by its line clamp?
 foreign import isClamped :: String -> Effect Boolean

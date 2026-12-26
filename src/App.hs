@@ -363,6 +363,7 @@ data CandV = CandV
   , cvArtist :: Text
   , cvFormat :: Text
   , cvReleased :: Text
+  , cvCover :: Text
   , cvHas :: Text -- for a stream album: the album of that service the release has now ("T235035298"), "" if none
   }
   deriving (Show, Generic)
@@ -1168,7 +1169,7 @@ clutterServer sd =
                   , vePlace = placeOf k b
                   , veStorage = st
                   }
-        candV b = CandV{cvKey = albumID b, cvTitle = albumTitle b, cvArtist = albumArtist b, cvFormat = if isFileKey (albumID b) then "Files" <> (let st = storageOf b in if T.null st then "" else " · " <> st) else albumFormat b, cvReleased = albumReleased b, cvHas = ""}
+        candV b = CandV{cvKey = albumID b, cvTitle = albumTitle b, cvArtist = albumArtist b, cvFormat = if isFileKey (albumID b) then "Files" <> (let st = storageOf b in if T.null st then "" else " · " <> st) else albumFormat b, cvReleased = albumReleased b, cvCover = albumCover b, cvHas = ""}
         -- the albums marked "not the same album" (×)
         excl = M.findWithDefault [] (nameOf ly i) (lyNotSame ly)
         heldFacts = map (factsNow . fst) held
@@ -1312,7 +1313,7 @@ clutterServer sd =
     | hidden (albumID a) = []
     | otherwise =
         take 8 . ordNubOn cvKey $
-          [ CandV{cvKey = albumID b, cvTitle = albumTitle b, cvArtist = albumArtist b, cvFormat = albumFormat b, cvReleased = albumReleased b, cvHas = has b}
+          [ CandV{cvKey = albumID b, cvTitle = albumTitle b, cvArtist = albumArtist b, cvFormat = albumFormat b, cvReleased = albumReleased b, cvCover = albumCover b, cvHas = has b}
           | b <- referenced <> map snd (take 8 (sortOn (Down . fst) scored))
           ]
    where
@@ -1816,7 +1817,7 @@ clutterServer sd =
         ws = filter (\w -> TX.length w > 1 || TX.all Ch.isDigit w) (norm (fromMaybe "" mq))
         me = nameAny ly i
         hit b = let tw = norm (albumTitle b <> " " <> albumArtist b) in all (\w -> any (w `TX.isPrefixOf`) tw) ws
-        candOf b = CandV{cvKey = albumID b, cvTitle = albumTitle b, cvArtist = albumArtist b, cvFormat = albumFormat b, cvReleased = albumReleased b, cvHas = ""}
+        candOf b = CandV{cvKey = albumID b, cvTitle = albumTitle b, cvArtist = albumArtist b, cvFormat = albumFormat b, cvReleased = albumReleased b, cvCover = albumCover b, cvHas = ""}
     pure $
       if null ws
         then []
@@ -1944,7 +1945,7 @@ clutterServer sd =
               k <- parseKey (col r "match")
               let k' = fromMaybe k (holderOf k)
               b <- M.lookup k' am
-              pure CandV{cvKey = k', cvTitle = albumTitle b, cvArtist = albumArtist b, cvFormat = albumFormat b, cvReleased = albumReleased b, cvHas = ""}
+              pure CandV{cvKey = k', cvTitle = albumTitle b, cvArtist = albumArtist b, cvFormat = albumFormat b, cvReleased = albumReleased b, cvCover = albumCover b, cvHas = ""}
             why r = case (col r "grade", col r "flag") of
               ("sure", f) -> f <> " fit — the inventory chose one"
               ("likely", "") -> "the artist differs a little"

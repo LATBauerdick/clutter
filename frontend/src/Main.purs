@@ -82,12 +82,12 @@ initialState = do -- should eventually be saved in preferences
         , search: ""
         , searchOpen: false
         , tagFilter: ""
-        , streamRef: ""
+        , addQ: ""
+        , addOwn: false
         , refsX: Nothing
-        , findQ: ""
-        , found: []
+        , found: Nothing
+        , catGone: ""
         , catSvc: ""
-        , catQ: ""
         , catF: Nothing
         , catBusy: false
         , catAll: false

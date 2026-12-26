@@ -359,13 +359,13 @@ renderTools state =
   -- a tag of the focus: a click on its name flips has / has not, × takes it out
   chip (Tuple t on) =
     HH.span [ cls (if on then "chipf" else "chipf chipf-not") ]
-      [ HH.button [ HE.onClick \_ -> ToggleFocus t, HP.title (if on then "Albums with this tag — click: without it" else "Albums without this tag — click: take it out") ]
+      [ HH.button [ HE.onClick \_ -> ToggleFocus t, HP.title (if on then "Albums with this tag — click: without it" else "Albums without this tag — click: with it") ]
                   [ HH.text ((if on then "#" else "− #") <> t) ]
       , HH.button [ HE.onClick \_ -> SetFocus (filter (\x -> fst x /= t) ffs), HP.title "Take it out" ] [ HH.text "×" ]
       ]
 
   -- the tags by their prefix (genre., format., played., …); those without one are the
-  -- Discogs styles. Click: has the tag, again: has not, again: off.
+  -- Discogs styles. Click: has the tag, again: has not, and back; × on its chip takes it out.
   tags = state.menu.params.msts
   tf = S.toLower (S.trim state.tagFilter)
   shown = if tf == "" then tags else filter (\t -> S.contains (Pattern tf) (S.toLower t)) tags
@@ -387,4 +387,4 @@ renderTools state =
     [ HH.input [ cls "search", HP.placeholder "Filter the tags", HP.value state.tagFilter, HE.onValueInput SetTagFilter ] ]
     <> (prefixes >>= \p -> section p (filter (\t -> prefix t == p) shown))
     <> section "styles" (filter (\t -> prefix t == "") shown)
-    <> [ HH.p [ cls "pop-note" ] [ HH.text "Click: has the tag · again: has not · again: off" ] ]
+    <> [ HH.p [ cls "pop-note" ] [ HH.text "Click: has the tag · again: has not · × above: take it out" ] ]
