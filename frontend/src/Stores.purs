@@ -5,7 +5,7 @@ module Stores (storeName, filesLabel, listTitle, tagText, workOf) where
 
 import Prelude
 
-import Data.Array (find)
+import Data.Array (any, find)
 import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Data.String (drop, indexOf, stripPrefix, take) as S
 import Data.String.Pattern (Pattern(..))
@@ -25,11 +25,17 @@ after p state t = case S.stripPrefix (Pattern p) t of
 filesLabel :: State -> String -> String
 filesLabel = after "Files · "
 
--- a list's name: "Server imspl"
+-- a list's name as the page writes it: "Server hirez" -> "Files · Hi-Res", "Server imspl" (a
+-- store sorted by work) -> "Manzoni", "Discogs" -> "Records" (LATB 12-27)
 listTitle :: State -> String -> String
 listTitle state t = case workOf t of
   Just w -> storeName state w.store <> ": " <> w.work
-  Nothing -> after "Server " state t
+  Nothing -> case S.stripPrefix (Pattern "Server ") t of
+    Just n | any (\l -> map _.store (workOf l) == Just n) state.menu.params.mlistNames -> storeName state n
+           | otherwise -> "Files · " <> storeName state n
+    Nothing | t == "Server" -> "Files"
+            | t == "Discogs" -> "Records"
+            | otherwise -> t
 
 -- a list of one work of a store that is sorted by work: "Server imspl: Puccini - Tosca"
 workOf :: String -> Maybe { store :: String, work :: String }

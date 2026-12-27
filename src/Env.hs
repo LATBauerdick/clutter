@@ -120,6 +120,8 @@ envUpdateMenuParams = do
         ("Listened" : map ("Listened " <>) (listenedYears (plays envr)))
           -- read off the collection.* tags (Provider.memberList), not stored lists
           <> ["Collection", "New Arrivals", "Inbox"]
+          -- the records that are in no place list (LATB 2026-12-27)
+          <> ["No place" | M.member "Discogs" (listNames envr)]
           -- the file server: everything, and one list per storage location
           <> (if null storages then [] else "Server" : map ("Server " <>) storages)
           -- a store sorted by work: a list per work ("Server <store>: <work>")
@@ -512,6 +514,12 @@ getList' ln = case listenedName ln of
         now <- liftIO getCurrentTime
         later <- liftIO readTidalLater
         withLayer (arrivalsList later (toText (formatTime defaultTimeLocale "%Y-%m-%d" (addUTCTime (negate (60 * 86400)) now))))
+    | ln == "No place" -> do
+        rs <- getDiscogsList "Discogs"
+        lcs <- asks locsR >>= readIORef
+        -- newest first; a place written in the Discogs Location field ("Elsa") counts as one
+        let placed am k = M.member k lcs || maybe False (not . TX.null . TX.strip) (M.lookup k am >>= albumLocation)
+        withLayer (\_ am -> V.fromList . sortOn (Down . fmap albumAdded . (`M.lookup` am)) . filter (\k -> M.member k am && not (placed am k)) $ V.toList rs)
     | ln == "All" -> withLayer allList
     | ln == "Tidal" -> withLayer tidalList
     | ln == "Apple Music" -> withLayer appleList

@@ -124,8 +124,6 @@ pLocList n = case viaNonEmpty head . words $ n of
   Just "Box" -> True
   Just "Cube" -> True
   Just "Shelf" -> True
-  Just "Incoming" -> True
-  Just "Lost&Found" -> True
   _ -> False
 
 type AppM = ReaderT Env Handler

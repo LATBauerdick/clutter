@@ -357,7 +357,9 @@ body { margin: 0; }
 }
 .brand { font-family: Georgia, serif; font-weight: 600; font-size: 22px; padding: 2px 12px 6px 12px; }
 .brand i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: #ff7000; margin-right: 8px; }
-.side h4 { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: #6b6b70; margin: 18px 0 4px 12px; font-weight: 600; }
+/* headings stand out, folds and lists look alike and their names align (LATB 12-27): a fold's
+   name begins after its triangle (12 + 17px), and so does a list's */
+.side h4 { font-size: 12px; letter-spacing: .09em; text-transform: uppercase; color: #1d1d1f; margin: 24px 0 6px 12px; font-weight: 700; }
 .nav-item {
   display: block;
   width: 100%;
@@ -374,12 +376,13 @@ body { margin: 0; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.side .nav-item { padding-left: 29px; }
 .nav-item:hover { background: rgba(127, 127, 127, .14); }
 .nav-item.nav-on { background: #e9ebfa; color: #5b5bd6; font-weight: 600; }
-.side details { margin-top: 6px; }
-.side summary { list-style: none; cursor: pointer; padding: 6px 12px; border-radius: 7px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: #6b6b70; font-weight: 600; }
+.side details { margin: 0; }
+.side summary { list-style: none; cursor: pointer; padding: 6px 12px; border-radius: 7px; font-size: 14px; color: #1d1d1f; font-weight: 400; }
 .side summary:hover { background: rgba(127, 127, 127, .14); }
-.side details .nav-item, .nav-folded .nav-item { padding-left: 24px; }
+.side details .nav-item, .side .nav-folded .nav-item { padding-left: 45px; }
 /* a fold that the app opens (Listened): looks like the <details> ones */
 .nav-fold {
   display: block;
@@ -387,20 +390,18 @@ body { margin: 0; }
   text-align: left;
   border: 0;
   background: transparent;
-  margin-top: 6px;
+  margin: 0;
   padding: 6px 12px;
   border-radius: 7px;
   font-family: inherit;
-  font-size: 11px;
-  letter-spacing: .08em;
-  text-transform: uppercase;
-  color: #6b6b70;
-  font-weight: 600;
+  font-size: 14px;
+  color: #1d1d1f;
+  font-weight: 400;
   cursor: pointer;
 }
 .nav-fold:hover { background: rgba(127, 127, 127, .14); }
 /* closed, with one of its lists on show */
-.nav-fold.nav-fold-on { background: #e9ebfa; color: #5b5bd6; }
+.nav-fold.nav-fold-on { background: #e9ebfa; color: #5b5bd6; font-weight: 600; }
 /* one triangle for both kinds of fold */
 .side summary::-webkit-details-marker { display: none; }
 .nav-fold::before, .side summary::before { content: "▸"; display: inline-block; width: 17px; font-size: 14px; line-height: 1; }

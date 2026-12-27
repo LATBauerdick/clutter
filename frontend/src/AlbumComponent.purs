@@ -25,7 +25,7 @@ import Web.Event.Event as Event
 
 import Data.Argonaut.Decode (JsonDecodeError, decodeJson, parseJson)
 
-import Music (musicOf, withMusic)
+import Music (musicOf, otherList, withMusic)
 import Stores (workOf)
 import Types  (Album, Curated, NowJ, Player, VersionRef, AlbumJ, AlbumXJ, AlbumTJ, RefJ, CandV, CatFindJ, AlbumsJ, ListenedJ, ReviewJ, State, ParamsJ, AlbumList(..), Action(..), SortOrder(..), View(..), RowRef, pageSize)
 import Data.Array (filter, find, head, length, mapMaybe, mapWithIndex, null) as A
@@ -279,6 +279,15 @@ handleAction = case _ of
 
   TogglePop p -> H.modify_ \st -> st { menuOpen = if st.menuOpen == Just p then Nothing else Just p }
   ClosePops -> H.modify_ _ { menuOpen = Nothing, sideOpen = false }
+  StreamingClick -> do
+    st <- H.get
+    let services = A.filter (\n -> n == "Tidal" || n == "Apple Music") st.menu.params.mlistNames
+    if maybe false (\n -> elem n services) (unwrap st.listName)
+      then H.modify_ _ { listenedOpen = not st.listenedOpen }
+      else do
+        last' <- H.liftEffect (loadSetting "clutter.stream")
+        H.modify_ _ { listenedOpen = true }
+        handleAction (ShowList (AlbumList (Just (if elem last' services then last' else "Tidal"))))
   StoreClick whole -> do
     st <- H.get
     if unwrap st.listName == Just whole
@@ -353,8 +362,9 @@ handleAction = case _ of
 
   ShowListSort alist sn so -> do
     pushView
+    st <- H.get
     H.modify_ _ { sortKept = Nothing }
-    H.modify_ _ { listName = alist, loading = true, menu { ln = fromMaybe "Nothing" <<< unwrap $ alist, sso = so, sortName = sn } }
+    H.modify_ _ { listName = alist, loading = true, menu { ln = fromMaybe "Nothing" <<< unwrap $ alist, ffs = if unwrap alist == Just st.menu.ln then st.menu.ffs else otherList st, sso = so, sortName = sn } }
     updateAlbumList
   ShowSent aid -> do
     -- asked first, as in the loupe's box: what is on show stays if there is no such album.
@@ -382,8 +392,14 @@ handleAction = case _ of
         H.modify_ _ { albumList = ls }
   ShowList alist -> do
     pushView
-    adjustSort (fromMaybe "Nothing" <<< unwrap $ alist)
-    H.modify_ _ { listName = alist, loading = true, menu { ln = fromMaybe "Nothing" <<< unwrap $ alist } }
+    let ln = fromMaybe "Nothing" (unwrap alist)
+    adjustSort ln
+    -- another list starts without the focus (until 12-27 it went along, and was overlooked);
+    -- only the Music menu's choice stays, which its button always shows (LATB 12-27)
+    st <- H.get
+    let ffs = if ln == st.menu.ln then st.menu.ffs else otherList st
+    when (ln == "Tidal" || ln == "Apple Music") $ H.liftEffect (saveSetting "clutter.stream" ln)
+    H.modify_ _ { listName = alist, loading = true, menu { ln = ln, ffs = ffs } }
     updateAlbumList
   ShowSaved ffs -> do
     pushView

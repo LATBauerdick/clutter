@@ -51,36 +51,29 @@ savedFocuses =
   [ { name: "Never-played vinyl", tip: "All albums never played, on vinyl"
     , ffs: [ Tuple "played.never" true, Tuple "format.vinyl" true ] } ]
 
--- the sidebar: collection lists, then folds: my tags, the play log, the server, the records
--- (cubes and shelves) and the other locations. A drawer on a narrow screen. The genre
--- folders are gone (2026-11-27): the curated tags replaced them.
+-- the sidebar: the Library's lists, the sources (Streaming, Records with their places,
+-- Files, a store sorted by work), then the tags and the play log. A drawer on a narrow
+-- screen. The genre folders are gone (2026-11-27): the curated tags replaced them.
 renderSide :: forall m. State -> H.ComponentHTML Action () m
 renderSide state =
   HH.div [ cls (if state.sideOpen then "side side-open" else "side") ] $
     [ HH.div [ cls "brand" ] [ HH.i_ [], HH.text "clutter" ] ]
-    <> [ HH.h4_ [ HH.text "Library" ] ]
-    -- (a store sorted by work stands below the Inbox, LATB 12-27)
-    <> (library >>= \n -> [ item n ] <> (if n == "Inbox" then workFolds else []))
-    <> savedViews
-    <> myTagsFold
+    -- first what LATB says of the albums, then where the music is, then his tags and the plays
+    -- (LATB 12-27)
+    <> group "Library" [ "All", "Collection", "New Arrivals", "Inbox" ]
+    <> [ HH.h4_ [ HH.text "Sources" ] ]
+    <> streamingFold
+    <> recordsFold
+    <> filesFold
+    <> workFolds
+    <> [ HH.h4_ [ HH.text "Tags and plays" ] ]
+    <> tagsFold
     <> listenedFold
-    <> serverFold
-    <> fold "Records" (cubes <> shelves)
-    <> fold "Boxes and more" otherLocs
   where
   names = state.menu.params.mlistNames
   locs = state.menu.params.mlocNames
   isListened n = S.take 8 n == "Listened"
   listened = filter isListened names
-  -- What is not the play log is told apart by the tags: a Discogs collection folder has a
-  -- "folder.<name>" tag; a folder named after a medium (CD, CDR, Files, Streaming) also has a
-  -- "format.<name>" tag, a genre folder (Piano, Pop, …) does not. The rest are the built-in
-  -- collections and the Discogs lists, which the sidebar no longer shows (curated tags
-  -- replaced them, 2026-11-27).
-  tags = state.menu.params.msts
-  isFolder n = elem ("folder." <> S.toLower n) tags
-  isMedium n = elem ("format." <> S.toLower n) tags
-  builtIn n = elem n [ "Collection", "New Arrivals", "Inbox", "All", "Discogs", "Tidal", "Apple Music" ]
   -- the file albums on the server (Jellyfin): "Server" is all of them, "Server <name>" a
   -- storage location
   isServer n = n == "Server" || S.take 7 n == "Server "
@@ -88,8 +81,6 @@ renderSide state =
   works = mapMaybe (\n -> workOf n <#> \w -> { n, store: w.store, work: w.work }) (filter isServer names)
   workStores = nub (map _.store works)
   server = filter (\n -> isServer n && workOf n == Nothing && not (elem (S.drop 7 n) workStores)) names
-  rest = filter (\n -> not (isListened n) && not (isServer n)) names
-  library = filter (\n -> builtIn n || (isFolder n && isMedium n)) rest
   firstWord n = fromMaybe "" (head (S.split (Pattern " ") n))
   shelves = filter (\n -> firstWord n == "Shelf") locs
   cubes = filter (\n -> firstWord n == "Cube") locs
@@ -100,7 +91,8 @@ renderSide state =
     HH.button [ cls (if n == current && not (any onTag (filter (\c -> c.ctMenu /= Just true) state.curated)) && not (any onSaved saved) then "nav-item nav-on" else "nav-item")
               , HE.onClick \_ -> ShowList (AlbumList (Just n)) ]
               [ HH.text n ]
-  -- saved focuses, under the Library: All with that focus; lit while it is on show
+  group title ns = [ HH.h4_ [ HH.text title ] ] <> map item (filter (\n -> elem n names) ns)
+  -- saved focuses, among the tags: All with that focus; lit while it is on show
   saved = savedFocuses
   onSaved s = inList state && state.menu.ln == "All" && otherFocus state == s.ffs
   savedViews = map (\s -> HH.button [ cls (if onSaved s then "nav-item nav-on" else "nav-item")
@@ -109,21 +101,21 @@ renderSide state =
   -- the curated tags as views (album layer, slice 5): All, focused on the tag; a tag no
   -- album has yet (my.vocal) is listed with 0. Folded, open while one of them is on show.
   onTag c = inList state && state.menu.ln == "All" && (if c.ctMenu == Just true then state.menu.ffs else otherFocus state) == [ Tuple c.ctTag true ]
-  myTagsFold =
+  tagsFold =
     if null state.curated then [] else
-      [ HH.details (if any onTag (filter (\c -> c.ctMenu /= Just true) state.curated) then [ HP.attr (HH.AttrName "open") "" ] else [])
-          ([ HH.summary_ [ HH.text "My tags" ] ]
+      [ HH.details (if any onTag (filter (\c -> c.ctMenu /= Just true) state.curated) || any onSaved saved then [ HP.attr (HH.AttrName "open") "" ] else [])
+          ([ HH.summary_ [ HH.text "Tags" ] ]
            <> map (\c -> HH.button [ cls (if onTag c then "nav-item nav-on" else "nav-item")
                                    , HE.onClick \_ -> ShowCurated c.ctTag
                                    , HP.title (show c.ctCount <> " albums tagged " <> c.ctName) ]
                                    [ HH.text c.ctName, HH.small [ cls "nav-count" ] [ HH.text (" " <> show c.ctCount) ] ])
-                  state.curated)
+                  state.curated
+           <> savedViews)
       ]
   -- (a tag of the Music menu lights up beside All: it is All with that choice in the toolbar)
   -- the play log, folded: a click on "Listened" shows this year's plays (the newest year in
   -- the log) and opens the fold; a click while a Listened list is on show closes or opens it,
-  -- and closed it is blue, since the list on show is one of its own. Inside, every year and
-  -- "All years". Not a <details>, whose own toggle would undo ours.
+  -- and closed it is blue, since the list on show is one of its own. Inside, every year. Not a <details>, whose own toggle would undo ours.
   onListened = elem current listened
   listenedShown = onListened && state.listenedOpen
   years = sort (filter (\n -> n /= "Listened") listened)
@@ -139,43 +131,51 @@ renderSide state =
       ]
       <> (if listenedShown
             then [ HH.div [ cls "nav-folded" ]
-                     ( map (\n -> itemAs (S.drop 9 n) n) (reverse years)
-                       <> (if elem "Listened" listened then [ itemAs "All years" "Listened" ] else []) ) ]
+                     (map (\n -> itemAs (S.drop 9 n) n) (reverse years)) ]
             else [])
   itemAs label n =
     HH.button [ cls (if n == current then "nav-item nav-on" else "nav-item")
               , HE.onClick \_ -> ShowList (AlbumList (Just n)) ]
               [ HH.text label ]
-  workFolds = workStores >>= \s ->
-    let mine = filter (\w -> w.store == s) works
-        whole = "Server " <> s
-        -- like Listened (LATB 12-27): a click shows the whole store and opens the fold, a click
-        -- while it is on show closes or opens it; open while one of the works is on show
-        on = current == whole
-        shown = (on && state.listenedOpen) || elem current (map _.n mine) in
-      [ HH.button [ cls ("nav-fold" <> (if shown then " nav-fold-open" else "") <> (if on then " nav-fold-on" else ""))
-                  , HE.onClick \_ -> StoreClick whole
-                  , HP.title (if on then storeName state s else "Show all of " <> storeName state s) ]
-                  [ HH.text (storeName state s) ] ]
-      <> (if shown then [ HH.div [ cls "nav-folded" ] (map (\w -> itemAs w.work w.n) mine) ] else [])
-  serverFold =
-    if null server then [] else
-      [ HH.details (if elem current server then [ HP.attr (HH.AttrName "open") "" ] else [])
-          ([ HH.summary_ [ HH.text "On the server" ] ]
-           <> map (\n -> itemAs (if n == "Server" then "Everything" else storeName state (S.drop 7 n)) n)
-                  (sortWith (\n -> if n == "Server" then "" else S.toLower (storeName state (S.drop 7 n))) server)
+  -- a source with lists of its own, like Listened (LATB 12-27): a click shows all of it and
+  -- opens the fold, a click while it is on show closes or opens it; open while one of its
+  -- lists is on show
+  source title whole more inside =
+    let on = current == whole
+        shown = (on && state.listenedOpen) || more
+    in [ HH.button [ cls ("nav-fold" <> (if shown then " nav-fold-open" else "") <> (if on then " nav-fold-on" else ""))
+                   , HE.onClick \_ -> StoreClick whole
+                   , HP.title (if on then title else "Show all of " <> title) ]
+                   [ HH.text title ] ]
+       <> (if shown then [ HH.div [ cls "nav-folded" ] inside ] else [])
+  -- the streaming services: which one is a detail, like the player (LATB 12-27)
+  streamingFold =
+    let ls = filter (\n -> elem n names) [ "Tidal", "Apple Music" ]
+        on = elem current ls
+        shown = on && state.listenedOpen
+    in if null ls then [] else
+      [ HH.button [ cls (if shown then "nav-fold nav-fold-open" else if on then "nav-fold nav-fold-on" else "nav-fold")
+                  , HE.onClick \_ -> StreamingClick
+                  , HP.title (if on then current else "Show the streaming albums") ]
+                  [ HH.text "Streaming" ] ]
+      <> (if shown then [ HH.div [ cls "nav-folded" ] (map item ls) ] else [])
+  -- what LATB owns on disc (all of Discogs), by place; the media are in the Music menu (CDs)
+  recordsFold =
+    let ls = cubes <> shelves <> sortWith (\n -> if n == "Box CDs" then 0 else 1) otherLocs <> filter (_ == "No place") names
+    in if elem "Discogs" names then source "Records" "Discogs" (elem current ls) (map item ls) else []
+  filesFold =
+    let ls = sortWith (\n -> S.toLower (storeName state (S.drop 7 n))) (filter (_ /= "Server") server)
+    in if null server then [] else
+         source "Files" "Server" (elem current ls || state.review /= Nothing) $
+           map (\n -> itemAs (storeName state (S.drop 7 n)) n) ls
            -- the review of the inventory's matches that were not linked for sure
            <> [ HH.button [ cls (if state.review /= Nothing then "nav-item nav-on" else "nav-item")
                           , HE.onClick \_ -> ShowReview
                           , HP.title "File albums that may be versions of albums in clutter: link or pass" ]
-                          [ HH.text "Unsure matches" ] ])
-      ]
-  -- folded; open when the list on show is in it
-  fold title ns =
-    if null ns then [] else
-      [ HH.details (if elem current ns then [ HP.attr (HH.AttrName "open") "" ] else [])
-          ([ HH.summary_ [ HH.text title ] ] <> map item ns)
-      ]
+                          [ HH.text "Unsure matches" ] ]
+  workFolds = workStores >>= \s ->
+    let mine = filter (\w -> w.store == s) works
+    in source (storeName state s) ("Server " <> s) (elem current (map _.n mine)) (map (\w -> itemAs w.work w.n) mine)
 
 -- the top bar: ☰ (narrow screens), ‹ ›, what is on show, search in the list, the player, ⋯
 renderTop :: forall m. State -> H.ComponentHTML Action () m
@@ -317,7 +317,7 @@ rowsNoun state k =
      else if ln == "Apple Music" then (if one then "Apple Music album" else "Apple Music albums")
      else if ln == "Server" || S.take 7 ln == "Server " then (if one then "file album" else "file albums")
      else if S.take 8 ln == "Listened" then (if one then "play" else "plays")
-     else if ln == "Discogs" || isMedium || elem ln state.menu.params.mlocNames || elem firstWord [ "Shelf", "Cube" ]
+     else if ln == "Discogs" || ln == "No place" || isMedium || elem ln state.menu.params.mlocNames || elem firstWord [ "Shelf", "Cube" ]
        then (if one then "record" else "records")
      else (if one then "album" else "albums")
 
@@ -380,7 +380,7 @@ renderTools state =
   ffs = state.menu.ffs
   others = otherFocus state
   music = musicOf state
-  -- The focus goes along from list to list and over a reload, and was overlooked several
+  -- The focus stays over a reload (until 12-27 also from list to list) and was overlooked several
   -- times: albums seemed to be lost (LATB, 2026-12-23). So the toolbar is orange while it hides some.
   -- Not on a view of the sidebar that is a focus itself (My tags, a saved focus).
   -- Nor for the Music menu alone: its button says so, and it may stay on for days.

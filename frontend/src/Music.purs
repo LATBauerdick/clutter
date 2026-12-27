@@ -2,12 +2,12 @@
 -- (Classical, Opera, Jazz), or everything without one (Non-classical). Which ones is said in
 -- the server's curated-tags.json ("menu", "not"). The choice is a tag of the focus, so it goes
 -- along from list to list; the menu's button tells it, not a chip.
-module Music (musicChoices, musicOf, withMusic, otherFocus) where
+module Music (musicChoices, musicOf, withMusic, otherFocus, otherList) where
 
 import Prelude
 
 import Data.Array (concatMap, filter, find)
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Data.Tuple (Tuple(..), fst)
 
 import Types (State)
@@ -33,6 +33,10 @@ otherFocus :: State -> Focus
 otherFocus state = case musicOf state of
   Just c -> filter (_ /= c.f) state.menu.ffs
   Nothing -> state.menu.ffs
+
+-- the focus another list starts with: the choice alone
+otherList :: State -> Focus
+otherList state = maybe [] (\c -> [ c.f ]) (musicOf state)
 
 -- the focus with another choice (Nothing: all music)
 withMusic :: State -> Maybe (Tuple String Boolean) -> Focus

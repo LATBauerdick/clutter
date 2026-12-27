@@ -859,7 +859,7 @@ clutterServer sd =
     -- A shelf list's rows are records, each with its own tags (Collection.shelfIndexTags).
     -- Every other list shows an album once, as its row (its lead version), which matches
     -- on the tags of all its versions; a list of plays (Listened) has a row per play.
-    let shelf = pLocList ln
+    let shelf = pLocList ln || ln == "No place" -- (there too the record itself: a CD without a place, not its album's LP)
         aids'
           | shelf = keys
           | isJust (listenedName ln) = map (rowOf ly) keys

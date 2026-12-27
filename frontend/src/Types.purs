@@ -69,8 +69,6 @@ pLocList (AlbumList xx) = maybe false xxx xx where
   Just "Box" -> true
   Just "Cube" -> true
   Just "Shelf" -> true
-  Just "Incoming" -> true
-  Just "Lost&Found" -> true
   _ -> false
 
 -- a list's row for an album drawn there
@@ -461,6 +459,7 @@ data Action = ToggleSortOrder
             | RefreshTracks -- fetch the tracks, credits and review of the album again
             | TogglePop String -- open or close a menu: focus | sort | more
             | ClosePops -- a click beside the menus: close them and the drawer
+            | StreamingClick -- the sidebar's "Streaming": show the service chosen last (Tidal at first) and open the fold; with one on show: open or close it
             | StoreClick String -- the sidebar's fold of a store sorted by work: show all of it and open the fold; if it is on show: open or close it
             | ListenedClick String -- the sidebar's "Listened": show that list (this year's) and open the fold; on a Listened list: open or close it
             | ToggleSide -- the sidebar as a drawer (narrow screens)
