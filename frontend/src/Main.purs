@@ -80,6 +80,7 @@ initialState = do -- should eventually be saved in preferences
         , listenedOpen: false
         , sortKept: Nothing
         , search: ""
+        , searchR: Nothing
         , searchOpen: false
         , tagFilter: ""
         , addQ: ""

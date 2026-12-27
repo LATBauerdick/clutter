@@ -35,6 +35,8 @@ listTitle state t = case workOf t of
            | otherwise -> "Files · " <> storeName state n
     Nothing | t == "Server" -> "Files"
             | t == "Discogs" -> "Records"
+            | Just q <- S.stripPrefix (Pattern "Search ") t -> "Search: " <> q
+            | Just n <- S.stripPrefix (Pattern "Artist ") t -> n
             | otherwise -> t
 
 -- a list of one work of a store that is sorted by work: "Server imspl: Puccini - Tosca"

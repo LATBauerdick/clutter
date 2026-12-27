@@ -14,6 +14,7 @@ module Types  ( Album
               , RefJ
               , DiscogsRefJ
               , CandV
+              , SearchJ
               , CatFindJ
               , CatHit
               , Curated
@@ -237,6 +238,13 @@ type CandV =      { cvKey :: String
                   , cvCover :: String
                   , cvHas :: String -- the release's present album of that service, "" if none
                   }
+-- /api/search: what clutter has for the words; the first albums (cvKey: the album's id)
+type SearchJ =    { srQ :: String
+                  , srTotal :: Int
+                  , srAlbums :: Array CandV
+                  , srArtists :: Array { ahName :: String, ahAlbums :: Int }
+                  , srArtistsTotal :: Int
+                  }
 -- /api/curated: a curated tag ("my.piano"), its name ("Piano"), and how many album rows have it
 type Curated =    { ctTag :: String
                   , ctName :: String
@@ -319,6 +327,7 @@ type State =      { apiUrl :: String
                   , sideOpen :: Boolean
                   , listenedOpen :: Boolean -- the sidebar's Listened fold, while a Listened list is on show; and that of a store sorted by work, while all of it is
                   , search :: String
+                  , searchR :: Maybe SearchJ -- what all of clutter has for the words, for the panel under the box
                   , searchOpen :: Boolean -- the top bar's loupe opened its box (a list: search it; anywhere: an id)
                   , tagFilter :: String
                   , addQ :: String -- the box "Add a version": words, an id or a link
@@ -466,6 +475,9 @@ data Action = ToggleSortOrder
             | SetSearch String
             | ToggleSearch -- the loupe: open the box, or close and empty it
             | SearchSubmit Event -- Enter in the box: an id (D… T… C… J… A…) opens that album
+            | SearchAll String -- every album with these words, as a list
+            | SearchAlbum String -- an album of the panel
+            | ShowArtist String -- the albums with this artist, as a list
             | SearchKey String -- a key in the box: Escape closes it
             | SetTagFilter String
             | Back -- the ‹ button: the same as the browser's Back

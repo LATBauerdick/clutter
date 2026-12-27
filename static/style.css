@@ -429,7 +429,22 @@ body { margin: 0; }
 .search { border: 1px solid #dcd8d0; border-radius: 16px; padding: 6px 12px; width: 200px; font-family: inherit; font-size: 14px; background: white; }
 .top-search { width: 300px; }
 .top-search::placeholder { color: #a8a8ad; }
-.search-form { margin: 0; display: inline-flex; }
+.search-form { margin: 0; display: inline-flex; position: relative; }
+/* what all of clutter has for the words typed: under the box, while the box has the focus */
+.found { display: none; position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; width: min(420px, calc(100vw - 24px)); max-height: calc(100vh - 90px); overflow-y: auto; box-sizing: border-box; background: white; border: 1px solid #dcd8d0; border-radius: 10px; box-shadow: 0 10px 30px rgba(0, 0, 0, .18); padding: 8px; }
+.search-form:focus-within .found { display: block; }
+.found h5 { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: #6b6b70; margin: 8px 10px 4px; font-weight: 600; }
+.found small, .found-more { color: #6b6b70; font-size: 12px; }
+.found-more { margin: 4px 10px; }
+.found .found-album { display: flex; gap: 10px; align-items: center; padding: 5px 10px; }
+.found-album img, .found-album img:hover { width: 44px; height: 44px; object-fit: cover; padding: 0; border: 0; border-radius: 4px; box-shadow: none; flex: none; background: #eeeef2; }
+.found-album > span { min-width: 0; line-height: 1.3; }
+.found-album > span > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.found .found-artist, .found .found-all { display: flex; justify-content: space-between; gap: 12px; }
+.found-all { border-top: 1px solid #ece8e0; border-radius: 0 0 7px 7px; margin-top: 6px; font-weight: 600; }
+.found-all small { font-weight: 400; }
+.found-artist > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.found-artist small { flex: none; }
 .ic-loupe { display: inline-flex; align-items: center; padding: 6px 8px; }
 .ic-loupe.ic-on { color: #5b5bd6; }
 /* the DAC the chosen player feeds (/api/dac): lit = this player has it; grey = another
@@ -808,6 +823,9 @@ button.av-vrow-name:hover { text-decoration: underline; }
 
 /* names that lead into Tidal: an artist's page in the app, or a search (dotted) */
 .av-person:link, .av-person:visited { color: inherit; text-decoration: none; }
+.av-totidal { margin-left: 5px; opacity: .45; }
+.av-totidal:hover { opacity: 1; }
+.av-totidal img, .av-totidal img:hover { width: 14px; height: 14px; padding: 0; border: 0; border-radius: 2px; box-shadow: none; vertical-align: baseline; }
 .av-person:hover { color: #5b5bd6; text-decoration: underline; }
 .av-person-q:link, .av-person-q:visited { text-decoration: underline dotted #b9bccb; text-underline-offset: 3px; }
 

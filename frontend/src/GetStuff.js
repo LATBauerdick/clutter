@@ -28,6 +28,11 @@ export const initHistory = () => {
     const wide = t.left + 14 + card.offsetWidth - (document.documentElement.clientWidth - 6);
     card.style.marginLeft = wide > 0 ? `${-wide}px` : "";
   });
+  // the panel under the search box is there while the box has the focus: a press in the panel
+  // must not take the focus away before the click arrives
+  document.addEventListener("mousedown", (e) => {
+    if (e.target instanceof Element && e.target.closest(".found")) e.preventDefault();
+  });
   document.addEventListener("click", (e) => {
     const a = e.target && e.target.closest && e.target.closest('a[href="#"]');
     if (a) e.preventDefault();

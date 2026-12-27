@@ -63,7 +63,8 @@ import Control.Exception (try)
 import qualified AlbumLayer as AL
 import Collection (appleOnly, attachAlbumPlays, attachAlbums, attachAppleGone, attachCollection, attachClassical, attachCurated, attachFrom, ClassicalRule, readClassicalRule, buildLayer, collectionFile, followMove, readAlbumLog, readMoves, settleLookups, shelfIndexTags, spreadAlbumTags)
 import FromApple (appleAlbums, appleDropped, readAppleStore)
-import Jellyfin (JellyfinStore (..), jellyfinAlbums, readJellyfinStore, storeLabels, workFiles)
+import Jellyfin (JellyfinStore (..), jellyfinAlbums, readJellyfinStore, shownTitles, storeLabels, workFiles)
+import Search (artistAlbums, searchAlbums)
 import Listened (listenedDir, listenedName, listenedRows, listenedYears, readPlays)
 import Data.Time (addUTCTime, defaultTimeLocale, formatTime, getCurrentTime)
 import Relude
@@ -521,6 +522,13 @@ getList' ln = case listenedName ln of
         let placed am k = M.member k lcs || maybe False (not . TX.null . TX.strip) (M.lookup k am >>= albumLocation)
         withLayer (\_ am -> V.fromList . sortOn (Down . fmap albumAdded . (`M.lookup` am)) . filter (\k -> M.member k am && not (placed am k)) $ V.toList rs)
     | ln == "All" -> withLayer allList
+    -- what the search box finds, best first; an artist's albums, by year (Search)
+    | Just q <- T.stripPrefix "Search " ln -> do
+        entitle <- liftIO shownTitles
+        withLayer (\ly am -> V.fromList (searchAlbums ly am entitle q))
+    | Just n <- T.stripPrefix "Artist " ln -> do
+        facts <- asks albumFactsR >>= readIORef
+        withLayer (\ly am -> V.fromList (artistAlbums ly am facts n))
     | ln == "Tidal" -> withLayer tidalList
     | ln == "Apple Music" -> withLayer appleList
     | ln == "Server" -> withLayer (`serverList` Nothing)

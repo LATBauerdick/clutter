@@ -27,7 +27,7 @@ import Data.Argonaut.Decode (JsonDecodeError, decodeJson, parseJson)
 
 import Music (musicOf, otherList, withMusic)
 import Stores (workOf)
-import Types  (Album, Curated, NowJ, Player, VersionRef, AlbumJ, AlbumXJ, AlbumTJ, RefJ, CandV, CatFindJ, AlbumsJ, ListenedJ, ReviewJ, State, ParamsJ, AlbumList(..), Action(..), SortOrder(..), View(..), RowRef, pageSize)
+import Types  (Album, Curated, NowJ, Player, VersionRef, AlbumJ, AlbumXJ, AlbumTJ, RefJ, CandV, CatFindJ, AlbumsJ, SearchJ, ListenedJ, ReviewJ, State, ParamsJ, AlbumList(..), Action(..), SortOrder(..), View(..), RowRef, pageSize)
 import Data.Array (filter, find, head, length, mapMaybe, mapWithIndex, null) as A
 import Data.Foldable (any, elem, traverse_)
 import Data.Set as Set
@@ -306,33 +306,51 @@ handleAction = case _ of
         H.modify_ _ { listenedOpen = true }
         handleAction (ShowList (AlbumList (Just year)))
   ToggleSide -> H.modify_ \st -> st { sideOpen = not st.sideOpen, menuOpen = Nothing }
-  SetSearch s -> H.modify_ _ { search = s }
+  -- the list on show filters at once; all of clutter is asked when the typing pauses
+  SetSearch s -> do
+    H.modify_ _ { search = s }
+    let q = trim s
+        -- an id with a number, or a link; "Queen" and "Cabaret" look like ids but are words
+        isId = contains (Pattern "://") q || (looksLikeId q && N.fromString (S.drop 1 q) /= Nothing)
+    if length q < 2 || isId then H.modify_ _ { searchR = Nothing } else do
+      H.liftAff $ delay (Milliseconds 180.0)
+      now <- H.gets _.search
+      when (now == s) do
+        api <- H.gets _.apiUrl
+        r <- H.liftAff $ getUrl (api <> "search?q=" <> _encodeURIComponent q)
+        later <- H.gets _.search
+        when (later == s) $ case (decodeJson =<< parseJson r) :: Either JsonDecodeError SearchJ of
+          Right f -> H.modify_ _ { searchR = Just f }
+          Left _ -> H.modify_ _ { searchR = Nothing }
+  SearchAll q -> closeSearch *> handleAction (ShowList (AlbumList (Just ("Search " <> q))))
+  SearchAlbum aid -> closeSearch *> handleAction (ShowAlbum aid)
+  ShowArtist n -> closeSearch *> handleAction (ShowList (AlbumList (Just ("Artist " <> n))))
   ToggleSearch -> do
-    H.modify_ \st -> if st.searchOpen then st { searchOpen = false, search = "", notice = Nothing } else st { searchOpen = true }
+    H.modify_ \st -> if st.searchOpen then st { searchOpen = false, search = "", searchR = Nothing, notice = Nothing } else st { searchOpen = true }
     H.liftEffect (focusSel ".top-search")
-  SearchKey k -> when (k == "Escape") $ H.modify_ _ { searchOpen = false, search = "", notice = Nothing }
+  SearchKey k -> when (k == "Escape") $ H.modify_ _ { searchOpen = false, search = "", searchR = Nothing, notice = Nothing }
   -- Enter: a text shaped like an id opens that album (asked first, so a title that only
-  -- looks like a C id, "Cabaret", stays a search); on a list anything else just filters it
+  -- looks like a C id, "Cabaret", stays a search); anything else shows what all of clutter
+  -- has for it, as a list
   SearchSubmit ev -> do
     H.liftEffect $ Event.preventDefault ev
-    q <- resolveLink <<< trim =<< H.gets _.search
-    onList <- H.gets \st -> case st.listName of
-      AlbumList Nothing -> false
-      _ -> true
-    if not (looksLikeId q)
-      then unless onList $ H.modify_ _ { notice = Just "On an album page the box takes an id (D…, T…, C…, J…, A…, Q…) or a Tidal, Apple Music or Qobuz link" }
+    typed <- H.gets (trim <<< _.search)
+    q <- resolveLink typed
+    if typed == "" then pure unit
+      else if contains (Pattern "://") q && not (looksLikeId q)
+      then H.modify_ _ { notice = Just "Not an album link: it takes a Tidal, Apple Music or Qobuz album link, or a Tidal track link" }
+      else if not (looksLikeId q) then handleAction (SearchAll typed)
       else do
         api <- H.gets _.apiUrl
         r <- H.liftAff $ getUrl (api <> "albumq/" <> q)
         case (decodeJson =<< parseJson r) :: Either JsonDecodeError AlbumJ of
           -- (an answer without an album does not decode)
           Right _ -> do
-            H.modify_ _ { albumID = q, search = "", searchOpen = false, notice = Nothing }
+            H.modify_ _ { albumID = q, search = "", searchR = Nothing, searchOpen = false, notice = Nothing }
             handleAction (MakeRequest ev)
-          -- not found: say so, unless the text also filters the list on show ("Cabaret")
-          _ -> do
-            st <- H.get
-            unless (onList && not (A.null (shownAlbums st))) $ H.modify_ _ { notice = Just ("No album with the id " <> q) }
+          -- not found: a word ("Cabaret") is searched; an id or a link has no album
+          _ | q == typed && S.take 1 (S.drop 1 q) /= "" && N.fromString (S.drop 1 q) == Nothing -> handleAction (SearchAll typed)
+            | otherwise -> H.modify_ _ { notice = Just ("No album with the id " <> q) }
   SetTagFilter s -> H.modify_ _ { tagFilter = s }
 
   Back -> H.liftEffect historyBack
@@ -840,7 +858,7 @@ handleAction = case _ of
     -- shelf, cube or the CD box: the order on the shelf, for the box its slots) and the CDR
     -- folder (in the box's order, the server sorts it)
     inOrder :: State -> String -> Boolean
-    inOrder st n = isListened n || n == "CDR" || n == "New Arrivals" || workOf n /= Nothing || elem n st.menu.params.mlocNames
+    inOrder st n = isListened n || n == "CDR" || n == "New Arrivals" || workOf n /= Nothing || S.take 7 n == "Search " || S.take 7 n == "Artist " || elem n st.menu.params.mlocNames
 
     -- such a list opens in its own order (Default), whatever the other lists are sorted by;
     -- their sort is kept meanwhile and comes back with the next list that has none.
@@ -893,6 +911,9 @@ handleAction = case _ of
       -- whatever comes next is not the review (ShowReview loads it again after this),
       -- and select mode ends with the view
       H.modify_ _ { review = Nothing, selecting = false, selected = (Set.empty :: Set.Set String) }
+
+    closeSearch :: forall output' m'. MonadAff m' => H.HalogenM State Action () output' m' Unit
+    closeSearch = H.modify_ _ { searchOpen = false, search = "", searchR = Nothing }
 
     -- the album's title for a question, quoted, if it is the one on show
     titleOf :: forall output' m'. MonadAff m' => String -> H.HalogenM State Action () output' m' String
@@ -1089,7 +1110,7 @@ handleAction = case _ of
         Nothing -> do
           let url = api <> "albumsq/"
                   <>  _encodeURIComponent ln
-                  <> (if contains ( Pattern "?" ) ln  then "&" else "?")
+                  <> "?"
                   <> query
           H.liftAff $ Console.log url
           r <- H.liftAff $ getUrl url

@@ -65,6 +65,7 @@ import Quality (qualityRank)
 import Refresh (Source (..), missingSnapshots, refreshAfter, refreshGuarded, refreshLoop, laterLoop, sourceName, withStoreLock)
 import Signal (Said (..), listen, listsChanged, showOn, usedWithin)
 import Provider (readTidalDropped)
+import Search (searchAlbums, searchArtists)
 import SearchWords (searchFor)
 import TidalSearch (Hit (..), Kind (..), Want (..), findOnTidal)
 import Tracks (AlbumTracks, DiscogsRef (..), albumReview, albumTracks, cachedFileQuality, cachedLength, discogsRef, fetchFileQuality, readFileQualities, writeFileQualities)
@@ -516,6 +517,26 @@ type API24 =
       :> QueryParam "on" AlbumKey
       :> QueryParam "all" Text
       :> Get '[JSON] CatFindJ
+    -- the panel under the search box: what clutter has for the words (src/Search.hs); all the
+    -- albums are the list "Search <words>", an artist's the list "Artist <name>"
+    :<|> "api"
+      :> "search"
+      :> QueryParam "q" Text
+      :> Get '[JSON] SearchJ
+
+data SearchJ = SearchJ
+  { srQ :: Text -- the words, as asked
+  , srTotal :: Int -- how many albums
+  , srAlbums :: [CandV] -- the first of them (the page leaves out those of the list on show); cvKey: the album's id
+  , srArtists :: [ArtistHit]
+  , srArtistsTotal :: Int
+  }
+  deriving (Show, Generic)
+instance ToJSON SearchJ
+
+data ArtistHit = ArtistHit {ahName :: Text, ahAlbums :: Int}
+  deriving (Show, Generic)
+instance ToJSON ArtistHit
 
 -- what a catalogue (Tidal's or Apple's) has for an album, best first
 data CatFindJ = CatFindJ
@@ -833,7 +854,7 @@ clutterServer sd =
     :<|> (serveAlbumskip :<|> serveAlbumnotsame)
     :<|> serveAlbumskeep
     :<|> serveNodeplayfiles
-    :<|> (serveAlbumjoin :<|> serveAlbumsplit :<|> serveAlbumlead :<|> serveAlbumfind :<|> serveCatfind False :<|> serveCatfind True)
+    :<|> (serveAlbumjoin :<|> serveAlbumsplit :<|> serveAlbumlead :<|> serveAlbumfind :<|> serveCatfind False :<|> serveCatfind True :<|> serveSearch)
     :<|> (serveAlbumtag :<|> serveAlbumrate :<|> serveCurated)
     :<|> (serveAlbumref :<|> serveAlbumrefq)
     :<|> serveAlbumupdate
@@ -1857,6 +1878,30 @@ clutterServer sd =
       Just hit ->
         map candOf . take 20 . sortOn (\b -> (TX.toLower (albumTitle b), TX.toLower (albumArtist b))) $
           [b | b <- M.elems am, rowOf ly (albumID b) == albumID b, hit (albumTitle b <> " " <> albumArtist b), nameAny ly (albumID b) /= me]
+
+  serveSearch :: Maybe Text -> AppM SearchJ
+  serveSearch mq = do
+    am <- asks albumsR >>= readIORef
+    ly <- asks layerR >>= readIORef
+    entitle <- liftIO shownTitles
+    let q = fromMaybe "" mq
+        rows = searchAlbums ly am entitle q
+        people = searchArtists ly am q
+        kinds b = case ordNub (map vlLabel (versionLabels ly am (albumID b))) of
+          [] | J _ <- albumID b -> "Files" <> maybe "" (" · " <>) (viaNonEmpty head (mapMaybe (TX.stripPrefix "storage.") (albumTags b)))
+             | otherwise -> fromMaybe (albumFormat b) (viaNonEmpty head (TX.splitOn "," (albumFormat b)))
+          ls -> TX.intercalate ", " ls
+        hitOf b0 =
+          let b = entitle b0
+           in CandV{cvKey = nameOf ly (albumID b), cvTitle = albumTitle b, cvArtist = albumArtist b, cvFormat = kinds b0, cvReleased = albumReleased b, cvCover = albumCover b, cvHas = ""}
+    pure
+      SearchJ
+        { srQ = q
+        , srTotal = length rows
+        , srAlbums = map hitOf (take 200 (mapMaybe (`M.lookup` am) rows))
+        , srArtists = map (uncurry ArtistHit) (take 5 people)
+        , srArtistsTotal = length people
+        }
 
   -- the album's title and artist (the lead's), the length and track count of the version on show
   -- (atApple: Apple's catalogue, else Tidal's)

@@ -17,19 +17,20 @@ import Halogen.HTML.Properties as HP
 import Halogen.HTML.Events as HE
 import Web.UIEvent.KeyboardEvent as KE
 
-import Data.Array (length, filter, find, null, elem, nub, mapMaybe, head, last, reverse, sort, sortWith, any)
+import Data.Array (take, length, filter, find, null, elem, nub, mapMaybe, head, last, reverse, sort, sortWith, any)
 import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Data.Map as M
 import Data.Set as Set
 import Data.Tuple (Tuple(..), fst)
 import Data.String (take, drop, toLower, contains, split, indexOf, trim) as S
 import Data.String.Pattern (Pattern(..))
+import Data.String (joinWith)
 
 import RenderPlayer (hasNow, nowLink)
 import Music (musicChoices, musicOf, otherFocus)
 import SearchWords (searchFor)
-import Stores (listTitle, storeName, tagText, workOf)
-import Types (Album, SortOrder (..), State, AlbumList(..),  Action(..))
+import Stores (filesLabel, listTitle, storeName, tagText, workOf)
+import Types (Album, SortOrder (..), State, AlbumList(..),  Action(..), rowRef)
 
 cls :: forall r i. String -> HP.IProp ( class :: String | r ) i
 cls = HP.class_ <<< HH.ClassName
@@ -188,17 +189,20 @@ renderTop state =
                 , HP.disabled (state.pos >= length state.views - 1) ]
                 [ HH.text "›" ]
     , HH.div [ cls "top-title" ] title
-    -- the loupe: opens a box that searches the list on show as you type, and opens an
-    -- album by its id on Enter (on a list and on an album page); Escape closes it
+    -- the loupe: a box that filters the list on show as you type, with a panel of what all of
+    -- clutter has for the words; Enter opens that as a list, or an album by its id; Escape
+    -- closes it. The panel is there while the box has the focus (style.css)
     , if state.searchOpen || state.search /= ""
         then HH.form [ cls "search-form", HE.onSubmit SearchSubmit ]
                [ HH.input [ cls "search top-search", HP.value state.search, HP.autofocus true
-                          , HP.placeholder (if inList state then "Search this list, an id (D… T… C… J… A… Q…) or a stream link"
-                                                            else "Go to an id (D… T… C… J… A… Q…) or a Tidal, Apple or Qobuz link")
-                          , HE.onValueInput SetSearch, HE.onKeyDown \ev -> SearchKey (KE.key ev) ] ]
+                          , HP.placeholder "Search clutter, or an id or stream link"
+                          , HP.title "Words of title and artist, in any order; Enter: all of clutter as a list. Also an id (D… T… C… J… A… Q…) or a Tidal, Apple Music or Qobuz link"
+                          , HP.autocomplete HP.AutocompleteOff
+                          , HE.onValueInput SetSearch, HE.onKeyDown \ev -> SearchKey (KE.key ev) ]
+               , maybe (HH.text "") foundPanel (if S.trim state.search == "" then Nothing else state.searchR) ]
         else HH.text ""
     , HH.button [ cls (if state.searchOpen then "ic ic-loupe ic-on" else "ic ic-loupe"), HE.onClick \_ -> ToggleSearch
-                , HP.title (if state.searchOpen then "Close the search" else "Search this list, or go to an album by its id") ]
+                , HP.title (if state.searchOpen then "Close the search" else "Search clutter, or go to an album by its id") ]
         [ loupe ]
     -- the player ▶ uses: its name opens Now Playing; where there is more than one, the ▾
     -- beside it is a chooser (a native select, invisible, laid over the arrow). Its transport
@@ -277,6 +281,32 @@ renderTop state =
           , HP.attr (HH.AttrName "stroke-width") "1.7", HP.attr (HH.AttrName "stroke-linecap") "round" ]
           [] ]
   svgNS = HH.Namespace "http://www.w3.org/2000/svg"
+  -- on a list: only what it does not show already
+  foundPanel f =
+    let here = if inList state then Set.fromFoldable (map (_.id <<< rowRef) (shownAlbums state)) else Set.empty
+        others = filter (\c -> not (Set.member c.cvKey here)) f.srAlbums
+        head' t = HH.h5_ [ HH.text t ]
+        more = f.srArtistsTotal - length f.srArtists
+    in HH.div [ cls "found" ] $
+         (if null others then [] else
+            [ head' (if inList state then "Elsewhere in clutter" else "Albums") ] <> map foundAlbum (take 6 others))
+         <> (if null f.srArtists then [] else
+            [ head' "Artists" ]
+            <> map (\r -> HH.button [ cls "menuitem found-artist", HP.type_ HP.ButtonButton, HE.onClick \_ -> ShowArtist r.ahName ]
+                            [ HH.span_ [ HH.text r.ahName ], HH.small_ [ HH.text (albumsN r.ahAlbums) ] ]) f.srArtists
+            <> (if more > 0 then [ HH.p [ cls "found-more" ] [ HH.text (show more <> " more names") ] ] else []))
+         <> [ if f.srTotal == 0 then HH.p [ cls "found-more" ] [ HH.text "No album in clutter has these words" ]
+              else HH.button [ cls "menuitem found-all", HP.type_ HP.ButtonButton, HE.onClick \_ -> SearchAll f.srQ ]
+                     [ HH.text ("All of clutter: " <> albumsN f.srTotal), HH.small_ [ HH.text "Enter" ] ] ]
+  albumsN n = show n <> (if n == 1 then " album" else " albums")
+  foundAlbum c =
+    HH.button [ cls "menuitem found-album", HP.type_ HP.ButtonButton, HE.onClick \_ -> SearchAlbum c.cvKey ]
+      [ HH.img [ HP.src (if c.cvCover == "" then "/icons/no-cover.png" else c.cvCover), HP.alt "" ]
+      , HH.span_
+          [ HH.b_ [ HH.text c.cvTitle ]
+          , HH.span_ [ HH.text c.cvArtist ]
+          , HH.small_ [ HH.text (joinWith " · " (filter (_ /= "") [ year c.cvReleased, joinWith ", " (map (filesLabel state) (S.split (Pattern ", ") c.cvFormat)) ])) ] ] ]
+  year d = let y = S.take 4 d in if length (S.split (Pattern "") y) < 4 || y == "0000" || y == "0001" then "" else y
   nodeTip = case state.nodeMsg of
     Just m -> " — last: " <> m
     Nothing -> ""

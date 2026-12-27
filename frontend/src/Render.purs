@@ -346,7 +346,7 @@ render state =
           , HH.h1 [ cls "av-title" ] [ HH.text a.albumTitle ]
           , HH.p [ cls "av-artist" ] (case filter (\r -> r.arName /= "") a.albumArtists of
                                         [] -> [ HH.text artistNames ]
-                                        rs -> commaSep (map (person <<< _.arName) rs))
+                                        rs -> commaSep (map (artistLink <<< _.arName) rs))
           , whereView
           , actionsView
           , dropAsk
@@ -411,6 +411,15 @@ render state =
       Just i -> HH.a [ cls "av-person", HP.href ("tidal://artist/" <> show i), HP.title (name <> ": the artist's page in the Tidal app") ] [ HH.text name ]
       Nothing -> HH.a [ cls "av-person av-person-q", HP.href ("https://listen.tidal.com/search?q=" <> enc name), HP.target "_blank"
                       , HP.title ("Search Tidal for " <> name <> " (web player; clutter has no Tidal id for this name)") ] [ HH.text name ]
+    -- an artist of the album: the name opens the artist's albums in clutter, the icon beside it
+    -- Tidal (LATB 12-27); the names in Credits lead into Tidal only
+    artistLink name = HH.span [ cls "av-artistlink" ]
+      [ HH.a [ cls "av-person", HP.href "#", HE.onClick \_ -> ShowArtist name, HP.title (name <> ": the albums in clutter") ] [ HH.text name ]
+      , case snd <$> find (\(Tuple n _) -> n == S.toLower name) tidalIds of
+          Just i -> HH.a [ cls "av-totidal", HP.href ("tidal://artist/" <> show i), HP.title (name <> ": the artist's page in the Tidal app") ] [ tidalMark ]
+          Nothing -> HH.a [ cls "av-totidal av-totidal-q", HP.href ("https://listen.tidal.com/search?q=" <> enc name), HP.target "_blank"
+                          , HP.title ("Search Tidal for " <> name <> " (web player; clutter has no Tidal id for this name)") ] [ tidalMark ] ]
+    tidalMark = HH.img [ HP.src "/icons/tidal-is.png", HP.alt "Tidal" ]
     commaSep xs = concat (mapWithIndex (\i x -> (if i == 0 then [] else [ HH.text ", " ]) <> [ x ]) xs)
     firstFormat f = S.trim (fromMaybe f (head (S.split (Pattern ",") f)))
     -- the Discogs styles, without those that are a genre chip already
