@@ -14,6 +14,7 @@ module Provider (
   readDiscogsFolders,
   readTidalAlbums,
   readTidalDropped,
+  readDroppedLookups,
   -- Else
   readFolderAids,
   memberList,
@@ -217,11 +218,18 @@ readTidalLater = do
 -- the Tidal albums that were removed from clutter by hand (the album store's "dropped");
 -- the store is read again only when the file has changed (every rebuild asks)
 {-# NOINLINE droppedCache #-}
-droppedCache :: IORef (Maybe (UTCTime, Set AlbumKey))
+droppedCache :: IORef (Maybe (UTCTime, Map AlbumKey (Maybe AlbumKey)))
 droppedCache = unsafePerformIO (newIORef Nothing)
 
 readTidalDropped :: IO (Set AlbumKey)
-readTidalDropped = do
+readTidalDropped = M.keysSet <$> readDropped
+
+-- the Apple Music albums that removed Tidal albums had by their barcode
+readDroppedLookups :: IO (Map AlbumKey AlbumKey)
+readDroppedLookups = M.mapMaybe id <$> readDropped
+
+readDropped :: IO (Map AlbumKey (Maybe AlbumKey))
+readDropped = do
   store <- FT.tidalStorePath
   haveStore <- doesFileExist store
   if not haveStore
@@ -231,7 +239,7 @@ readTidalDropped = do
       readIORef droppedCache >>= \case
         Just (t, s) | t == mt -> pure s
         _ -> do
-          s <- fromList . map T <$> FT.readTidalDropped store
+          s <- M.fromList . map (bimap T (fmap A)) <$> FT.readTidalDropped store
           writeIORef droppedCache (Just (mt, s))
           pure s
 

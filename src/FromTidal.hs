@@ -154,12 +154,13 @@ tidalStorePath =
       home <- fromMaybe "." <$> lookupEnv "HOME"
       pure $ home </> "Sync" </> "clutter" </> "tidal-albums.json"
 
--- the Tidal album ids that were removed from clutter by hand
-readTidalDropped :: FilePath -> IO [Int]
+-- the Tidal album ids that were removed from clutter by hand, each with the Apple Music album
+-- its barcode had found, if any
+readTidalDropped :: FilePath -> IO [(Int, Maybe Int)]
 readTidalDropped fn =
   eitherDecode <$> readFileLBS fn <&> \case
     Left _ -> []
-    Right st -> [i | (k, e) <- M.toList (storeAlbums st), isJust (seDropped e), Just i <- [readMaybe (toString k)]]
+    Right st -> [(i, seApple e) | (k, e) <- M.toList (storeAlbums st), isJust (seDropped e), Just i <- [readMaybe (toString k)]]
 
 -- the albums on Tidal's "Save for later" list now, with the date they were saved
 readTidalLater :: FilePath -> IO [(Int, Text)]

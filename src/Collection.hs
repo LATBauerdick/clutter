@@ -197,8 +197,11 @@ readAlbumLog fn = do
 --    names, then discogs, tidal, apple, jellyfin), read through moves and aliases.
 --  - a Tidal or Apple Music edition removed from clutter (dropped: the store's mark) and not held is no
 --    version here; the log still has it, so its plays stay with the album (lyPlay).
-buildLayer :: S.Set AlbumKey -> AL.AlbumLog -> Map AlbumKey Album -> Layer
-buildLayer dropped al am =
+--  - a removed Tidal edition still names the Apple Music album its barcode had found (former),
+--    where its album has no other: "Replace" had taken the Apple Music version along
+--    (LATB 2026-12-26).
+buildLayer :: S.Set AlbumKey -> Map AlbumKey AlbumKey -> AL.AlbumLog -> Map AlbumKey Album -> Layer
+buildLayer dropped former al am =
   Layer
     { lyFormat = AL.alFormat al
     , lyName = names
@@ -255,8 +258,23 @@ buildLayer dropped al am =
   -- taken off by hand; one that Tidal albums of several albums name is nobody's (a version
   -- belongs to one album: mostly the same album twice in clutter, to be joined; or a wrong
   -- lookup)
-  appleOf =
-    M.mapMaybe (\ns -> case ordNub ns of [n] -> Just n; _ -> Nothing) . M.fromListWith (flip (<>)) $
+  appleOf = one named <> one (M.filterWithKey (\i _ -> M.notMember i named) formerly)
+  one = M.mapMaybe (\ns -> case ordNub ns of [n] -> Just n; _ -> Nothing)
+  -- (only of an album clutter still shows, and that has no Apple Music album otherwise)
+  formerly =
+    M.fromListWith (flip (<>)) $
+      [ (i, [n])
+      | (t, i) <- M.toList former
+      , let n = AL.idOfKey al t
+      , M.member n heldOf
+      , not (S.member n withApple)
+      , not (M.member i (AL.alMember al))
+      , not (S.member i (AL.alApart al))
+      , not (S.member i dropped)
+      ]
+  withApple = S.fromList (concat (M.elems named) <> [AL.idOfKey al k | k@(A _) <- M.keys (AL.alMember al), not (S.member k dropped)])
+  named =
+    M.fromListWith (flip (<>)) $
       [ (i, [n])
       | (k@(T _), n) <- M.toList ownNames
       , Just i <- [albumLookup =<< M.lookup k am]

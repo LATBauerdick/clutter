@@ -45,6 +45,7 @@ import Provider (
   readFolders,
   readTidalAlbums,
   readTidalDropped,
+  readDroppedLookups,
   memberList,
   arrivalsList,
   readTidalLater,
@@ -278,6 +279,7 @@ buildTagsWith over am = M.map (ordNub . reverse) $ M.fromListWith (<>) [(t, [k])
 -- that lead an album, as they are matched in a shelf list.
 derive ::
   Set AlbumKey ->
+  Map AlbumKey AlbumKey -> -- removed Tidal editions -> their Apple Music albums
   Map AlbumKey Album -> -- the Apple Music albums of the store
   AL.AlbumLog ->
   [PlayEvent] ->
@@ -285,9 +287,9 @@ derive ::
   Facts ->
   Map AlbumKey Album ->
   (Layer, Map AlbumKey Album, Map AlbumKey [Text])
-derive dropped apple alog es wl fa read0 =
+derive dropped former apple alog es wl fa read0 =
   let base0 = read0 <> appleOnly alog apple read0
-      ly = buildLayer dropped alog base0
+      ly = buildLayer dropped (M.filter (`M.member` apple) former) alog base0
       base = settleLookups ly base0
       am =
         attachCollection ly base
@@ -314,7 +316,8 @@ rebuild = do
   fa <- readIORef (albumFactsR env)
   dropped <- (<>) <$> liftIO readTidalDropped <*> readIORef (appleDroppedR env)
   apple <- readIORef (appleR env)
-  let (ly, am0, shelf) = derive dropped apple alog es wl fa base
+  former <- liftIO readDroppedLookups
+  let (ly, am0, shelf) = derive dropped former apple alog es wl fa base
   -- no cover of its own (a file album Jellyfin has no image for): the image of the album's
   -- first Discogs reference that has one, from the cached entries (album-layer slice 11).
   -- A cover of its own always wins, so a Jellyfin image found later takes over.
@@ -390,7 +393,8 @@ envInit = do
         <> "(scripts/album-layer-migrate.py --write), so no album here has two versions"
   apple <- readAppleStore
   dropped <- (<> appleDropped apple) <$> readTidalDropped
-  let (layer', albums', shelfTags') = derive dropped (appleAlbums apple) alog plays0 (attachWiki wstore) (factsOf dstore) albums''
+  former <- readDroppedLookups
+  let (layer', albums', shelfTags') = derive dropped former (appleAlbums apple) alog plays0 (attachWiki wstore) (factsOf dstore) albums''
   hPutStrLn stderr $ "album layer: " <> show (M.size (lyVersions layer')) <> " albums, " <> show (M.size (lyRow layer')) <> " versions under another row"
 
   -- create the Tags index
