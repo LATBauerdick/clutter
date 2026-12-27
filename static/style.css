@@ -440,11 +440,12 @@ body { margin: 0; }
 .found-album img, .found-album img:hover { width: 44px; height: 44px; object-fit: cover; padding: 0; border: 0; border-radius: 4px; box-shadow: none; flex: none; background: #eeeef2; }
 .found-album > span { min-width: 0; line-height: 1.3; }
 .found-album > span > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.found .found-artist, .found .found-all { display: flex; justify-content: space-between; gap: 12px; }
+.found .found-artist, .found .found-all, .found .found-tidal { display: flex; justify-content: space-between; gap: 12px; }
 .found-all { border-top: 1px solid #ece8e0; border-radius: 0 0 7px 7px; margin-top: 6px; font-weight: 600; }
 .found-all small { font-weight: 400; }
 .found-artist > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.found-artist small { flex: none; }
+.found-artist small, .found-tidal small { flex: none; }
+.found-tidal:link, .found-tidal:visited { box-sizing: border-box; color: #1d1d1f; text-decoration: none; }
 .ic-loupe { display: inline-flex; align-items: center; padding: 6px 8px; }
 .ic-loupe.ic-on { color: #5b5bd6; }
 /* the DAC the chosen player feeds (/api/dac): lit = this player has it; grey = another

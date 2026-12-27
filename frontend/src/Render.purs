@@ -3,6 +3,7 @@ module Render (
   ) where
 
 import Prelude
+import GetStuff (_encodeURIComponent)
 import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Data.Either (fromRight)
 import Data.Tuple (Tuple(..), snd)
@@ -406,19 +407,19 @@ render state =
       <> mapMaybe (\r -> (S.stripPrefix (Pattern "ta:") r.arKey >>= fromString) <#> Tuple (S.toLower r.arName)) a.albumArtists
       <> concat (map (\c -> mapMaybe (\(Tuple n mi) -> Tuple (S.toLower n) <$> mi) (zip c.crNames (fromMaybe [] c.crIds))) (maybe [] _.atCredits tracks))
     -- a name as a way into Tidal (LATB, 12-22: browse there, come back with ?open=): the
-    -- artist's page in the Tidal app where clutter knows the id, else a search in the web player
+    -- artist's page in the Tidal app where clutter knows the id, else a search there
     person name = case snd <$> find (\(Tuple n _) -> n == S.toLower name) tidalIds of
       Just i -> HH.a [ cls "av-person", HP.href ("tidal://artist/" <> show i), HP.title (name <> ": the artist's page in the Tidal app") ] [ HH.text name ]
-      Nothing -> HH.a [ cls "av-person av-person-q", HP.href ("https://listen.tidal.com/search?q=" <> enc name), HP.target "_blank"
-                      , HP.title ("Search Tidal for " <> name <> " (web player; clutter has no Tidal id for this name)") ] [ HH.text name ]
+      Nothing -> HH.a [ cls "av-person av-person-q", HP.href ("tidal://search/artists?q=" <> _encodeURIComponent name)
+                      , HP.title ("Search Tidal for " <> name <> " (in the app; clutter has no Tidal id for this name)") ] [ HH.text name ]
     -- an artist of the album: the name opens the artist's albums in clutter, the icon beside it
     -- Tidal (LATB 12-27); the names in Credits lead into Tidal only
     artistLink name = HH.span [ cls "av-artistlink" ]
       [ HH.a [ cls "av-person", HP.href "#", HE.onClick \_ -> ShowArtist name, HP.title (name <> ": the albums in clutter") ] [ HH.text name ]
       , case snd <$> find (\(Tuple n _) -> n == S.toLower name) tidalIds of
           Just i -> HH.a [ cls "av-totidal", HP.href ("tidal://artist/" <> show i), HP.title (name <> ": the artist's page in the Tidal app") ] [ tidalMark ]
-          Nothing -> HH.a [ cls "av-totidal av-totidal-q", HP.href ("https://listen.tidal.com/search?q=" <> enc name), HP.target "_blank"
-                          , HP.title ("Search Tidal for " <> name <> " (web player; clutter has no Tidal id for this name)") ] [ tidalMark ] ]
+          Nothing -> HH.a [ cls "av-totidal av-totidal-q", HP.href ("tidal://search/artists?q=" <> _encodeURIComponent name)
+                          , HP.title ("Search Tidal for " <> name <> " (in the app; clutter has no Tidal id for this name)") ] [ tidalMark ] ]
     tidalMark = HH.img [ HP.src "/icons/tidal-is.png", HP.alt "Tidal" ]
     commaSep xs = concat (mapWithIndex (\i x -> (if i == 0 then [] else [ HH.text ", " ]) <> [ x ]) xs)
     firstFormat f = S.trim (fromMaybe f (head (S.split (Pattern ",") f)))
@@ -488,7 +489,7 @@ render state =
             Just g ->
               [ HH.span [ cls "av-gone" ]
                   [ HH.text ("No longer on Tidal" <> maybe "" (\d -> " (noticed " <> S.take 10 d <> ")") g.veGoneSince <> " · ")
-                  , HH.a [ HP.href ("https://listen.tidal.com/search?q=" <> enc (artistNames <> " " <> a.albumTitle)), HP.target "_blank" ]
+                  , HH.a [ HP.href ("tidal://search/albums?q=" <> _encodeURIComponent (artistNames <> " " <> a.albumTitle)), HP.title "Search in the Tidal app" ]
                          [ HH.text "look for another edition" ]
                   ]
               ]

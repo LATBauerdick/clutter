@@ -28,6 +28,7 @@ import Data.String (joinWith)
 
 import RenderPlayer (hasNow, nowLink)
 import Music (musicChoices, musicOf, otherFocus)
+import GetStuff (_encodeURIComponent)
 import SearchWords (searchFor)
 import Stores (filesLabel, listTitle, storeName, tagText, workOf)
 import Types (Album, SortOrder (..), State, AlbumList(..),  Action(..), rowRef)
@@ -297,7 +298,10 @@ renderTop state =
             <> (if more > 0 then [ HH.p [ cls "found-more" ] [ HH.text (show more <> " more names") ] ] else []))
          <> [ if f.srTotal == 0 then HH.p [ cls "found-more" ] [ HH.text "No album in clutter has these words" ]
               else HH.button [ cls "menuitem found-all", HP.type_ HP.ButtonButton, HE.onClick \_ -> SearchAll f.srQ ]
-                     [ HH.text ("All of clutter: " <> albumsN f.srTotal), HH.small_ [ HH.text "Enter" ] ] ]
+                     [ HH.text ("All of clutter: " <> albumsN f.srTotal), HH.small_ [ HH.text "Enter" ] ]
+            -- (the app takes the words only with "albums" in the path; tried by LATB 12-27)
+            , HH.a [ cls "menuitem found-tidal", HP.href ("tidal://search/albums?q=" <> _encodeURIComponent f.srQ), HP.title "Opens the search in the Tidal app" ]
+                [ HH.text ("Search Tidal for “" <> f.srQ <> "”"), HH.small_ [ HH.text "Tidal app" ] ] ]
   albumsN n = show n <> (if n == 1 then " album" else " albums")
   foundAlbum c =
     HH.button [ cls "menuitem found-album", HP.type_ HP.ButtonButton, HE.onClick \_ -> SearchAlbum c.cvKey ]
