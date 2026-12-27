@@ -7,6 +7,8 @@ import Relude
 import System.Directory (doesDirectoryExist, getTemporaryDirectory, removeDirectoryRecursive)
 import System.FilePath ((</>))
 import Data.Aeson (encode)
+import SearchWords (searchFor)
+import qualified Data.Text as T
 import Types (Album (..), AlbumKey (..), TagFolder (..), keyText, parseKey)
 
 album :: Album
@@ -98,4 +100,11 @@ main = do
       , check "often" (playedTags 5 0 == ["played.", "played.often"])
       ]
   removeDirectoryRecursive dir
-  if and oks then exitSuccess else exitFailure
+  -- what a search for words finds, the cases the lists' search is held to as well
+  table <- decodeUtf8 <$> readFileBS "test/search-words.tsv"
+  found <-
+    sequence
+      [ check (toString ("search \"" <> q <> "\" in \"" <> text <> "\": " <> want)) (maybe False ($ text) (searchFor q) == (want == "yes"))
+      | [q, text, want] <- map (T.splitOn "\t") (lines table)
+      ]
+  if and oks && not (null found) && and found then exitSuccess else exitFailure

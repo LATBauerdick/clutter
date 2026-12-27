@@ -43,6 +43,7 @@ library
       Refresh
       Related
       Render
+      SearchWords
       Signal
       TidalSearch
       AppleSearch

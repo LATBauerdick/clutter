@@ -27,6 +27,7 @@ import Data.String.Pattern (Pattern(..))
 
 import RenderPlayer (hasNow, nowLink)
 import Music (musicChoices, musicOf, otherFocus)
+import SearchWords (searchFor)
 import Stores (listTitle, storeName, tagText, workOf)
 import Types (Album, SortOrder (..), State, AlbumList(..),  Action(..))
 
@@ -36,9 +37,8 @@ cls = HP.class_ <<< HH.ClassName
 -- the albums of the list that the search box lets through
 shownAlbums :: State -> Array Album
 shownAlbums state =
-  let q = S.toLower (S.trim state.search) in
-  if q == "" then state.albumList
-  else filter (\a -> S.contains (Pattern q) (S.toLower (a.albumTitle <> " " <> a.albumArtist))) state.albumList
+  if S.trim state.search == "" then state.albumList
+  else let has = searchFor state.search in filter (\a -> has (a.albumTitle <> " " <> a.albumArtist)) state.albumList
 
 inList :: State -> Boolean
 inList state = case state.listName of

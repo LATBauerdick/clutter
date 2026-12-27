@@ -65,6 +65,7 @@ import Quality (qualityRank)
 import Refresh (Source (..), missingSnapshots, refreshAfter, refreshGuarded, refreshLoop, laterLoop, sourceName, withStoreLock)
 import Signal (Said (..), listen, listsChanged, showOn, usedWithin)
 import Provider (readTidalDropped)
+import SearchWords (searchFor)
 import TidalSearch (Hit (..), Kind (..), Want (..), findOnTidal)
 import Tracks (AlbumTracks, DiscogsRef (..), albumReview, albumTracks, cachedFileQuality, cachedLength, discogsRef, fetchFileQuality, readFileQualities, writeFileQualities)
 import Control.Concurrent (forkIO, threadDelay)
@@ -1842,24 +1843,20 @@ clutterServer sd =
     liftIO $ hPutStrLn stderr (toString info)
     pure RowJ{rjTime = dtl, rjInfo = info, rjResult = if jOk && tOk && qOk && dOk && aOk then 1 else 0, rjRow = rowOf ly i}
 
-  -- any album row whose title and artist words begin with all the words asked for (two
-  -- letters at least), not aid's own album; at most 20, by title
+  -- any album row whose title and artist have all the words asked for (SearchWords), not aid's
+  -- own album; at most 20, by title
   serveAlbumfind :: AlbumKey -> Maybe Text -> AppM [CandV]
   serveAlbumfind i0 mq = do
     i <- keyOf i0
     am <- asks albumsR >>= readIORef
     ly <- asks layerR >>= readIORef
-    let norm = TX.words . TX.map (\c -> if Ch.isAlphaNum c then Ch.toLower c else ' ')
-        ws = filter (\w -> TX.length w > 1 || TX.all Ch.isDigit w) (norm (fromMaybe "" mq))
-        me = nameAny ly i
-        hit b = let tw = norm (albumTitle b <> " " <> albumArtist b) in all (\w -> any (w `TX.isPrefixOf`) tw) ws
+    let me = nameAny ly i
         candOf b = CandV{cvKey = albumID b, cvTitle = albumTitle b, cvArtist = albumArtist b, cvFormat = albumFormat b, cvReleased = albumReleased b, cvCover = albumCover b, cvHas = ""}
-    pure $
-      if null ws
-        then []
-        else
-          map candOf . take 20 . sortOn (\b -> (TX.toLower (albumTitle b), TX.toLower (albumArtist b))) $
-            [b | b <- M.elems am, rowOf ly (albumID b) == albumID b, hit b, nameAny ly (albumID b) /= me]
+    pure $ case searchFor (fromMaybe "" mq) of
+      Nothing -> []
+      Just hit ->
+        map candOf . take 20 . sortOn (\b -> (TX.toLower (albumTitle b), TX.toLower (albumArtist b))) $
+          [b | b <- M.elems am, rowOf ly (albumID b) == albumID b, hit (albumTitle b <> " " <> albumArtist b), nameAny ly (albumID b) /= me]
 
   -- the album's title and artist (the lead's), the length and track count of the version on show
   -- (atApple: Apple's catalogue, else Tidal's)
