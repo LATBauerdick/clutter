@@ -554,6 +554,7 @@ render state =
                 "In the collection — " <> (if kept then "kept" else if isPhysical (versionOnShow a detail a.albumID) || any isPhysical vers then "on the shelf" else if played then "played" else "a record")
                 <> (if kept && played then ", played" else "")
             | hasTag "collection.inbox" = "In the inbox — not judged yet"
+            | hasTag "collection.store" = "Not in the collection — it stays in its store's lists; Keep or a play takes it in"
             | otherwise = ""
           k label value tip = item (KeepAlbum a.albumID value) tip label
           back = "Take the mark off: back to the rule (a record on a shelf, or played)"

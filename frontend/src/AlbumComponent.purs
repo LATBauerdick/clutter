@@ -26,6 +26,7 @@ import Web.Event.Event as Event
 import Data.Argonaut.Decode (JsonDecodeError, decodeJson, parseJson)
 
 import Music (musicOf, withMusic)
+import Stores (workOf)
 import Types  (Album, Curated, NowJ, Player, VersionRef, AlbumJ, AlbumXJ, AlbumTJ, RefJ, CandV, CatFindJ, AlbumsJ, ListenedJ, ReviewJ, State, ParamsJ, AlbumList(..), Action(..), SortOrder(..), View(..), RowRef, pageSize)
 import Data.Array (filter, find, head, length, mapMaybe, mapWithIndex, null) as A
 import Data.Foldable (any, elem, traverse_)
@@ -278,6 +279,13 @@ handleAction = case _ of
 
   TogglePop p -> H.modify_ \st -> st { menuOpen = if st.menuOpen == Just p then Nothing else Just p }
   ClosePops -> H.modify_ _ { menuOpen = Nothing, sideOpen = false }
+  StoreClick whole -> do
+    st <- H.get
+    if unwrap st.listName == Just whole
+      then H.modify_ _ { listenedOpen = not st.listenedOpen }
+      else do
+        H.modify_ _ { listenedOpen = true }
+        handleAction (ShowList (AlbumList (Just whole)))
   ListenedClick year -> do
     st <- H.get
     let onListened = case st.listName of
@@ -816,7 +824,7 @@ handleAction = case _ of
     -- shelf, cube or the CD box: the order on the shelf, for the box its slots) and the CDR
     -- folder (in the box's order, the server sorts it)
     inOrder :: State -> String -> Boolean
-    inOrder st n = isListened n || n == "CDR" || n == "New Arrivals" || elem n st.menu.params.mlocNames
+    inOrder st n = isListened n || n == "CDR" || n == "New Arrivals" || workOf n /= Nothing || elem n st.menu.params.mlocNames
 
     -- such a list opens in its own order (Default), whatever the other lists are sorted by;
     -- their sort is kept meanwhile and comes back with the next list that has none.

@@ -27,7 +27,7 @@ import Data.String.Pattern (Pattern(..))
 
 import RenderPlayer (hasNow, nowLink)
 import Music (musicChoices, musicOf, otherFocus)
-import Stores (listTitle, storeName, tagText)
+import Stores (listTitle, storeName, tagText, workOf)
 import Types (Album, SortOrder (..), State, AlbumList(..),  Action(..))
 
 cls :: forall r i. String -> HP.IProp ( class :: String | r ) i
@@ -58,7 +58,9 @@ renderSide :: forall m. State -> H.ComponentHTML Action () m
 renderSide state =
   HH.div [ cls (if state.sideOpen then "side side-open" else "side") ] $
     [ HH.div [ cls "brand" ] [ HH.i_ [], HH.text "clutter" ] ]
-    <> group "Library" library
+    <> [ HH.h4_ [ HH.text "Library" ] ]
+    -- (a store sorted by work stands below the Inbox, LATB 12-27)
+    <> (library >>= \n -> [ item n ] <> (if n == "Inbox" then workFolds else []))
     <> savedViews
     <> myTagsFold
     <> listenedFold
@@ -82,7 +84,10 @@ renderSide state =
   -- the file albums on the server (Jellyfin): "Server" is all of them, "Server <name>" a
   -- storage location
   isServer n = n == "Server" || S.take 7 n == "Server "
-  server = filter isServer names
+  -- a store sorted by work has a fold of its own, with all of it and a list per work
+  works = mapMaybe (\n -> workOf n <#> \w -> { n, store: w.store, work: w.work }) (filter isServer names)
+  workStores = nub (map _.store works)
+  server = filter (\n -> isServer n && workOf n == Nothing && not (elem (S.drop 7 n) workStores)) names
   rest = filter (\n -> not (isListened n) && not (isServer n)) names
   library = filter (\n -> builtIn n || (isFolder n && isMedium n)) rest
   firstWord n = fromMaybe "" (head (S.split (Pattern " ") n))
@@ -95,7 +100,6 @@ renderSide state =
     HH.button [ cls (if n == current && not (any onTag (filter (\c -> c.ctMenu /= Just true) state.curated)) && not (any onSaved saved) then "nav-item nav-on" else "nav-item")
               , HE.onClick \_ -> ShowList (AlbumList (Just n)) ]
               [ HH.text n ]
-  group title ns = if null ns then [] else [ HH.h4_ [ HH.text title ] ] <> map item ns
   -- saved focuses, under the Library: All with that focus; lit while it is on show
   saved = savedFocuses
   onSaved s = inList state && state.menu.ln == "All" && otherFocus state == s.ffs
@@ -142,6 +146,18 @@ renderSide state =
     HH.button [ cls (if n == current then "nav-item nav-on" else "nav-item")
               , HE.onClick \_ -> ShowList (AlbumList (Just n)) ]
               [ HH.text label ]
+  workFolds = workStores >>= \s ->
+    let mine = filter (\w -> w.store == s) works
+        whole = "Server " <> s
+        -- like Listened (LATB 12-27): a click shows the whole store and opens the fold, a click
+        -- while it is on show closes or opens it; open while one of the works is on show
+        on = current == whole
+        shown = (on && state.listenedOpen) || elem current (map _.n mine) in
+      [ HH.button [ cls ("nav-fold" <> (if shown then " nav-fold-open" else "") <> (if on then " nav-fold-on" else ""))
+                  , HE.onClick \_ -> StoreClick whole
+                  , HP.title (if on then storeName state s else "Show all of " <> storeName state s) ]
+                  [ HH.text (storeName state s) ] ]
+      <> (if shown then [ HH.div [ cls "nav-folded" ] (map (\w -> itemAs w.work w.n) mine) ] else [])
   serverFold =
     if null server then [] else
       [ HH.details (if elem current server then [ HP.attr (HH.AttrName "open") "" ] else [])

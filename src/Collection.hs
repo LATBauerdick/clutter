@@ -91,7 +91,7 @@ module Collection (
 import qualified AlbumLayer as AL
 import Data.Aeson (Value, eitherDecodeStrict, encode, object, withObject, (.!=), (.:), (.:?), (.=))
 import Data.Aeson.Types (Pair, Parser, parseEither)
-import Jellyfin (classicalStores)
+import Jellyfin (apartStores, classicalStores)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as BL
@@ -441,6 +441,7 @@ data ClassicalRule = ClassicalRule
   , crNo :: Set Text
   , crHint :: Set Text
   , crStores :: Set Text -- storage.* tags
+  , crApart :: Set Text -- storage.* tags of the stores that are kept out of the Inbox
   , crFrom :: [(Text, Set Text)] -- a curated tag -> the tags that give it ("from")
   }
 
@@ -480,11 +481,12 @@ readClassicalRule :: IO ClassicalRule
 readClassicalRule = do
   bs <- curatedFile
   stores <- classicalStores
+  apart <- apartStores
   let from = either (const []) catMaybes $ eitherDecodeStrict bs >>= parseEither (mapM (withObject "curated" (\o -> (\t f -> (,) (T.toLower t) . S.fromList . map T.toLower <$> f) <$> o .: "tag" <*> o .:? "from")))
       says :: [(Text, Text)]
       says = either (const []) catMaybes $ eitherDecodeStrict bs >>= parseEither (mapM (withObject "curated" (\o -> (\t c -> (,) (T.toLower t) <$> c) <$> o .: "tag" <*> o .:? "classical")))
       those w = S.fromList [t | (t, c) <- says, c == w]
-  pure ClassicalRule{crYes = those "yes", crNo = those "no", crHint = those "if no genre", crStores = S.fromList (map ("storage." <>) stores), crFrom = from}
+  pure ClassicalRule{crYes = those "yes", crNo = those "no", crHint = those "if no genre", crStores = S.fromList (map ("storage." <>) stores), crApart = S.fromList (map ("storage." <>) apart), crFrom = from}
 
 -- the rated.* tags of a rating (0: none), as FromDiscogs gives them for a Discogs rating
 ratedTags :: Int -> [Text]
@@ -552,14 +554,19 @@ spreadAlbumTags ly am = foldl' spread am albums
 -- played.* tags (attachAlbumPlays) and the albums as the readers give them. Every Discogs
 -- release is a record: the stand-in folders Streaming and Files are gone (2026-11-27), and a
 -- release the log reads as another (an alias) has that other's album, not its own.
-attachCollection :: Layer -> Map AlbumKey Album -> Map AlbumKey Album -> Map AlbumKey Album
-attachCollection ly base am = M.mapWithKey setTags am
+-- An album that is only in a store with "inbox": false (Manzoni: thousands of recordings of a
+-- few works) does not wait in the Inbox (collection.store): a play or Keep takes it into the
+-- collection, and it stays in its store's lists either way (LATB 2026-12-27).
+attachCollection :: ClassicalRule -> Layer -> Map AlbumKey Album -> Map AlbumKey Album -> Map AlbumKey Album
+attachCollection cr ly base am = M.mapWithKey setTags am
  where
   aliased = S.fromList (concat (M.elems (lyStandIns ly)))
   isRecord k = case k of
     D _ -> not (S.member k aliased)
     _ -> False
   withRecord = S.fromList [nameOf ly k | k <- M.keys base, isRecord k]
+  -- the albums with a version that is not only in such a store
+  elsewhere = S.fromList [nameOf ly k | (k, a) <- M.toList base, not (any (`S.member` crApart cr) (albumTags a))]
   setTags k a =
     let n = nameOf ly k
         tags = filter (\t -> not ("collection." `T.isPrefixOf` t || "keep." `T.isPrefixOf` t)) (albumTags a)
@@ -567,7 +574,7 @@ attachCollection ly base am = M.mapWithKey setTags am
         new = case M.lookup n (lyKeep ly) of
           Just True -> ["keep.yes", "collection.in"]
           Just False -> ["keep.no", "collection.out"]
-          Nothing -> [if S.member n withRecord || played then "collection.in" else "collection.inbox"]
+          Nothing -> [if S.member n withRecord || played then "collection.in" else if S.member n elsewhere then "collection.inbox" else "collection.store"]
      in a{albumTags = tags <> new}
 
 -- The tags a record matches in a shelf list, where it differ from its album's row: a

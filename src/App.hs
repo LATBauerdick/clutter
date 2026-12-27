@@ -19,7 +19,7 @@ where
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Numeric (showHex)
-import Jellyfin (jellyfinPaths)
+import Jellyfin (jellyfinPaths, shownTitles, workFiles)
 import Data.Time (UTCTime, diffUTCTime, getCurrentTime)
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import Network.HTTP.Client.TLS (newTlsManagerWith, tlsManagerSettings)
@@ -869,10 +869,15 @@ clutterServer sd =
     aidset <- focusFilterIn (if shelf then shelfTagsR env else tagsR env) fs (Set.fromList aids')
     let aids = V.mapMaybe (\i -> if i `Set.member` aidset then Just i else Nothing) . V.fromList $ aids'
     ---------------------------------------------------------------------------------
+    entitle <- liftIO shownTitles
     let sn = fromMaybe "Default" msb
         so = if mso == Just "Desc" then Desc else Asc
-        doSort = getSort env am sn
-    case versionKind ln of
+        doSort = getSort env (if sn == "Title" then M.map entitle am else am) sn
+    -- a list of one work (Server <store>: <work>) keeps its own order: the recordings' numbers
+    work <- case T.stripPrefix "Server " ln of
+      Just s | ": " `TX.isInfixOf` s -> Just . Set.fromList . map (J . fst) . M.findWithDefault [] s <$> liftIO workFiles
+      _ -> pure Nothing
+    case ((\ks -> ((`Set.member` ks), Nothing)) <$> work) <|> versionKind ln of
       Nothing -> pure . V.map (\k -> let i = if shelf then k else nameOf ly k in rowL i i k) . doSort so $ aids
       -- a list of one kind of version: each album on the one it opens on, newest first by
       -- that version's own date, not the lead's (one that is only linked has none: then the
@@ -883,6 +888,7 @@ clutterServer sd =
             date k = fromMaybe "" (mfilter (not . T.null) (albumAdded <$> (open k >>= (`M.lookup` am))) <|> (albumAdded <$> M.lookup k am))
             newestFirst = V.fromList (sortOn (Down . date) (V.toList aids))
             sorted
+              | sn == "Default", isJust work = doSort so aids
               | sn `elem` ["Default", "Added"] = case so of Asc -> newestFirst; Desc -> V.reverse newestFirst
               | otherwise = doSort so aids
         pure (V.map (\k -> let i = nameOf ly k in rowL i (fromMaybe i (open k)) k) sorted)
@@ -960,8 +966,9 @@ clutterServer sd =
     ly <- readIORef (layerR env)
     facts <- readIORef (albumFactsR env)
     envr <- envGetEnvr
+    entitle <- liftIO shownTitles
     let my = if y == "all" then Nothing else Just y
-        rows = listenedRows my es (fmap (rowOfName ly) . lyPlay ly) (albums envr)
+        rows = second (fmap entitle) <$> listenedRows my es (fmap (rowOfName ly) . lyPlay ly) (albums envr)
         shown = [(e, a) | (e, Just a) <- rows]
     keep <- focusFilter fs (Set.fromList (albumID . snd <$> shown))
     let rows' =
@@ -996,7 +1003,16 @@ clutterServer sd =
     ly <- asks layerR >>= readIORef
     apple <- asks appleR >>= readIORef
     facts <- asks albumFactsR >>= readIORef
+    -- a list of one work: the recordings' folder names for titles, since the files' own are all
+    -- the work's, or "Unknown Album" (LATB 2026-12-27)
+    folderNames <- case T.stripPrefix "Server " ln of
+      Just s | ": " `TX.isInfixOf` s -> M.fromList . M.findWithDefault [] s <$> liftIO workFiles
+      _ -> pure M.empty
+    entitle <- liftIO shownTitles
     let am = albums envr
+        folderTitle r a = case rwOpen r of
+          J j | Just t <- M.lookup j folderNames -> a{albumTitle = t}
+          _ -> entitle a
         -- the Tidal and Apple Music lists show the cover of the version a click opens (LATB
         -- 12-25), the album's where that one has none; title and artist stay the album's
         ownCover r a
@@ -1005,7 +1021,7 @@ clutterServer sd =
           , not (T.null (albumCover v)) =
               a{albumCover = albumCover v}
           | otherwise = a
-        shown = [(r, ownCover r a) | r <- V.toList rows, Just a <- [M.lookup (rwKey r) am]]
+        shown = [(r, folderTitle r (ownCover r a)) | r <- V.toList rows, Just a <- [M.lookup (rwKey r) am]]
     pure
       AlbumsJ
         { listName = ln
@@ -1042,7 +1058,8 @@ clutterServer sd =
     apple <- asks appleR >>= readIORef
     let row = albumRow ly i
         opened = if (M.member i am || M.member i apple) && i `elem` allVersionsOf ly row then i else row
-    pure AlbumJ{aid = opened, album = M.lookup row am}
+    entitle <- liftIO shownTitles
+    pure AlbumJ{aid = opened, album = entitle <$> M.lookup row am}
 
   -- the row of the album any key names: its id, a version held or not, an Apple Music album
   -- the store's lookup gave it
@@ -1099,6 +1116,7 @@ clutterServer sd =
     ly <- asks layerR >>= readIORef
     facts <- asks albumFactsR >>= readIORef
     apple <- asks appleR >>= readIORef
+    entitle <- liftIO shownTitles
     let i = albumRow ly i0
         -- the album's versions, the lead first: those clutter holds, and the streams that are
         -- only linked. Not a file album gone from the server, nor a stand-in release, unless
@@ -1161,7 +1179,7 @@ clutterServer sd =
                   _ -> Nothing
              in (bare k)
                   { veHeld = True
-                  , veTitle = albumTitle b
+                  , veTitle = albumTitle (entitle b)
                   , veArtist = albumArtist b
                   , veFormat = if isFileKey k then "Files" <> (if T.null st then "" else " · " <> st) else albumFormat b
                   , veUrl = albumURL b
@@ -1187,7 +1205,7 @@ clutterServer sd =
                   , vePlace = placeOf k b
                   , veStorage = st
                   }
-        candV b = CandV{cvKey = albumID b, cvTitle = albumTitle b, cvArtist = albumArtist b, cvFormat = if isFileKey (albumID b) then "Files" <> (let st = storageOf b in if T.null st then "" else " · " <> st) else albumFormat b, cvReleased = albumReleased b, cvCover = albumCover b, cvHas = ""}
+        candV b = CandV{cvKey = albumID b, cvTitle = albumTitle (entitle b), cvArtist = albumArtist b, cvFormat = if isFileKey (albumID b) then "Files" <> (let st = storageOf b in if T.null st then "" else " · " <> st) else albumFormat b, cvReleased = albumReleased b, cvCover = albumCover b, cvHas = ""}
         -- the albums marked "not the same album" (×)
         excl = M.findWithDefault [] (nameOf ly i) (lyNotSame ly)
         heldFacts = map (factsNow . fst) held
@@ -1201,7 +1219,7 @@ clutterServer sd =
           , xyear = viaNonEmpty head (sort (mapMaybe afOriginal heldFacts))
           , xstyles = ordNub (concatMap afStyles heldFacts)
           , xartists = ordNubOn taId (concatMap afArtists heldFacts)
-          , xrelated = related ly am a
+          , xrelated = related ly (M.map entitle am) a
           , xcandidates = filter ((`notElem` excl) . nameOf ly . cvKey) (candidatesFor ly am a)
           , xnotsame = mapMaybe (fmap candV . (`M.lookup` am) . rowOfName ly) excl
           , xrefs = lyRefs ly i
@@ -2287,8 +2305,9 @@ clutterServer sd =
     ma' <- case ma of
       Just a | logged -> Just . fromMaybe a . M.lookup i <$> (asks albumsR >>= readIORef)
       _ -> pure Nothing
+    entitle <- liftIO shownTitles
     let aj = case ma' of
-          Just a -> AlbumJ{aid = i, album = Just a}
+          Just a -> AlbumJ{aid = i, album = Just (entitle a)}
           _ -> AlbumJ{aid = i, album = Nothing}
     pure aj
 

@@ -319,7 +319,7 @@ type State =      { apiUrl :: String
                   , confirmDrop :: Boolean -- "Remove from clutter" was clicked: ask once more
                   , notice :: Maybe String -- the answer to the last update, shown in the top bar
                   , sideOpen :: Boolean
-                  , listenedOpen :: Boolean -- the sidebar's Listened fold, while a Listened list is on show
+                  , listenedOpen :: Boolean -- the sidebar's Listened fold, while a Listened list is on show; and that of a store sorted by work, while all of it is
                   , search :: String
                   , searchOpen :: Boolean -- the top bar's loupe opened its box (a list: search it; anywhere: an id)
                   , tagFilter :: String
@@ -461,6 +461,7 @@ data Action = ToggleSortOrder
             | RefreshTracks -- fetch the tracks, credits and review of the album again
             | TogglePop String -- open or close a menu: focus | sort | more
             | ClosePops -- a click beside the menus: close them and the drawer
+            | StoreClick String -- the sidebar's fold of a store sorted by work: show all of it and open the fold; if it is on show: open or close it
             | ListenedClick String -- the sidebar's "Listened": show that list (this year's) and open the fold; on a Listened list: open or close it
             | ToggleSide -- the sidebar as a drawer (narrow screens)
             | SetSearch String

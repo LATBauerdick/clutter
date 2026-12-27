@@ -21,10 +21,14 @@ module Jellyfin (
   storePath,
   storeLabels,
   classicalStores,
+  apartStores,
+  workFiles,
+  shownTitles,
 ) where
 
 import Data.Aeson (FromJSON (..), Value, eitherDecode, withObject, (.!=), (.:?))
 import Data.Aeson.Types (parseMaybe)
+import Data.Char (isDigit)
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
 import Relude
@@ -97,17 +101,52 @@ readJellyfinStore = do
 -- The names the storage locations are shown under: the "label" of an entry in the storage map
 -- (CLUTTER_STORAGE_MAP), where it has one. Read each time the menu is asked for, so a
 -- changed label shows after a reload of the page. Tags and list names keep the "name".
-data StoreEntry = StoreEntry (Maybe Text) (Maybe Text) Bool -- name, label, classical
+data StoreEntry = StoreEntry
+  { seName :: Maybe Text
+  , seLabel :: Maybe Text
+  , seClassical :: Bool
+  , sePrefix :: Text
+  , seWorks :: Bool -- its folders are works, each a list of its own
+  , seInbox :: Bool -- False: what is only there does not wait in the Inbox
+  }
 instance FromJSON StoreEntry where
   parseJSON = withObject "storage map entry" $ \o ->
-    StoreEntry <$> o .:? "name" <*> (mfilter (not . T.null) <$> o .:? "label") <*> o .:? "classical" .!= False
+    StoreEntry <$> o .:? "name" <*> (mfilter (not . T.null) <$> o .:? "label") <*> o .:? "classical" .!= False <*> o .:? "prefix" .!= "" <*> o .:? "works" .!= False <*> o .:? "inbox" .!= True
 
 storeLabels :: IO [(Text, Text)]
-storeLabels = storageMap <&> \es -> ordNub [(n, l) | StoreEntry (Just n) (Just l) _ <- es]
+storeLabels = storageMap <&> \es -> ordNub [(n, l) | e <- es, Just n <- [seName e], Just l <- [seLabel e]]
 
 -- the storage locations that hold classical music only ("classical": true)
 classicalStores :: IO [Text]
-classicalStores = storageMap <&> \es -> ordNub [n | StoreEntry (Just n) _ True <- es]
+classicalStores = storageMap <&> \es -> ordNub [n | e <- es, seClassical e, Just n <- [seName e]]
+
+-- the stores whose albums do not wait in the Inbox ("inbox": false; LATB 2026-12-27)
+apartStores :: IO [Text]
+apartStores = storageMap <&> \es -> ordNub [n | e <- es, not (seInbox e), Just n <- [seName e]]
+
+-- The stores that are sorted by work ("works": true; LATB 2026-12-27): "<store>: <folder>" ->
+-- the recordings in that folder, Jellyfin id and
+-- its folder's name with the year first (recordingName), in the order of the numbers their own
+-- folders begin with (there: by year), those without one last. The lists "Server <store>: <folder>".
+workFiles :: IO (Map Text [(Text, Text)])
+workFiles = do
+  es <- filter (\e -> seWorks e && not (T.null (sePrefix e))) <$> storageMap
+  if null es
+    then pure M.empty
+    else do
+      ps <- jellyfinPaths
+      pure . M.map (map snd . sortOn fst) $
+        M.fromListWith
+          (<>)
+          [ (n <> ": " <> work, [((fromMaybe maxBound (readMaybe (toString (T.takeWhile isDigit rcd))) :: Int, rcd), (i, recordingName rcd))])
+          | e <- es
+          , Just n <- [seName e]
+          , (i, p) <- M.toList ps
+          , Just r <- [T.stripPrefix (T.dropWhileEnd (== '/') (sePrefix e) <> "/") p]
+          , (work, rest) <- [T.breakOn "/" r]
+          , let rcd = T.drop 1 rest
+          , not (T.null rcd)
+          ]
 
 storageMap :: IO [StoreEntry]
 storageMap = do
@@ -124,6 +163,46 @@ storageMap = do
       eitherDecode <$> readFileLBS fn >>= \case
         Left err -> hPutStrLn stderr ("storage map " <> fn <> ": " <> err) $> []
         Right es -> pure es
+
+-- "97 Karajan, Berliner Philharmoniker (DG, 1979)" -> "1979 · Karajan, Berliner
+-- Philharmoniker (DG)": without the number, the year first, since a card cuts a long title off
+-- (LATB 2026-12-27); folders below it follow (" · Tosca CD1"). No year found: only the number goes.
+recordingName :: Text -> Text
+recordingName rcd = T.intercalate " · " (yearFirst (noNumber top) : rest)
+ where
+  (top, rest) = case T.splitOn "/" rcd of
+    t : ts -> (t, ts)
+    [] -> (rcd, [])
+  noNumber t = case T.span isDigit t of
+    (d, r) | not (T.null d), Just (' ', r') <- T.uncons r, not (T.null (T.strip r')) -> T.strip r'
+    _ -> t
+  yearFirst t = fromMaybe t (viaNonEmpty head (mapMaybe (yearAt t) [1 .. T.length t - 5]))
+  -- "1979)" or a span, "1956-1975)", at i; not the end of a longer number or of a span
+  yearAt t i =
+    let (before, from) = T.splitAt i t
+        y0 = T.take 4 from
+        to = case T.stripPrefix "-" (T.drop 4 from) of
+          Just r | d <- T.takeWhile isDigit r, T.length d `elem` [2, 4] -> "-" <> d
+          _ -> ""
+        y = y0 <> to
+        about = "~" `T.isSuffixOf` before
+        lead = T.dropWhileEnd (`elem` ("~, " :: String)) before
+        after = T.drop (T.length y + 1) from
+        sure = T.length y0 == 4 && T.all isDigit y0 && T.take 1 (T.drop (T.length y) from) == ")" && not (T.any (\c -> isDigit c || c == '-') (T.takeEnd 1 before))
+        named = if "(" `T.isSuffixOf` lead then T.stripEnd (T.dropEnd 1 lead) <> after else lead <> (if "(" `T.isInfixOf` lead then ")" else "") <> after
+     in if sure then Just ((if about then "~" else "") <> y <> " · " <> named) else Nothing
+
+-- What an album that is a recording in a store sorted by work is called on the page: "Puccini -
+-- Tosca · 1979 · Karajan, Berliner Philharmoniker (DG)" instead of its files' title, which is
+-- the work's or "Unknown Album" (LATB 2026-12-27). For showing only: searches, matches and the
+-- log keep the files' title. An album that is led by another version keeps that one's title.
+shownTitles :: IO (Album -> Album)
+shownTitles = do
+  ws <- workFiles
+  let names = M.fromList [(i, T.drop 2 (snd (T.breakOn ": " w)) <> " · " <> t) | (w, rs) <- M.toList ws, (i, t) <- rs]
+  pure $ \a -> case albumID a of
+    J i | Just t <- M.lookup i names -> a{albumTitle = t}
+    _ -> a
 
 -- playing times in seconds, where Jellyfin has one
 jellyfinSecs :: JellyfinStore -> Map Text Int

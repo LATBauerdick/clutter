@@ -63,7 +63,7 @@ import Control.Exception (try)
 import qualified AlbumLayer as AL
 import Collection (appleOnly, attachAlbumPlays, attachAlbums, attachAppleGone, attachCollection, attachClassical, attachCurated, attachFrom, ClassicalRule, readClassicalRule, buildLayer, collectionFile, followMove, readAlbumLog, readMoves, settleLookups, shelfIndexTags, spreadAlbumTags)
 import FromApple (appleAlbums, appleDropped, readAppleStore)
-import Jellyfin (JellyfinStore (..), jellyfinAlbums, readJellyfinStore, storeLabels)
+import Jellyfin (JellyfinStore (..), jellyfinAlbums, readJellyfinStore, storeLabels, workFiles)
 import Listened (listenedDir, listenedName, listenedRows, listenedYears, readPlays)
 import Data.Time (addUTCTime, defaultTimeLocale, formatTime, getCurrentTime)
 import Relude
@@ -104,6 +104,7 @@ envUpdateMenuParams = do
   envr <- envGetEnvr
   env <- ask
   labels <- liftIO storeLabels
+  works <- M.keys <$> liftIO workFiles
 
   let ss = sorts env -- sort criteria
       sts :: [Text] -- sorted tags
@@ -121,6 +122,8 @@ envUpdateMenuParams = do
           <> ["Collection", "New Arrivals", "Inbox"]
           -- the file server: everything, and one list per storage location
           <> (if null storages then [] else "Server" : map ("Server " <>) storages)
+          -- a store sorted by work: a list per work ("Server <store>: <work>")
+          <> map ("Server " <>) works
           <> filter (\n -> not (pLocList n || discogsListenedList n)) (M.keys (listNames envr))
 
       storages = mapMaybe (T.stripPrefix "storage.") (M.keys (tags envr))
@@ -296,7 +299,7 @@ derive cr dropped former apple alog es wl fa read0 =
       ly = buildLayer dropped (M.filter (`M.member` apple) former) alog base0
       base = settleLookups ly base0
       am =
-        attachCollection ly base
+        attachCollection cr ly base
           . attachFrom cr alog ly
           . attachClassical cr alog ly
           . attachCurated alog ly
@@ -513,6 +516,9 @@ getList' ln = case listenedName ln of
     | ln == "Tidal" -> withLayer tidalList
     | ln == "Apple Music" -> withLayer appleList
     | ln == "Server" -> withLayer (`serverList` Nothing)
+    | Just s <- T.stripPrefix "Server " ln, ": " `TX.isInfixOf` s -> do
+        js <- M.findWithDefault [] s <$> liftIO workFiles
+        withLayer (\_ am -> V.fromList (filter (`M.member` am) (map (J . fst) js)))
     | Just s <- T.stripPrefix "Server " ln -> withLayer (`serverList` Just s)
     | otherwise -> getDiscogsList ln
  where
