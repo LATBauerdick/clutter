@@ -25,7 +25,8 @@ import Web.Event.Event as Event
 
 import Data.Argonaut.Decode (JsonDecodeError, decodeJson, parseJson)
 
-import Types  (Album, NowJ, Player, VersionRef, AlbumJ, AlbumXJ, AlbumTJ, RefJ, CandV, CatFindJ, AlbumsJ, ListenedJ, ReviewJ, State, ParamsJ, AlbumList(..), Action(..), SortOrder(..), View(..), RowRef, pageSize)
+import Music (musicOf, withMusic)
+import Types  (Album, Curated, NowJ, Player, VersionRef, AlbumJ, AlbumXJ, AlbumTJ, RefJ, CandV, CatFindJ, AlbumsJ, ListenedJ, ReviewJ, State, ParamsJ, AlbumList(..), Action(..), SortOrder(..), View(..), RowRef, pageSize)
 import Data.Array (filter, find, head, length, mapMaybe, mapWithIndex, null) as A
 import Data.Foldable (any, elem, traverse_)
 import Data.Set as Set
@@ -181,10 +182,14 @@ handleAction = case _ of
     adjustSort "All"
     H.modify_ _ { listName = AlbumList (Just "All"), loading = true, menu { ln = "All", ffs = [ Tuple t true ] } }
     updateAlbumList
+  SetMusic mf -> do
+    fo <- H.gets \st -> withMusic st mf
+    H.modify_ _ { menuOpen = Nothing }
+    handleAction (SetFocus fo)
   LoadCurated -> do
     api <- H.gets _.apiUrl
     r <- H.liftAff $ getUrl (api <> "curated")
-    case (decodeJson =<< parseJson r) :: Either JsonDecodeError (Array { ctTag :: String, ctName :: String, ctCount :: Int }) of
+    case (decodeJson =<< parseJson r) :: Either JsonDecodeError (Array Curated) of
       Right cs -> H.modify_ _ { curated = cs }
       Left _ -> H.liftAff $ Console.log ("curated: " <> r)
   -- the box "Add a version": words count as LATB's own once they are typed or changed, so a
@@ -374,8 +379,10 @@ handleAction = case _ of
     updateAlbumList
   ShowSaved ffs -> do
     pushView
+    -- the Music menu's choice stays as it is
+    kept <- H.gets musicOf
     adjustSort "All"
-    H.modify_ _ { listName = AlbumList (Just "All"), loading = true, menu { ln = "All", ffs = ffs } }
+    H.modify_ _ { listName = AlbumList (Just "All"), loading = true, menu { ln = "All", ffs = maybe ffs (\c -> ffs <> [ c.f ]) kept } }
     updateAlbumList
   ShowFocus tag -> do
     pushView

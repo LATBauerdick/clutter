@@ -18,7 +18,7 @@ import Halogen.HTML.Events as HE
 import Web.UIEvent.KeyboardEvent as KE
 
 import Data.Array (length, filter, find, null, elem, nub, mapMaybe, head, last, reverse, sort, sortWith, any)
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Data.Map as M
 import Data.Set as Set
 import Data.Tuple (Tuple(..), fst)
@@ -26,6 +26,7 @@ import Data.String (take, drop, toLower, contains, split, indexOf, trim) as S
 import Data.String.Pattern (Pattern(..))
 
 import RenderPlayer (hasNow, nowLink)
+import Music (musicChoices, musicOf, otherFocus)
 import Stores (listTitle, storeName, tagText)
 import Types (Album, SortOrder (..), State, AlbumList(..),  Action(..))
 
@@ -91,22 +92,22 @@ renderSide state =
   current = if inList state then state.menu.ln else ""
   -- (a tag view is All with a focus: the tag lights up, not All)
   item n =
-    HH.button [ cls (if n == current && not (any onTag state.curated) && not (any onSaved saved) then "nav-item nav-on" else "nav-item")
+    HH.button [ cls (if n == current && not (any onTag (filter (\c -> c.ctMenu /= Just true) state.curated)) && not (any onSaved saved) then "nav-item nav-on" else "nav-item")
               , HE.onClick \_ -> ShowList (AlbumList (Just n)) ]
               [ HH.text n ]
   group title ns = if null ns then [] else [ HH.h4_ [ HH.text title ] ] <> map item ns
   -- saved focuses, under the Library: All with that focus; lit while it is on show
   saved = savedFocuses
-  onSaved s = inList state && state.menu.ln == "All" && state.menu.ffs == s.ffs
+  onSaved s = inList state && state.menu.ln == "All" && otherFocus state == s.ffs
   savedViews = map (\s -> HH.button [ cls (if onSaved s then "nav-item nav-on" else "nav-item")
                                     , HE.onClick \_ -> ShowSaved s.ffs, HP.title s.tip ]
                                     [ HH.text s.name ]) saved
   -- the curated tags as views (album layer, slice 5): All, focused on the tag; a tag no
   -- album has yet (my.vocal) is listed with 0. Folded, open while one of them is on show.
-  onTag c = inList state && state.menu.ln == "All" && state.menu.ffs == [ Tuple c.ctTag true ]
+  onTag c = inList state && state.menu.ln == "All" && (if c.ctMenu == Just true then state.menu.ffs else otherFocus state) == [ Tuple c.ctTag true ]
   myTagsFold =
     if null state.curated then [] else
-      [ HH.details (if any onTag state.curated then [ HP.attr (HH.AttrName "open") "" ] else [])
+      [ HH.details (if any onTag (filter (\c -> c.ctMenu /= Just true) state.curated) then [ HP.attr (HH.AttrName "open") "" ] else [])
           ([ HH.summary_ [ HH.text "My tags" ] ]
            <> map (\c -> HH.button [ cls (if onTag c then "nav-item nav-on" else "nav-item")
                                    , HE.onClick \_ -> ShowCurated c.ctTag
@@ -114,6 +115,7 @@ renderSide state =
                                    [ HH.text c.ctName, HH.small [ cls "nav-count" ] [ HH.text (" " <> show c.ctCount) ] ])
                   state.curated)
       ]
+  -- (a tag of the Music menu lights up beside All: it is All with that choice in the toolbar)
   -- the play log, folded: a click on "Listened" shows this year's plays (the newest year in
   -- the log) and opens the fold; a click while a Listened list is on show closes or opens it,
   -- and closed it is blue, since the list on show is one of its own. Inside, every year and
@@ -307,7 +309,7 @@ rowsNoun state k =
 renderTools :: forall m. State -> H.ComponentHTML Action () m
 renderTools state =
   HH.div [ cls (if hiding then "tools tools-focus" else "tools") ] $
-    map chip ffs
+    map chip others
     <> [ HH.span [ cls "pop-anchor" ]
            [ HH.button [ cls "pill", HE.onClick \_ -> TogglePop "focus" ] [ HH.text "+ Focus" ]
            , HH.div [ cls (pop "focus" <> " pop-focus") ] focusPicker
@@ -315,12 +317,21 @@ renderTools state =
        ]
     <> (if null ffs then [] else [ HH.button [ cls "pill pill-all", HE.onClick \_ -> SetFocus [], HP.title "Take the focus off: show every album of this list" ] [ HH.text "Show all" ] ])
     <> [ HH.span [ cls "grow" ] []
-       , HH.button [ cls "pill", HE.onClick \_ -> ToggleCardSize, HP.title "Small or large covers" ]
-                   [ HH.text ("Covers: " <> (if state.smallCards then "small" else "large")) ]
        -- bulk Keep: select mode, where a click on a cover selects it
        , HH.button [ cls (if state.selecting then "pill av-on" else "pill"), HE.onClick \_ -> ToggleSelect
                    , HP.title "Select albums in this list, then mark them all: Keep / Not for me" ]
                    [ HH.text (if state.selecting then "Done" else "Select") ]
+       , HH.button [ cls "pill", HE.onClick \_ -> ToggleCardSize, HP.title "Small or large covers" ]
+                   [ HH.text ("Covers: " <> (if state.smallCards then "small" else "large")) ]
+       , HH.span [ cls "pop-anchor" ]
+           [ HH.button [ cls (if music == Nothing then "pill" else "pill av-on"), HE.onClick \_ -> TogglePop "music"
+                       , HP.title "Show one kind of music; an album in the wrong place: put the tag on or take it off on its page" ]
+                       [ HH.text ("Music: " <> maybe "All" _.name music <> " ▾") ]
+           , HH.div [ cls (pop "music" <> " pop-right") ]
+               (map (\c -> HH.button [ cls "menuitem", HE.onClick \_ -> SetMusic c.f ]
+                                     [ HH.text ((if c.f == map _.f music then "✓ " else "") <> c.name) ])
+                    ([ { name: "All", f: Nothing } ] <> map (\c -> { name: c.name, f: Just c.f }) (musicChoices state)))
+           ]
        , HH.span [ cls "pop-anchor" ]
            [ HH.button [ cls "pill", HE.onClick \_ -> TogglePop "sort" ] [ HH.text ("Sort: " <> state.menu.sortName <> " ▾") ]
            , HH.div [ cls (pop "sort" <> " pop-right") ]
@@ -351,11 +362,14 @@ renderTools state =
           ])
   where
   ffs = state.menu.ffs
+  others = otherFocus state
+  music = musicOf state
   -- The focus goes along from list to list and over a reload, and was overlooked several
   -- times: albums seemed to be lost (LATB, 2026-12-23). So the toolbar is orange while it hides some.
   -- Not on a view of the sidebar that is a focus itself (My tags, a saved focus).
-  hiding = not (null ffs) && not (state.menu.ln == "All" && ( any (\s -> s.ffs == ffs) savedFocuses
-                                                          || any (\c -> ffs == [ Tuple c.ctTag true ]) state.curated ))
+  -- Nor for the Music menu alone: its button says so, and it may stay on for days.
+  hiding = not (null others) && not (state.menu.ln == "All" && ( any (\s -> s.ffs == others) savedFocuses
+                                                          || any (\c -> others == [ Tuple c.ctTag true ]) state.curated ))
   nsel = Set.size state.selected
   pop p = if state.menuOpen == Just p then "pop pop-open" else "pop"
   -- a tag of the focus: a click on its name flips has / has not, × takes it out

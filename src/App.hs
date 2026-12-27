@@ -56,7 +56,7 @@ import Env (
  )
 import qualified AlbumLayer as AL
 import AppleSearch (findOnApple)
-import Collection (appendLead, appendMark, appendMerge, appendNotSame, appendRate, appendRef, parseDiscogsRef, appendSkip, appendSplit, appendTag, appendVersion, collectionFile, readCurated, followMove, parseStreamRef, readMoves, reviewedFiles, sameKind)
+import Collection (Curated (..), appendLead, appendMark, appendMerge, appendNotSame, appendRate, appendRef, parseDiscogsRef, appendSkip, appendSplit, appendTag, appendVersion, collectionFile, readCurated, followMove, parseStreamRef, readMoves, reviewedFiles, sameKind)
 import qualified Data.Text as TX
 import Listened (appendPlay, listenedDir, listenedName, listenedRows, playAlbum, playEvent)
 import Related (Related (..), noRelated, related)
@@ -571,6 +571,8 @@ data CuratedJ = CuratedJ
   { ctTag :: Text
   , ctName :: Text
   , ctCount :: Int
+  , ctMenu :: Bool -- in the lists' Music menu
+  , ctNot :: Text -- there too: what everything without the tag is called, "" if not offered
   }
   deriving (Show, Generic)
 instance ToJSON CuratedJ
@@ -1744,7 +1746,7 @@ clutterServer sd =
     let used = [t | t <- M.keys tix, "my." `TX.isPrefixOf` t]
         rows t = length (ordNub (map (nameOf ly) (M.findWithDefault [] t tix)))
     ts <- liftIO (readCurated used)
-    pure [CuratedJ{ctTag = t, ctName = n, ctCount = rows t} | (t, n) <- ts]
+    pure [CuratedJ{ctTag = cuTag c, ctName = cuName c, ctCount = rows (cuTag c), ctMenu = cuMenu c, ctNot = cuNot c} | c <- ts]
 
   -- "Update this album" (Slice 10): the album's versions asked for again, each at its source;
   -- the answer says per source what changed, and names the album's row afterwards

@@ -61,7 +61,7 @@ import Tracks (cachedRefCover)
 import qualified Data.Text as TX
 import Control.Exception (try)
 import qualified AlbumLayer as AL
-import Collection (appleOnly, attachAlbumPlays, attachAlbums, attachAppleGone, attachCollection, attachCurated, buildLayer, collectionFile, followMove, readAlbumLog, readMoves, settleLookups, shelfIndexTags, spreadAlbumTags)
+import Collection (appleOnly, attachAlbumPlays, attachAlbums, attachAppleGone, attachCollection, attachClassical, attachCurated, attachFrom, ClassicalRule, readClassicalRule, buildLayer, collectionFile, followMove, readAlbumLog, readMoves, settleLookups, shelfIndexTags, spreadAlbumTags)
 import FromApple (appleAlbums, appleDropped, readAppleStore)
 import Jellyfin (JellyfinStore (..), jellyfinAlbums, readJellyfinStore, storeLabels)
 import Listened (listenedDir, listenedName, listenedRows, listenedYears, readPlays)
@@ -281,6 +281,7 @@ buildTagsWith over am = M.map (ordNub . reverse) $ M.fromListWith (<>) [(t, [k])
 -- the playing time and rating by album, the collection rule. Also the tags of the records
 -- that lead an album, as they are matched in a shelf list.
 derive ::
+  ClassicalRule ->
   Set AlbumKey ->
   Map AlbumKey AlbumKey -> -- removed Tidal editions -> their Apple Music albums
   Map AlbumKey Album -> -- the Apple Music albums of the store
@@ -290,12 +291,14 @@ derive ::
   Facts ->
   Map AlbumKey Album ->
   (Layer, Map AlbumKey Album, Map AlbumKey [Text])
-derive dropped former apple alog es wl fa read0 =
+derive cr dropped former apple alog es wl fa read0 =
   let base0 = read0 <> appleOnly alog apple read0
       ly = buildLayer dropped (M.filter (`M.member` apple) former) alog base0
       base = settleLookups ly base0
       am =
         attachCollection ly base
+          . attachFrom cr alog ly
+          . attachClassical cr alog ly
           . attachCurated alog ly
           . spreadAlbumTags ly
           . attachLength ly fa
@@ -320,7 +323,8 @@ rebuild = do
   dropped <- (<>) <$> liftIO readTidalDropped <*> readIORef (appleDroppedR env)
   apple <- readIORef (appleR env)
   former <- liftIO readDroppedLookups
-  let (ly, am0, shelf) = derive dropped former apple alog es wl fa base
+  cr <- liftIO readClassicalRule
+  let (ly, am0, shelf) = derive cr dropped former apple alog es wl fa base
   -- no cover of its own (a file album Jellyfin has no image for): the image of the album's
   -- first Discogs reference that has one, from the cached entries (album-layer slice 11).
   -- A cover of its own always wins, so a Jellyfin image found later takes over.
@@ -397,7 +401,8 @@ envInit = do
   apple <- readAppleStore
   dropped <- (<> appleDropped apple) <$> readTidalDropped
   former <- readDroppedLookups
-  let (layer', albums', shelfTags') = derive dropped former (appleAlbums apple) alog plays0 (attachWiki wstore) (factsOf dstore) albums''
+  cr <- readClassicalRule
+  let (layer', albums', shelfTags') = derive cr dropped former (appleAlbums apple) alog plays0 (attachWiki wstore) (factsOf dstore) albums''
   hPutStrLn stderr $ "album layer: " <> show (M.size (lyVersions layer')) <> " albums, " <> show (M.size (lyRow layer')) <> " versions under another row"
 
   -- create the Tags index

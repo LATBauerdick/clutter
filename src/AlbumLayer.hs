@@ -204,6 +204,7 @@ data AlbumLog = AlbumLog
   , alFirst :: Map Text Text -- a moved folder's Jellyfin id -> its first one, in the order of the log
   , alApart :: Set AlbumKey -- the keys last taken off an album (a split line)
   , alLinked :: Set AlbumKey -- the keys a version line ever named
+  , alTagsOff :: Map AlbumKey (Set Text) -- by album: the tags last taken off by hand (a computed tag stays off, Collection.attachClassical)
   }
 
 -- the key a version is known by now: moves and aliases followed (a loop stops)
@@ -329,7 +330,7 @@ foldLog es =
       mv = \case J j -> J (followChain moves j); k -> k
       aliases = foldLinks [(mv a, mv b) | Alias a b <- es]
       merges = foldLinks [(a, b) | Merge a b <- es]
-      base = AlbumLog True moves aliases merges M.empty M.empty M.empty M.empty M.empty M.empty False M.empty M.empty used firsts S.empty S.empty
+      base = AlbumLog True moves aliases merges M.empty M.empty M.empty M.empty M.empty M.empty False M.empty M.empty used firsts S.empty S.empty M.empty
       used = S.fromList (concat [case e of Version c _ -> [c]; Merge a b -> [a, b]; _ -> [] | e <- es])
       -- a -> b: b's first id is a's, unless b had one or is that first id (moved back)
       firsts = foldl' (\m (a, b) -> let f = M.findWithDefault a a m in if f == b || M.member b m then m else M.insert b f m) M.empty [(a, b) | Moved a b <- es]
@@ -352,9 +353,10 @@ foldLog es =
       standIns = M.fromListWith (<>) [(albumOfKey al0 d, S.singleton (DRelease n)) | d@(D n) <- M.keys aliases]
       setApart v a b = M.filter (not . null) . M.alter (\cs -> Just (filter (/= b) (fromMaybe [] cs) <> [b | v])) a
       setRef v d = Just . (if v then S.insert d else S.delete d) . fromMaybe S.empty
+      setTag v n t = M.filter (not . S.null) . M.alter (Just . (if v then S.insert t else S.delete t) . fromMaybe S.empty) (r n)
       step al = \case
         KeepMark n v -> al{alKeep = M.alter (const v) (r n) (alKeep al)}
-        Tag n t v -> al{alTags = M.filter (not . S.null) (M.alter (Just . (if v then S.insert t else S.delete t) . fromMaybe S.empty) (r n) (alTags al))}
+        Tag n t v -> al{alTags = setTag v n t (alTags al), alTagsOff = setTag (not v) n t (alTagsOff al)}
         Rate n s -> al{alRate = M.alter (const (if s == 0 then Nothing else Just s)) (r n) (alRate al)}
         Lead n mk -> al{alLead = M.alter (const (canonical al0 <$> mk)) (r n) (alLead al)}
         Ref n d v -> al{alRefs = M.filter (not . S.null) (M.alter (setRef v d) (r n) (alRefs al))}

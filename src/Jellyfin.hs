@@ -20,6 +20,7 @@ module Jellyfin (
   jellyfinApi,
   storePath,
   storeLabels,
+  classicalStores,
 ) where
 
 import Data.Aeson (FromJSON (..), Value, eitherDecode, withObject, (.!=), (.:?))
@@ -96,15 +97,20 @@ readJellyfinStore = do
 -- The names the storage locations are shown under: the "label" of an entry in the storage map
 -- (CLUTTER_STORAGE_MAP), where it has one. Read each time the menu is asked for, so a
 -- changed label shows after a reload of the page. Tags and list names keep the "name".
-newtype StoreLabel = StoreLabel (Maybe (Text, Text))
-instance FromJSON StoreLabel where
-  parseJSON = withObject "storage map entry" $ \o -> do
-    n <- o .:? "name"
-    l <- o .:? "label"
-    pure (StoreLabel ((,) <$> n <*> mfilter (not . T.null) l))
+data StoreEntry = StoreEntry (Maybe Text) (Maybe Text) Bool -- name, label, classical
+instance FromJSON StoreEntry where
+  parseJSON = withObject "storage map entry" $ \o ->
+    StoreEntry <$> o .:? "name" <*> (mfilter (not . T.null) <$> o .:? "label") <*> o .:? "classical" .!= False
 
 storeLabels :: IO [(Text, Text)]
-storeLabels = do
+storeLabels = storageMap <&> \es -> ordNub [(n, l) | StoreEntry (Just n) (Just l) _ <- es]
+
+-- the storage locations that hold classical music only ("classical": true)
+classicalStores :: IO [Text]
+classicalStores = storageMap <&> \es -> ordNub [n | StoreEntry (Just n) _ True <- es]
+
+storageMap :: IO [StoreEntry]
+storageMap = do
   fn <-
     lookupEnv "CLUTTER_STORAGE_MAP" >>= \case
       Just f | not (null f) -> pure f
@@ -117,7 +123,7 @@ storeLabels = do
     else
       eitherDecode <$> readFileLBS fn >>= \case
         Left err -> hPutStrLn stderr ("storage map " <> fn <> ": " <> err) $> []
-        Right es -> pure (ordNub [nl | StoreLabel (Just nl) <- es])
+        Right es -> pure es
 
 -- playing times in seconds, where Jellyfin has one
 jellyfinSecs :: JellyfinStore -> Map Text Int

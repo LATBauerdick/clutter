@@ -64,6 +64,11 @@ module Collection (
   attachAlbumPlays,
   spreadAlbumTags,
   attachCurated,
+  attachClassical,
+  attachFrom,
+  Curated (..),
+  ClassicalRule (..),
+  readClassicalRule,
   ratedTags,
   readCurated,
   appendTag,
@@ -84,8 +89,9 @@ module Collection (
 ) where
 
 import qualified AlbumLayer as AL
-import Data.Aeson (Value, eitherDecodeStrict, encode, object, withObject, (.:), (.:?), (.=))
+import Data.Aeson (Value, eitherDecodeStrict, encode, object, withObject, (.!=), (.:), (.:?), (.=))
 import Data.Aeson.Types (Pair, Parser, parseEither)
+import Jellyfin (classicalStores)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as BL
@@ -421,6 +427,65 @@ attachCurated alog ly = M.mapWithKey putCurated
           , albumRating = if AL.alRated alog then stars else albumRating a
           }
 
+-- Classical music or not (LATB 2026-12-27): the tag my.classical is worked out for every
+-- album, so a new one has it at once; only what LATB sets or takes off by hand is in the log.
+-- The first that applies:
+--  1. my.classical put on or taken off by hand;
+--  2. a curated tag that says so ("classical": "no" / "yes" in curated-tags.json);
+--  3. files in a store of classical music ("classical": true in storage-map.json);
+--  4. the genres its versions have: classical or opera, or only others;
+--  5. no genre: a curated tag that hints at it ("classical": "if no genre"), else not.
+-- Names and titles are not looked at: a rule on them was wrong for every second file album.
+data ClassicalRule = ClassicalRule
+  { crYes :: Set Text -- curated tags
+  , crNo :: Set Text
+  , crHint :: Set Text
+  , crStores :: Set Text -- storage.* tags
+  , crFrom :: [(Text, Set Text)] -- a curated tag -> the tags that give it ("from")
+  }
+
+-- by album, from the tags of all its versions, the same on each. Run after attachCurated.
+attachClassical :: ClassicalRule -> AL.AlbumLog -> Layer -> Map AlbumKey Album -> Map AlbumKey Album
+attachClassical cr alog ly am = M.mapWithKey put am
+ where
+  tag = "my.classical"
+  tagsBy = M.fromListWith S.union [(nameOf ly k, S.fromList (albumTags a)) | (k, a) <- M.toList am]
+  offBy = M.mapKeys (AL.idOfName alog) (AL.alTagsOff alog)
+  classical = M.mapWithKey isClassical tagsBy
+  put k a = a{albumTags = filter (/= tag) (albumTags a) <> [tag | M.findWithDefault False (nameOf ly k) classical]}
+  isClassical n ts
+    | tag `S.member` ts = True
+    | tag `S.member` M.findWithDefault S.empty n offBy = False
+    | has (crNo cr) = False
+    | has (crYes cr) || has (crStores cr) = True
+    | not (S.null genres) = has (S.fromList ["genre.classical", "genre.opera"])
+    | otherwise = has (crHint cr)
+   where
+    has = not . S.null . S.intersection ts
+    genres = S.filter ("genre." `T.isPrefixOf`) ts
+
+-- The curated tags that other tags give ("from" in curated-tags.json: my.jazz from genre.jazz
+-- and storage.jazz): an album has them if one of its versions has one of those, unless the tag
+-- was taken off by hand. Run after attachClassical, which goes by the tags put on by hand.
+attachFrom :: ClassicalRule -> AL.AlbumLog -> Layer -> Map AlbumKey Album -> Map AlbumKey Album
+attachFrom cr alog ly am = if null (crFrom cr) then am else M.mapWithKey put am
+ where
+  tagsBy = M.fromListWith S.union [(nameOf ly k, S.fromList (albumTags a)) | (k, a) <- M.toList am]
+  offBy = M.mapKeys (AL.idOfName alog) (AL.alTagsOff alog)
+  given = M.mapWithKey (\n ts -> [t | (t, src) <- crFrom cr, not (S.null (S.intersection src ts)), t `S.notMember` M.findWithDefault S.empty n offBy]) tagsBy
+  put k a = a{albumTags = albumTags a <> filter (`notElem` albumTags a) (M.findWithDefault [] (nameOf ly k) given)}
+
+-- the rule's curated tags and stores, from the two files; nothing there: the genres decide
+readClassicalRule :: IO ClassicalRule
+readClassicalRule = do
+  bs <- curatedFile
+  stores <- classicalStores
+  let from = either (const []) catMaybes $ eitherDecodeStrict bs >>= parseEither (mapM (withObject "curated" (\o -> (\t f -> (,) (T.toLower t) . S.fromList . map T.toLower <$> f) <$> o .: "tag" <*> o .:? "from")))
+      says :: [(Text, Text)]
+      says = either (const []) catMaybes $ eitherDecodeStrict bs >>= parseEither (mapM (withObject "curated" (\o -> (\t c -> (,) (T.toLower t) <$> c) <$> o .: "tag" <*> o .:? "classical")))
+      those w = S.fromList [t | (t, c) <- says, c == w]
+  pure ClassicalRule{crYes = those "yes", crNo = those "no", crHint = those "if no genre", crStores = S.fromList (map ("storage." <>) stores), crFrom = from}
+
 -- the rated.* tags of a rating (0: none), as FromDiscogs gives them for a Discogs rating
 ratedTags :: Int -> [Text]
 ratedTags = \case
@@ -431,26 +496,32 @@ ratedTags = \case
   4 -> ["rated.", "rated.****", "rated.like"]
   _ -> ["rated.", "rated.*****", "rated.like"]
 
--- The curated tags clutter offers (~/Sync/clutter/curated-tags.json, $CLUTTER_CURATED_TAGS:
--- [{"tag":"my.piano","name":"Piano"}, …], in the sidebar's order), then any my.* tag in use
--- that the file does not name (its name: the tag without "my."). A missing or broken file
--- is an empty list.
-readCurated :: [Text] -> IO [(Text, Text)]
-readCurated inUse = do
+-- a curated tag as clutter offers it; "menu": it is in the lists' Music menu, "not": and so
+-- is everything without it, under this name ("Non-classical")
+data Curated = Curated {cuTag :: Text, cuName :: Text, cuMenu :: Bool, cuNot :: Text}
+
+-- what curated-tags.json holds ("[]" if it is not there)
+curatedFile :: IO ByteString
+curatedFile = do
   fn <-
     lookupEnv "CLUTTER_CURATED_TAGS" >>= \case
       Just f | not (null f) -> pure f
       _ -> (\h -> h </> "Sync" </> "clutter" </> "curated-tags.json") . fromMaybe "." <$> lookupEnv "HOME"
   ok <- doesFileExist fn
-  listed <-
-    if not ok
-      then pure []
-      else do
-        bs <- readFileBS fn
-        pure . either (const []) id $
-          eitherDecodeStrict bs >>= parseEither (mapM (withObject "curated" (\o -> (,) <$> (T.toLower <$> o .: "tag") <*> o .: "name")))
-  let known = S.fromList (map fst listed)
-      extra = [(t, T.drop 3 t) | t <- ordNub (sort inUse), "my." `T.isPrefixOf` t, not (S.member t known)]
+  if ok then readFileBS fn else pure "[]"
+
+-- The curated tags clutter offers (~/Sync/clutter/curated-tags.json, $CLUTTER_CURATED_TAGS:
+-- [{"tag":"my.piano","name":"Piano"}, …], in the sidebar's order), then any my.* tag in use
+-- that the file does not name (its name: the tag without "my."). A missing or broken file
+-- is an empty list.
+readCurated :: [Text] -> IO [Curated]
+readCurated inUse = do
+  bs <- curatedFile
+  let listed =
+        either (const []) id $
+          eitherDecodeStrict bs >>= parseEither (mapM (withObject "curated" (\o -> Curated <$> (T.toLower <$> o .: "tag") <*> o .: "name" <*> o .:? "menu" .!= False <*> o .:? "not" .!= "")))
+  let known = S.fromList (map cuTag listed)
+      extra = [Curated t (T.drop 3 t) False "" | t <- ordNub (sort inUse), "my." `T.isPrefixOf` t, not (S.member t known)]
   pure (listed <> extra)
 
 -- The album-level tags that come from one version: length.* (the lead's) and rated.* (from

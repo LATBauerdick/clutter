@@ -243,6 +243,8 @@ type CandV =      { cvKey :: String
 type Curated =    { ctTag :: String
                   , ctName :: String
                   , ctCount :: Int
+                  , ctMenu :: Maybe Boolean -- in the lists' Music menu; Nothing from an older server
+                  , ctNot :: Maybe String -- there too: the name of everything without the tag, "" if not offered
                   }
 -- /api/reviewq: a file album the inventory could not link for sure, with the albums it may
 -- be a version of (the inventory's choice first)
@@ -445,6 +447,7 @@ data Action = ToggleSortOrder
             | RateAlbum String Int -- album, stars 1–5; 0 takes the rating off
             | ShowCurated String -- the view of a curated tag: All, focused on that tag
             | ShowSaved (Array (Tuple String Boolean)) -- a saved focus (Never-played vinyl): All, with that focus
+            | SetMusic (Maybe (Tuple String Boolean)) -- the Music menu: a curated tag, or without it; Nothing: all music
             | LoadCurated -- fetch the curated tags and their counts again
             | SetAddQ String
             | CloseFind -- the hits away
