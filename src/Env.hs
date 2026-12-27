@@ -63,7 +63,7 @@ import Control.Exception (try)
 import qualified AlbumLayer as AL
 import Collection (appleOnly, attachAlbumPlays, attachAlbums, attachAppleGone, attachCollection, attachCurated, buildLayer, collectionFile, followMove, readAlbumLog, readMoves, settleLookups, shelfIndexTags, spreadAlbumTags)
 import FromApple (appleAlbums, appleDropped, readAppleStore)
-import Jellyfin (JellyfinStore (..), jellyfinAlbums, readJellyfinStore)
+import Jellyfin (JellyfinStore (..), jellyfinAlbums, readJellyfinStore, storeLabels)
 import Listened (listenedDir, listenedName, listenedRows, listenedYears, readPlays)
 import Data.Time (addUTCTime, defaultTimeLocale, formatTime, getCurrentTime)
 import Relude
@@ -79,6 +79,7 @@ import Types (
   EnvR (..),
   Layer (..),
   MenuParams (..),
+  StoreName (..),
   PlayEvent (..),
   SortOrder (..),
   rowOfName,
@@ -102,6 +103,7 @@ envUpdateMenuParams :: AppM MenuParams
 envUpdateMenuParams = do
   envr <- envGetEnvr
   env <- ask
+  labels <- liftIO storeLabels
 
   let ss = sorts env -- sort criteria
       sts :: [Text] -- sorted tags
@@ -139,6 +141,7 @@ envUpdateMenuParams = do
           , mlistNames = sli
           , mlocNames = slo
           , mjellyfin = jellyfinWeb env
+          , mstores = map (uncurry StoreName) labels
           }
   pure ms
 

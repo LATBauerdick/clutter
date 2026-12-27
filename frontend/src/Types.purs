@@ -375,6 +375,7 @@ type MenuParams = { msorts :: Array String
                   , mlistNames :: Array String
                   , mlocNames :: Array String
                   , mjellyfin :: String -- Jellyfin as the browser reaches it; "" if there is none
+                  , mstores :: Maybe (Array { name :: String, label :: String }) -- storage locations shown under another name; Nothing from an older server
                   }
 type ParamsJ =    { timeStamp :: String
                   , params :: MenuParams

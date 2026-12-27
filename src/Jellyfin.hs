@@ -19,6 +19,7 @@ module Jellyfin (
   jellyfinPaths,
   jellyfinApi,
   storePath,
+  storeLabels,
 ) where
 
 import Data.Aeson (FromJSON (..), Value, eitherDecode, withObject, (.!=), (.:?))
@@ -91,6 +92,32 @@ readJellyfinStore = do
           let as' = M.mapKeys T.toLower as
           hPutStrLn stderr $ "jellyfin: " <> show (M.size as') <> " albums"
           pure (JellyfinStore (web w) as')
+
+-- The names the storage locations are shown under: the "label" of an entry in the storage map
+-- (CLUTTER_STORAGE_MAP), where it has one. Read each time the menu is asked for, so a
+-- changed label shows after a reload of the page. Tags and list names keep the "name".
+newtype StoreLabel = StoreLabel (Maybe (Text, Text))
+instance FromJSON StoreLabel where
+  parseJSON = withObject "storage map entry" $ \o -> do
+    n <- o .:? "name"
+    l <- o .:? "label"
+    pure (StoreLabel ((,) <$> n <*> mfilter (not . T.null) l))
+
+storeLabels :: IO [(Text, Text)]
+storeLabels = do
+  fn <-
+    lookupEnv "CLUTTER_STORAGE_MAP" >>= \case
+      Just f | not (null f) -> pure f
+      _ -> do
+        home <- fromMaybe "." <$> lookupEnv "HOME"
+        pure $ home </> "Sync" </> "clutter" </> "storage-map.json"
+  ok <- doesFileExist fn
+  if not ok
+    then pure []
+    else
+      eitherDecode <$> readFileLBS fn >>= \case
+        Left err -> hPutStrLn stderr ("storage map " <> fn <> ": " <> err) $> []
+        Right es -> pure (ordNub [nl | StoreLabel (Just nl) <- es])
 
 -- playing times in seconds, where Jellyfin has one
 jellyfinSecs :: JellyfinStore -> Map Text Int

@@ -29,6 +29,7 @@ import Types (Album, VersionRef, AlbumRef, ReviewJ, Track, State, AlbumList(..),
 import RenderPlayer (hasNow, nowLink, renderBar, renderNow)
 import RenderTopMenu (renderSide, renderTop, renderTools, shownAlbums)
 import Quality (bestVersion, kindOf, versionOnShow)
+import Stores (filesLabel, storeName)
 import Links (Added(..), addedOf)
 
 render :: forall m0. State -> H.ComponentHTML Action () m0
@@ -75,7 +76,7 @@ render state =
             [ HH.a [ HP.href "#", HE.onClick \_ -> ShowAlbum row.rrKey, HP.title "Open the file album" ]
                    [ HH.text (row.rrTitle <> " — " <> (if row.rrArtist == "" then "no album artist" else row.rrArtist)) ]
             , HH.small_ [ HH.text (" " <> S.joinWith " · " (filter (_ /= "")
-                            [ row.rrYear, if row.rrMins == "" || row.rrMins == "0" then "" else row.rrMins <> " min", row.rrStorage ])) ]
+                            [ row.rrYear, if row.rrMins == "" || row.rrMins == "0" then "" else row.rrMins <> " min", storeName state row.rrStorage ])) ]
             , if row.rrUrl == "" then HH.text "" else
                 HH.a [ rc "rv-jf", HP.href row.rrUrl, HP.target "_blank", HP.title "Open in Jellyfin" ] [ HH.text "Jellyfin ↗" ]
             ]
@@ -93,7 +94,7 @@ render state =
                     [ HH.text "Link" ]
         , HH.a [ HP.href "#", HE.onClick \_ -> ShowAlbum c.cvKey, HP.title "Open this album" ]
                [ HH.text (c.cvTitle <> " — " <> c.cvArtist) ]
-        , HH.small_ [ HH.text (" " <> c.cvFormat <> (if c.cvReleased == "" then "" else " · " <> S.take 4 c.cvReleased)) ]
+        , HH.small_ [ HH.text (" " <> filesLabel state c.cvFormat <> (if c.cvReleased == "" then "" else " · " <> S.take 4 c.cvReleased)) ]
         ]
 
   albumView :: forall m. Maybe Album -> DateTime -> H.ComponentHTML Action () m
@@ -159,6 +160,22 @@ render state =
     | f == "Streaming" = "Stream"
     | otherwise = S.trim (fromMaybe f (head (S.split (Pattern ",") f)))
 
+  -- the version of an album of one: its format, or for files the server's kind of label with
+  -- where they are stored ("Files · imspl"), from the album's storage tag (LATB 12-27)
+  onlyVersion :: Album -> VersionRef
+  onlyVersion a = { k: a.albumID, l: label }
+    where
+    label
+      | S.take 1 a.albumID == "J" = S.joinWith " · " ([ "Files" ] <> take 1 (mapMaybe (S.stripPrefix (Pattern "storage.")) a.albumTags))
+      | otherwise = a.albumFormat
+
+  -- a version's name beside its icon: files by their store alone ("Manzoni"), since the
+  -- icon says that they are files (LATB 12-27)
+  besideIcon :: String -> String
+  besideIcon l = case S.stripPrefix (Pattern "Files · ") l of
+    Just n -> storeName state n
+    Nothing -> shortVersion l
+
   -- a version's mark: the icon of its kind (a record by its format, Tidal, Apple Music,
   -- Qobuz, files) with its name beside it, a link where the version lives
   versionMark :: forall m. VersionRef -> String -> H.ComponentHTML Action () m
@@ -168,8 +185,8 @@ render state =
                   Nothing -> [])
                <> [ HH.span [ tc "ver-name" ] [ HH.text txt ] ]
     in case versionOpen v of
-      Just o -> HH.a ([ HP.href o.href, HP.title (o.title <> " · " <> v.l), tc "ver" ] <> (if o.app then [] else [ HP.target "_blank" ])) body
-      Nothing -> HH.span [ tc "ver", HP.title v.l ] body
+      Just o -> HH.a ([ HP.href o.href, HP.title (o.title <> " · " <> filesLabel state v.l), tc "ver" ] <> (if o.app then [] else [ HP.target "_blank" ])) body
+      Nothing -> HH.span [ tc "ver", HP.title (filesLabel state v.l) ] body
 
   -- the order of an album's versions (LATB, 12-05): records, files, Tidal, Apple Music,
   -- Qobuz -- what he owns first (the server sends them so; sorted here too)
@@ -239,11 +256,11 @@ render state =
     where
     vs0 = case a.albumVersions of
       Just vs | length vs > 1 -> sortWith versionRank vs
-      _ -> [ { k: a.albumID, l: a.albumFormat } ]
+      _ -> [ onlyVersion a ]
     -- one entry per name, with the number of versions under it
-    names = nub (map (\v -> shortVersion v.l) vs0)
-    groups = mapMaybe (\n -> map (\v -> { v, n, count: length (filter (\w -> shortVersion w.l == n) vs0) })
-                                   (find (\w -> shortVersion w.l == n) vs0)) names
+    names = nub (map (\v -> besideIcon v.l) vs0)
+    groups = mapMaybe (\n -> map (\v -> { v, n, count: length (filter (\w -> besideIcon w.l == n) vs0) })
+                                   (find (\w -> besideIcon w.l == n) vs0)) names
     -- the face's record says how many discs it has: "Vinyl ×2"
     discs = discsOf a
     between xs = concat (mapWithIndex (\i x -> if i == 0 then [ x ] else [ HH.span [ tc "ver-sep" ] [ HH.text " · " ], x ]) xs)
@@ -283,12 +300,12 @@ render state =
     -- one line (LATB 12-26), and the location -- a click shows that shelf
     let np = length a.albumListenedDates
         year = if a.albumReleased == "0" then "" else S.take 4 a.albumReleased
-        -- the versions as on the card, each with its mark and full name ("Files · imspl")
+        -- the versions as on the card, each with its mark and name
         vs0 = case a.albumVersions of
           Just vs | length vs > 1 -> sortWith versionRank vs
-          _ -> [ { k: a.albumID, l: shortVersion a.albumFormat } ]
+          _ -> [ if S.take 1 a.albumID == "J" then onlyVersion a else { k: a.albumID, l: shortVersion a.albumFormat } ]
         vers = [ HH.p [ tc "hov-meta hov-vers" ]
-                   (concat (mapWithIndex (\i v -> (if i == 0 then [] else [ HH.span [ tc "ver-sep" ] [ HH.text " · " ] ]) <> [ versionMark v v.l ]) vs0)) ]
+                   (concat (mapWithIndex (\i v -> (if i == 0 then [] else [ HH.span [ tc "ver-sep" ] [ HH.text " · " ] ]) <> [ versionMark v (if S.take 1 v.k == "J" then besideIcon v.l else v.l) ]) vs0)) ]
         plays = if np == 0 then (if a.albumPlays > 0 then "played before the log" else "not played yet")
                 else if np == 1 then "played once" else "played " <> show np <> "×"
         -- "48 min", "1h10"; one that stands in for a missing length says whose it is
@@ -500,7 +517,7 @@ render state =
                                else HH.text m ] ]
              Nothing -> []
     dots parts = S.joinWith " · " (filter (_ /= "") parts)
-    playsWhat v = dots [ if kindOf v == "T" then "Tidal" else "Files", v.veStorage, fromMaybe "" v.veQuality ]
+    playsWhat v = dots [ if kindOf v == "T" then "Tidal" else "Files", storeName state v.veStorage, fromMaybe "" v.veQuality ]
     what v = if kindOf v == "T" then "the Tidal album" else "the files, from the player's own library,"
     play v mode = if kindOf v == "T" then NodePlay (S.drop 1 v.veKey) mode else NodePlayFiles v.veKey mode
     modesMenu v =
@@ -512,7 +529,7 @@ render state =
         ]
     -- the versions that play: Tidal, then each file album the player has
     shortcuts =
-      map (\v -> let label = dots [ if kindOf v == "T" then "the Tidal album" else "the files", v.veStorage, fromMaybe "" v.veQuality ] in
+      map (\v -> let label = dots [ if kindOf v == "T" then "the Tidal album" else "the files", storeName state v.veStorage, fromMaybe "" v.veQuality ] in
                  HH.button [ cls "av-round av-short", HE.onClick \_ -> play v "replace"
                            , HP.title ("Play " <> label <> " on " <> state.nodeName <> ", replacing its queue") ]
                            [ HH.img [ HP.src (if kindOf v == "T" then "/icons/tidal-is.png" else "/icons/files-icon.svg"), HP.alt label ] ])
@@ -705,7 +722,7 @@ render state =
           name = dots case kind of
             "D" -> [ firstFormat v.veFormat, year ]
             "T" -> [ "Tidal", year ]
-            "J" -> [ "Files", v.veStorage ]
+            "J" -> [ "Files", storeName state v.veStorage ]
             "A" -> [ "Apple Music", year ]
             "Q" -> [ "Qobuz", year ]
             _ -> [ v.veFormat ]
@@ -731,8 +748,8 @@ render state =
                           [ HH.text (shelf <> " · #" <> show n) ] ]
             Nothing -> []
           storage = if v.veStorage == "" then [] else
-            [ HH.button [ cls "av-linkbtn", HE.onClick \_ -> ShowList (AlbumList (Just ("Server " <> v.veStorage))), HP.title ("All albums stored in " <> v.veStorage) ]
-                        [ HH.text ("Storage " <> v.veStorage) ] ]
+            [ HH.button [ cls "av-linkbtn", HE.onClick \_ -> ShowList (AlbumList (Just ("Server " <> v.veStorage))), HP.title ("All albums stored in " <> storeName state v.veStorage) ]
+                        [ HH.text ("Storage " <> storeName state v.veStorage) ] ]
           open label = case versionOpen vk of
             Just o -> [ (if o.app then appl else ext) o.href label o.title ]
             Nothing -> []
@@ -834,7 +851,7 @@ render state =
         [ if c.cvCover == "" then HH.span [ cls "av-thit-img" ] [] else HH.img [ HP.src c.cvCover, HP.alt "", cls "av-thit-img" ]
         , HH.div [ cls "av-thit-what" ] $
             [ HH.a [ HP.href "#", HE.onClick \_ -> ShowAlbum c.cvKey, HP.title "Open this album" ] [ HH.text c.cvTitle ]
-            , HH.div_ [ HH.text (dots [ c.cvArtist, c.cvFormat, S.take 4 c.cvReleased ]) ] ]
+            , HH.div_ [ HH.text (dots [ c.cvArtist, filesLabel state c.cvFormat, S.take 4 c.cvReleased ]) ] ]
             <> (if c.cvHas == "" then [] else [ HH.div_ [ HH.text ("has " <> c.cvHas <> ", which stays as a second edition") ] ])
         , HH.div [ cls "av-hit-acts" ] $
             [ HH.button [ cls "pill", HP.type_ HP.ButtonButton, HE.onClick \_ -> JoinAlbum c.cvKey a.albumID, HP.title "The same album: join them (every version of both)" ] [ HH.text "+ Add" ] ]
@@ -1013,7 +1030,7 @@ render state =
       ]
     shownName = case shownKind of
       "D" -> firstFormat shown.veFormat
-      "J" -> dots [ "Files", shown.veStorage ]
+      "J" -> dots [ "Files", storeName state shown.veStorage ]
       _ -> shownLabel
     trackRows :: Array Track -> Array (H.ComponentHTML Action () m)
     trackRows ts =

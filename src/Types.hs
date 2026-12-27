@@ -19,6 +19,7 @@ module Types (
   PlayEvent (..),
   SortOrder (..),
   MenuParams (..),
+  StoreName (..),
   AppM,
   Env (..),
   EnvR (..),
@@ -41,7 +42,7 @@ import Relude
 import Servant (Handler)
 import qualified Text.Show
 
-import Data.Aeson (FromJSON (..), Options (..), ToJSON (..), Value (String), defaultOptions, genericParseJSON, genericToEncoding, genericToJSON, withText)
+import Data.Aeson (FromJSON (..), Options (..), ToJSON (..), Value (String), defaultOptions, object, genericParseJSON, genericToEncoding, genericToJSON, withText, (.=))
 import qualified Data.Text as T
 import Servant (FromHttpApiData (..))
 
@@ -106,9 +107,16 @@ data MenuParams = MenuParams
   , mlistNames :: [Text]
   , mlocNames :: [Text]
   , mjellyfin :: Text -- Jellyfin as a browser reaches it; "" if there is none
+  , mstores :: [StoreName] -- the storage locations that are shown under another name
   }
   deriving (Eq, Show, Generic)
 instance ToJSON MenuParams
+
+-- what a storage location (tag storage.<name>, list "Server <name>") is shown as
+data StoreName = StoreName {snName :: Text, snLabel :: Text}
+  deriving (Eq, Show)
+instance ToJSON StoreName where
+  toJSON s = object ["name" .= snName s, "label" .= snLabel s]
 
 pLocList :: Text -> Bool -- lists with location info
 pLocList n = case viaNonEmpty head . words $ n of

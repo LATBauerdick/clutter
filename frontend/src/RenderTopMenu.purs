@@ -17,7 +17,7 @@ import Halogen.HTML.Properties as HP
 import Halogen.HTML.Events as HE
 import Web.UIEvent.KeyboardEvent as KE
 
-import Data.Array (length, filter, find, null, elem, nub, mapMaybe, head, last, reverse, sort, any)
+import Data.Array (length, filter, find, null, elem, nub, mapMaybe, head, last, reverse, sort, sortWith, any)
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Map as M
 import Data.Set as Set
@@ -26,6 +26,7 @@ import Data.String (take, drop, toLower, contains, split, indexOf, trim) as S
 import Data.String.Pattern (Pattern(..))
 
 import RenderPlayer (hasNow, nowLink)
+import Stores (listTitle, storeName, tagText)
 import Types (Album, SortOrder (..), State, AlbumList(..),  Action(..))
 
 cls :: forall r i. String -> HP.IProp ( class :: String | r ) i
@@ -143,7 +144,8 @@ renderSide state =
     if null server then [] else
       [ HH.details (if elem current server then [ HP.attr (HH.AttrName "open") "" ] else [])
           ([ HH.summary_ [ HH.text "On the server" ] ]
-           <> map (\n -> itemAs (if n == "Server" then "Everything" else S.drop 7 n) n) server
+           <> map (\n -> itemAs (if n == "Server" then "Everything" else storeName state (S.drop 7 n)) n)
+                  (sortWith (\n -> if n == "Server" then "" else S.toLower (storeName state (S.drop 7 n))) server)
            -- the review of the inventory's matches that were not linked for sure
            <> [ HH.button [ cls (if state.review /= Nothing then "nav-item nav-on" else "nav-item")
                           , HE.onClick \_ -> ShowReview
@@ -272,7 +274,7 @@ renderTop state =
     | inList state =
         let n = length (shownAlbums state)
             all = length state.albumList in
-        [ HH.text state.menu.ln
+        [ HH.text (listTitle state state.menu.ln)
         , HH.small_ [ HH.text (if n == all then counted all else show n <> " of " <> counted all) ]
         ] <> case state.notice of
                Just m -> [ HH.small [ cls "notice", HP.title m ] [ HH.text m ] ]
@@ -360,7 +362,7 @@ renderTools state =
   chip (Tuple t on) =
     HH.span [ cls (if on then "chipf" else "chipf chipf-not") ]
       [ HH.button [ HE.onClick \_ -> ToggleFocus t, HP.title (if on then "Albums with this tag — click: without it" else "Albums without this tag — click: with it") ]
-                  [ HH.text ((if on then "#" else "− #") <> t) ]
+                  [ HH.text ((if on then "#" else "− #") <> tagText state t) ]
       , HH.button [ HE.onClick \_ -> SetFocus (filter (\x -> fst x /= t) ffs), HP.title "Take it out" ] [ HH.text "×" ]
       ]
 
@@ -368,7 +370,7 @@ renderTools state =
   -- Discogs styles. Click: has the tag, again: has not, and back; × on its chip takes it out.
   tags = state.menu.params.msts
   tf = S.toLower (S.trim state.tagFilter)
-  shown = if tf == "" then tags else filter (\t -> S.contains (Pattern tf) (S.toLower t)) tags
+  shown = if tf == "" then tags else filter (\t -> S.contains (Pattern tf) (S.toLower (t <> " " <> tagText state t))) tags
   prefix t = case S.indexOf (Pattern ".") t of
     Just i -> S.take i t
     Nothing -> ""
@@ -381,7 +383,7 @@ renderTools state =
                        Just false -> "tag tag-not"
                        Nothing -> "tag")
               , HE.onClick \_ -> ToggleFocus t ]
-              [ HH.text t ]
+              [ HH.text (tagText state t) ]
   section title ts = if null ts then [] else [ HH.h5_ [ HH.text title ], HH.div_ (map tagBtn ts) ]
   focusPicker =
     [ HH.input [ cls "search", HP.placeholder "Filter the tags", HP.value state.tagFilter, HE.onValueInput SetTagFilter ] ]
