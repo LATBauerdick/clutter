@@ -352,6 +352,7 @@ body { margin: 0; }
   padding: 14px 8px 30px 8px;
   position: sticky;
   top: 0;
+  box-sizing: border-box;
   height: 100vh;
   overflow-y: auto;
 }
@@ -649,6 +650,8 @@ a.player-name { text-decoration: none; }
 /* Now Playing (RenderPlayer.purs): the bar at the bottom of every page, and the view that
    fills the window. --np is the position, set by GetStuff.setProgress. */
 .np-has { padding-bottom: calc(66px + env(safe-area-inset-bottom)); }
+/* the side bar scrolls by itself: its last line has to come out above the bar too */
+.np-has > .side { padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
 .np-bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 25; display: flex; align-items: center; gap: 12px; height: calc(64px + env(safe-area-inset-bottom)); padding: 2px 16px env(safe-area-inset-bottom) 10px; background: white; border-top: 1px solid #dcd8d0; }
 .np-line { position: absolute; left: 0; right: 0; top: -1px; height: 2px; background: linear-gradient(#5b5bd6, #5b5bd6) no-repeat; background-size: var(--np, 0%) 100%; }
 .np-open { flex: none; border: 0; padding: 0; background: none; cursor: pointer; }

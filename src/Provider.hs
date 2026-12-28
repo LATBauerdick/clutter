@@ -24,6 +24,7 @@ module Provider (
   tidalList,
   appleList,
   allList,
+  storeOnly,
 )
 where
 
@@ -177,9 +178,14 @@ arrivalsList later since ly am =
     _ -> False
   date a = M.findWithDefault (albumAdded a) (albumID a) later
 
--- "All": every album
+-- "All": every album but those that are only in a store kept apart (collection.store:
+-- Manzoni). A play or Keep brings them in; the store's own lists and the search always have
+-- them (LATB 2026-12-27)
 allList :: Layer -> Map AlbumKey Album -> Vector AlbumKey
-allList ly am = rowsByAdded ly am (M.keys am)
+allList ly am = rowsByAdded ly am [k | (k, a) <- M.toList am, not (storeOnly a)]
+
+storeOnly :: Album -> Bool
+storeOnly a = "collection.store" `elem` albumTags a
 
 -- the albums on Tidal: every album with a Tidal version, held or only linked
 tidalList :: Layer -> Map AlbumKey Album -> Vector AlbumKey
@@ -198,14 +204,15 @@ appleList ly am = rowsByAdded ly am [k | k <- M.keys am, any isApple (allVersion
     A _ -> True
     _ -> False
 
--- the albums on the file server: every album with a file version, or with one in a
--- storage location (tag storage.<name>, on every version of the album)
-serverList :: Layer -> Maybe Text -> Map AlbumKey Album -> Vector AlbumKey
-serverList ly mstorage am = rowsByAdded ly am [k | (k, a) <- M.toList am, wanted a]
+-- the albums on the file server: every album with a file version in a store that is not kept
+-- apart (Manzoni has a fold of its own; LATB 2026-12-27), or with one in a storage location
+-- (tag storage.<name>, on every version of the album)
+serverList :: [Text] -> Layer -> Maybe Text -> Map AlbumKey Album -> Vector AlbumKey
+serverList apart ly mstorage am = rowsByAdded ly am [k | (k, a) <- M.toList am, wanted a]
  where
   wanted a = case mstorage of
     Just s -> ("storage." <> s) `elem` albumTags a
-    Nothing -> any ("storage." `T.isPrefixOf`) (albumTags a)
+    Nothing -> any (\t -> "storage." `T.isPrefixOf` t && T.drop 8 t `notElem` apart) (albumTags a)
 
 -- Tidal's "Save for later" list as the album store has it: album, date saved (the album
 -- itself may carry the date it became a favourite)

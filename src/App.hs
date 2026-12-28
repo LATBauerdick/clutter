@@ -64,7 +64,7 @@ import NowPlaying (Now (..), QItem (..), albumOfNow, bluosEtag, bluosNow, bluosQ
 import Quality (qualityRank)
 import Refresh (Source (..), missingSnapshots, refreshAfter, refreshGuarded, refreshLoop, laterLoop, sourceName, withStoreLock)
 import Signal (Said (..), listen, listsChanged, showOn, usedWithin)
-import Provider (readTidalDropped)
+import Provider (readTidalDropped, storeOnly)
 import Search (searchAlbums, searchArtists)
 import SearchWords (searchFor)
 import TidalSearch (Hit (..), Kind (..), Want (..), findOnTidal)
@@ -1778,13 +1778,14 @@ clutterServer sd =
   isRecordOf ly i k = k `elem` versionsOfKey ly i && k `notElem` concat (M.elems (lyStandIns ly))
 
   -- the curated tags clutter offers (curated-tags.json, then those in use it does not
-  -- name), with how many album rows have each
+  -- name), with how many albums of the list All have each
   serveCurated :: AppM [CuratedJ]
   serveCurated = do
     tix <- asks tagsR >>= readIORef
     ly <- asks layerR >>= readIORef
+    am <- asks albumsR >>= readIORef
     let used = [t | t <- M.keys tix, "my." `TX.isPrefixOf` t]
-        rows t = length (ordNub (map (nameOf ly) (M.findWithDefault [] t tix)))
+        rows t = length (ordNub [nameOf ly k | k <- M.findWithDefault [] t tix, not (maybe False storeOnly (M.lookup k am))])
     ts <- liftIO (readCurated used)
     pure [CuratedJ{ctTag = cuTag c, ctName = cuName c, ctCount = rows (cuTag c), ctMenu = cuMenu c, ctNot = cuNot c} | c <- ts]
 

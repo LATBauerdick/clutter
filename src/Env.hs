@@ -63,7 +63,7 @@ import Control.Exception (try)
 import qualified AlbumLayer as AL
 import Collection (appleOnly, attachAlbumPlays, attachAlbums, attachAppleGone, attachCollection, attachClassical, attachCurated, attachFrom, ClassicalRule, readClassicalRule, buildLayer, collectionFile, followMove, readAlbumLog, readMoves, settleLookups, shelfIndexTags, spreadAlbumTags)
 import FromApple (appleAlbums, appleDropped, readAppleStore)
-import Jellyfin (JellyfinStore (..), jellyfinAlbums, readJellyfinStore, shownTitles, storeLabels, workFiles)
+import Jellyfin (JellyfinStore (..), apartStores, jellyfinAlbums, readJellyfinStore, shownTitles, storeLabels, workFiles)
 import Search (artistAlbums, searchAlbums)
 import Listened (listenedDir, listenedName, listenedRows, listenedYears, readPlays)
 import Data.Time (addUTCTime, defaultTimeLocale, formatTime, getCurrentTime)
@@ -531,11 +531,11 @@ getList' ln = case listenedName ln of
         withLayer (\ly am -> V.fromList (artistAlbums ly am facts n))
     | ln == "Tidal" -> withLayer tidalList
     | ln == "Apple Music" -> withLayer appleList
-    | ln == "Server" -> withLayer (`serverList` Nothing)
+    | ln == "Server" -> liftIO apartStores >>= \apart -> withLayer (\ly -> serverList apart ly Nothing)
     | Just s <- T.stripPrefix "Server " ln, ": " `TX.isInfixOf` s -> do
         js <- M.findWithDefault [] s <$> liftIO workFiles
         withLayer (\_ am -> V.fromList (filter (`M.member` am) (map (J . fst) js)))
-    | Just s <- T.stripPrefix "Server " ln -> withLayer (`serverList` Just s)
+    | Just s <- T.stripPrefix "Server " ln -> withLayer (\ly -> serverList [] ly (Just s))
     | otherwise -> getDiscogsList ln
  where
   withLayer :: (Layer -> Map AlbumKey Album -> b) -> AppM b
