@@ -36,7 +36,7 @@ versionOnShow a mx key = case mx >>= \x -> find (\v -> v.veKey == key) x.xvers o
   blank =
     { veKey: key, veHeld: false, veMember: false, veTitle: "", veArtist: "", veFormat: "", veUrl: "", veCover: "", veReleased: "", veAdded: ""
     , veTracks: Nothing, veSecs: Nothing, veSecsFrom: Nothing, veQuality: Nothing, veRank: 0, veLabel: Nothing, veKind: Nothing, veExplicit: false
-    , veFav: false, veGone: false, veGoneSince: Nothing, veLater: false, vePlays: false, vePlace: Nothing, veStorage: "" }
+    , veFav: false, veGone: false, veGoneSince: Nothing, veLater: false, vePlays: false, vePlaces: [], veStorage: "" }
 
 -- The version of the best quality among those the player can play (a Tidal edition not gone
 -- from Tidal, files whose folder the player has; a record is not played): on a tie Tidal,

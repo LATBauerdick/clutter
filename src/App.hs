@@ -352,7 +352,7 @@ data VersionJ = VersionJ
   , veGoneSince :: Maybe Text
   , veLater :: Bool -- on Tidal's "Save for later" list
   , vePlays :: Bool -- the chosen player can play it: a Tidal album not gone, files in a folder it has
-  , vePlace :: Maybe (Text, Int) -- a record's shelf or box and its position there
+  , vePlaces :: [(Text, Text)] -- a record's place (its list, "Place box-cd3") and its position there as shown, "" for none; then those of its parts
   , veStorage :: Text -- a file album's storage location, "" if none
   }
   deriving (Show, Generic)
@@ -478,7 +478,8 @@ type API23 =
 --   /api/albumsplit/:aid?version=K  K, a version of aid's album, is its own album again
 --   /api/albumlead/:aid?version=K   K leads aid's album; without version: back to the rule
 --   /api/albumfind/:aid?q=words     any album row whose title and artist have all the
---                                   words, for "Same album as…" (not aid's own album)
+--                                   words, for "Same album as…" (not aid's own album); or
+--                                   the album with that id (q=Cmsjq6ssr)
 type API24 =
   "api"
     :> "albumjoin"
@@ -692,7 +693,7 @@ instance ToJSON AlbumJ
 data AlbumsJ = AlbumsJ
   { listName :: Text
   , -- , lalbums :: [Album]
-    lalbums :: [(Album, Maybe (Text, Int))]
+    lalbums :: [(Album, Maybe (Text, Text))]
   , lrows :: [RowL] -- row by row: which album (or record) it is, and what a click opens
   , lversions :: [[VersionL]] -- row by row: the album's versions, key and label as the Versions block names them ("Vinyl", "Tidal", "Files · imspl"); [] for an album of one
   }
@@ -713,6 +714,10 @@ data RowL = RowL
 instance ToJSON RowL where
   toJSON r = object ["id" .= rwId r, "open" .= rwOpen r, "secs" .= (fst <$> rwLength r), "secsFrom" .= (snd =<< rwLength r)]
 
+-- where a record itself is (its parts come after it)
+firstPlace :: Map AlbumKey [(Text, Text)] -> AlbumKey -> Maybe (Text, Text)
+firstPlace m k = viaNonEmpty head (M.findWithDefault [] k m)
+
 rowL :: AlbumKey -> AlbumKey -> AlbumKey -> RowL
 rowL i o k = RowL i o k Nothing
 
@@ -729,7 +734,7 @@ withLength ly facts r = r{rwLength = opened <|> own (rwKey r) <|> standsIn}
 -- AlbumsJ plus, row by row, the time of that play (same JSON keys as AlbumsJ)
 data ListenedJ = ListenedJ
   { ljName :: Text
-  , ljAlbums :: [(Album, Maybe (Text, Int))]
+  , ljAlbums :: [(Album, Maybe (Text, Text))]
   , ljPlayed :: [Text]
   , ljRows :: [RowL]
   , ljVersions :: [[VersionL]]
@@ -872,11 +877,12 @@ clutterServer sd =
     keys0 <- case T.stripPrefix "#" ln of
       Just tag -> envGetTag tag
       Nothing -> V.toList <$> getList env ln
-    -- the CDR folder in the order of the CD box, where every CDR sits: by its slot (C<n>
-    -- in the Discogs Location field, albumLocIdx), records without one last; the folder's
+    -- the CDR folder in the order of the CD box, where every CDR sits: by its slot
+    -- (Env.slotsR), records without one last; the folder's
     -- own order is Discogs'. (The box holds CDs and DVDs too, so the box list stays the
     -- place list and CDR the medium.)
-    let slot k = M.lookup k am >>= albumLocIdx
+    slots <- (\ks -> M.fromList (zip ks [0 :: Int ..])) <$> (asks slotsR >>= readIORef)
+    let slot k = M.lookup k slots
         keys = if ln == "CDR" then sortOn (\k -> (isNothing (slot k), slot k)) keys0 else keys0
     -- A shelf list's rows are records, each with its own tags (Collection.shelfIndexTags).
     -- Every other list shows an album once, as its row (its lead version), which matches
@@ -1007,7 +1013,7 @@ clutterServer sd =
     pure
       ListenedJ
         { ljName = if y == "all" then "Listened" else "Listened " <> y
-        , ljAlbums = [(a, albumID a `M.lookup` locs envr) | (_, a) <- ordered]
+        , ljAlbums = [(a, firstPlace (locs envr) (albumID a)) | (_, a) <- ordered]
         , ljPlayed = peTs . fst <$> ordered
         , ljRows = [let k = albumID a; i = nameOf ly k in withLength ly facts (rowL i i k) | (_, a) <- ordered]
         , ljVersions = [versionLabels ly (albums envr) (albumID a) | (_, a) <- ordered]
@@ -1043,11 +1049,13 @@ clutterServer sd =
           , not (T.null (albumCover v)) =
               a{albumCover = albumCover v}
           | otherwise = a
+        -- in a place's list the position there, else the record's own place
+        placeHere k = find ((== ln) . fst) (M.findWithDefault [] k (locs envr)) <|> firstPlace (locs envr) k
         shown = [(r, folderTitle r (ownCover r a)) | r <- V.toList rows, Just a <- [M.lookup (rwKey r) am]]
     pure
       AlbumsJ
         { listName = ln
-        , lalbums = [(a, M.lookup (rwKey r) (locs envr)) | (r, a) <- shown]
+        , lalbums = [(a, placeHere (rwKey r)) | (r, a) <- shown]
         , lrows = map (withLength ly facts . fst) shown
         , lversions = [versionLabels ly am (rwKey r) | (r, _) <- shown]
         }
@@ -1165,14 +1173,6 @@ clutterServer sd =
           Just (s, n) -> let f = ownFacts facts k in f{afLength = s <|> (if afTracks f == Just n || isNothing (afTracks f) then afLength f else Nothing), afTracks = Just n}
           Nothing -> ownFacts facts k
         storageOf b = fromMaybe "" (viaNonEmpty head (mapMaybe (T.stripPrefix "storage.") (albumTags b)))
-        -- where a record is: its shelf and position, or its CD box from the Discogs Location
-        -- field ("Box CDs …")
-        placeOf k b = case k of
-          D _ ->
-            M.lookup k lcs <|> case albumLocation b of
-              Just loc | "Box CDs" `T.isInfixOf` TX.take 7 loc -> Just ("Box CDs", fromMaybe 0 (albumLocIdx b))
-              _ -> Nothing
-          _ -> Nothing
         members = (let ms = membersOf ly i in if length ms > 1 then ms else []) <> lookupsOf ly i
         bare k =
           VersionJ
@@ -1184,7 +1184,7 @@ clutterServer sd =
               veFav = False, veGone = isJust (afGone (ownFacts facts k)), veGoneSince = afGone (ownFacts facts k), veLater = False
             , -- a linked Tidal album plays, held or not
               vePlays = case k of T _ -> isNothing (afGone (ownFacts facts k)); _ -> False
-            , vePlace = Nothing, veStorage = ""
+            , vePlaces = [], veStorage = ""
             }
         -- (an Apple Music album has its details from the store of its own)
         versionV k = case M.lookup k am <|> M.lookup k apple of
@@ -1224,7 +1224,7 @@ clutterServer sd =
                       T _ -> not (has "tidal.gone")
                       J j -> M.findWithDefault False j fnode
                       _ -> False
-                  , vePlace = placeOf k b
+                  , vePlaces = M.findWithDefault [] k lcs
                   , veStorage = st
                   }
         candV b = CandV{cvKey = albumID b, cvTitle = albumTitle (entitle b), cvArtist = albumArtist b, cvFormat = if isFileKey (albumID b) then "Files" <> (let st = storageOf b in if T.null st then "" else " · " <> st) else albumFormat b, cvReleased = albumReleased b, cvCover = albumCover b, cvHas = ""}
@@ -1866,7 +1866,8 @@ clutterServer sd =
     pure RowJ{rjTime = dtl, rjInfo = info, rjResult = if jOk && tOk && qOk && dOk && aOk then 1 else 0, rjRow = rowOf ly i}
 
   -- any album row whose title and artist have all the words asked for (SearchWords), not aid's
-  -- own album; at most 20, by title
+  -- own album; at most 20, by title. An id (C, D, T, A, J …) of an album clutter has finds that
+  -- album; a bare number stays a word
   serveAlbumfind :: AlbumKey -> Maybe Text -> AppM [CandV]
   serveAlbumfind i0 mq = do
     i <- keyOf i0
@@ -1874,9 +1875,14 @@ clutterServer sd =
     ly <- asks layerR >>= readIORef
     let me = nameAny ly i
         candOf b = CandV{cvKey = albumID b, cvTitle = albumTitle b, cvArtist = albumArtist b, cvFormat = albumFormat b, cvReleased = albumReleased b, cvCover = albumCover b, cvHas = ""}
-    pure $ case searchFor (fromMaybe "" mq) of
-      Nothing -> []
-      Just hit ->
+        q = T.strip (fromMaybe "" mq)
+        byId = do
+          k <- if TX.all Ch.isDigit q then Nothing else parseKey q
+          M.lookup (rowOf ly (heldKey ly k)) am
+    pure $ case (byId, searchFor q) of
+      (Just b, _) -> [candOf b | nameAny ly (albumID b) /= me]
+      (_, Nothing) -> []
+      (_, Just hit) ->
         map candOf . take 20 . sortOn (\b -> (TX.toLower (albumTitle b), TX.toLower (albumArtist b))) $
           [b | b <- M.elems am, rowOf ly (albumID b) == albumID b, hit (albumTitle b <> " " <> albumArtist b), nameAny ly (albumID b) /= me]
 

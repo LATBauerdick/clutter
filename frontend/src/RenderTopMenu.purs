@@ -85,10 +85,6 @@ renderSide state =
   works = mapMaybe (\n -> workOf n <#> \w -> { n, store: w.store, work: w.work }) (filter isServer names)
   workStores = nub (map _.store works)
   server = filter (\n -> isServer n && workOf n == Nothing && not (elem (S.drop 7 n) workStores)) names
-  firstWord n = fromMaybe "" (head (S.split (Pattern " ") n))
-  shelves = filter (\n -> firstWord n == "Shelf") locs
-  cubes = filter (\n -> firstWord n == "Cube") locs
-  otherLocs = filter (\n -> not (elem (firstWord n) [ "Shelf", "Cube" ])) locs
   current = if inList state then state.menu.ln else ""
   -- (a tag view is All with a focus: the tag lights up, not All)
   item n =
@@ -153,8 +149,8 @@ renderSide state =
     in if null ls then [] else foldOf "nav-fold" "Streaming" ls StreamingClick (map item ls)
   -- what LATB owns on disc (all of Discogs), by place; the media are in the Music menu (CDs)
   recordsFold =
-    let ls = cubes <> shelves <> sortWith (\n -> if n == "Box CDs" then 0 else 1) otherLocs <> filter (_ == "No place") names
-    in if elem "Discogs" names then source "Records" "Discogs" (elem current ls || any onSaved saved) (map item ls <> savedViews) else []
+    let ls = locs <> filter (_ == "No place") names
+    in if elem "Discogs" names then source "Records" "Discogs" (elem current ls || any onSaved saved) (map (\n -> itemAs (listTitle state n) n) ls <> savedViews) else []
   filesFold =
     let ls = sortWith (\n -> S.toLower (storeName state (S.drop 7 n))) (filter (_ /= "Server") server)
     in if null server then [] else
@@ -336,12 +332,11 @@ rowsNoun state k =
       tags = state.menu.params.msts
       -- a Discogs collection folder named after a medium (CD, Vinyl, Streaming…): its records
       isMedium = elem ("format." <> S.toLower ln) tags && elem ("folder." <> S.toLower ln) tags
-      firstWord = fromMaybe "" (head (S.split (Pattern " ") ln))
   in if ln == "Tidal" then (if one then "Tidal album" else "Tidal albums")
      else if ln == "Apple Music" then (if one then "Apple Music album" else "Apple Music albums")
      else if ln == "Server" || S.take 7 ln == "Server " then (if one then "file album" else "file albums")
      else if S.take 8 ln == "Listened" then (if one then "play" else "plays")
-     else if ln == "Discogs" || ln == "No place" || isMedium || elem ln state.menu.params.mlocNames || elem firstWord [ "Shelf", "Cube" ]
+     else if ln == "Discogs" || ln == "No place" || isMedium || elem ln state.menu.params.mlocNames
        then (if one then "record" else "records")
      else (if one then "album" else "albums")
 

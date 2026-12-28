@@ -1,7 +1,7 @@
 -- The names the storage locations of the files are shown under ("imspl" -> "Manzoni"): the
 -- labels in the server's storage map (MenuParams.mstores). Tags, list names and links keep
 -- the internal name; only what is written on the page goes through here (LATB 12-27).
-module Stores (storeName, filesLabel, listTitle, tagText, workOf) where
+module Stores (storeName, filesLabel, listTitle, placeText, tagText, workOf) where
 
 import Prelude
 
@@ -10,6 +10,7 @@ import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Data.String (drop, indexOf, stripPrefix, take) as S
 import Data.String.Pattern (Pattern(..))
 
+import Data.Tuple (Tuple(..))
 import Types (State)
 
 storeName :: State -> String -> String
@@ -35,6 +36,7 @@ listTitle state t = case workOf t of
            | otherwise -> "Files · " <> storeName state n
     Nothing | t == "Server" -> "Files"
             | t == "Discogs" -> "Records"
+            | Just p <- find (\q -> q.list == t) (fromMaybe [] state.menu.params.mplaces) -> p.name
             | Just y <- S.stripPrefix (Pattern "Listened") t -> "Plays" <> y
             | Just q <- S.stripPrefix (Pattern "Search ") t -> "Search: " <> q
             | Just n <- S.stripPrefix (Pattern "Artist ") t -> n
@@ -46,6 +48,10 @@ workOf t = do
   s <- S.stripPrefix (Pattern "Server ") t
   i <- S.indexOf (Pattern ": ") s
   pure { store: S.take i s, work: S.drop (i + 2) s }
+
+-- where a record is: "Box CD3 · B14", "Cube E1 Pop · #12", "Basement"
+placeText :: State -> Tuple String String -> String
+placeText state (Tuple place pos) = listTitle state place <> (if pos == "" then "" else " · " <> pos)
 
 -- a tag: "storage.imspl"
 tagText :: State -> String -> String

@@ -6,7 +6,10 @@ import Listened
 import Relude
 import System.Directory (doesDirectoryExist, getTemporaryDirectory, removeDirectoryRecursive)
 import System.FilePath ((</>))
-import Data.Aeson (encode)
+import Data.Aeson (Value (Null), encode, object, (.=))
+import Data.Aeson.Types (parseMaybe)
+import qualified Data.Map.Strict as M
+import Places (Counted (..), Place (..), Put (..), Thing, inPlaces, placeLine)
 import SearchWords (searchFor)
 import qualified Data.Text as T
 import Types (Album (..), AlbumKey (..), TagFolder (..), keyText, parseKey)
@@ -58,6 +61,13 @@ check name ok = do
   putStrLn $ (if ok then "ok   " else "FAIL ") <> name
   pure ok
 
+-- records (release, "pos") in one place, in the order they were put there
+puts :: [(Int, Text)] -> Map Thing (Int, Put)
+puts ks = M.fromList [((D k, ""), (n, Put "x" p)) | (n, (k, p)) <- zip [1 ..] ks]
+
+at :: Counted -> [(Int, Text)] -> [(Place, [(AlbumKey, Text)])]
+at c = map (second (map (first fst))) . inPlaces (const True) [Place "x" "X" "G" c] . puts
+
 main :: IO ()
 main = do
   tmp <- getTemporaryDirectory
@@ -93,6 +103,15 @@ main = do
       , check "bad keys are rejected" (all (isNothing . parseKey) ["", "X12", "T", "Tabc"])
       , check "key text round trip" (parseKey (keyText (T 187293380)) == Just (T 187293380))
       , check "key as JSON" (encode (T 187293380) == "\"T187293380\"")
+      , check "a row counts from its order, words last" (map (map snd . snd) (at Row [(1, "2"), (2, "top"), (3, "1"), (4, "1.5"), (5, "")]) == [["#1", "#2", "#3", "#4", "top"]])
+      , check "a row's order" (map (map fst . snd) (at Row [(1, "2"), (2, "top"), (3, "1"), (4, "1.5"), (5, "")]) == [[D 3, D 4, D 1, D 5, D 2]])
+      , check "stacks count each by itself" (map snd (at Stacks [(1, "B7"), (2, "A1"), (3, "B2"), (4, "C10"), (5, "C9")]) == [[(D 2, "A1"), (D 3, "B1"), (D 1, "B2"), (D 5, "C1"), (D 4, "C2")]])
+      , check "slots keep their numbers" (map snd (at Slots [(1, "C551"), (2, "C99"), (3, "")]) == [[(D 2, "C99"), (D 1, "C551"), (D 3, "")]])
+      , check "a record not held leaves its place" (map (map snd . snd) (inPlaces (/= D 1) [Place "x" "X" "G" Row] (puts [(1, "1"), (2, "2")])) == [["#1"]])
+      , check "a place line" (parseMaybe placeLine (object ["op" .= ("place" :: Text), "key" .= ("D5" :: Text), "place" .= ("cd3" :: Text), "pos" .= ("B14" :: Text)]) == Just (Just ((D 5, ""), Just (Put "cd3" "B14"))))
+      , check "a place line that takes it away" (parseMaybe placeLine (object ["op" .= ("place" :: Text), "key" .= ("D5" :: Text), "place" .= Null]) == Just (Just ((D 5, ""), Nothing)))
+      , check "a part has a place of its own, and says so" (map snd (inPlaces (const True) [Place "x" "X" "G" Slots, Place "y" "Y" "G" Uncounted] (M.fromList [((D 5, ""), (1, Put "y" "")), ((D 5, "DVD"), (2, Put "x" "C562"))])) == [[((D 5, "DVD"), "C562 (DVD)")], [((D 5, ""), "")]])
+      , check "only a record has a place" (isNothing (parseMaybe placeLine (object ["op" .= ("place" :: Text), "key" .= ("T5" :: Text), "place" .= ("cd3" :: Text)])))
       , check "never played" (playedTags 0 0 == ["played.never"])
       , check "played only before the log" (playedTags 0 3 == ["played.", "played.early"])
       , check "log count, marked on Discogs" (playedTags 2 1 == ["played.", "played.twice"])

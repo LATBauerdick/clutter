@@ -30,7 +30,7 @@ import Types (Album, VersionRef, AlbumRef, ReviewJ, Track, State, AlbumList(..),
 import RenderPlayer (hasNow, nowLink, renderBar, renderNow)
 import RenderTopMenu (renderSide, renderTop, renderTools, shownAlbums)
 import Quality (bestVersion, kindOf, versionOnShow)
-import Stores (filesLabel, storeName)
+import Stores (filesLabel, listTitle, placeText, storeName)
 import Links (Added(..), addedOf)
 
 render :: forall m0. State -> H.ComponentHTML Action () m0
@@ -271,9 +271,9 @@ render state =
             _ -> g.n <> (if g.count > 1 then " ×" <> show g.count else "")
       in versionMark g.v txt
     pos = if not (pLocList state.listName) then [] else
-      case map snd a.albumShelf <|> a.albumLocIdx of
-        Just i -> [ HH.span [ tc "tile-pos" ] [ HH.text ("#" <> show i) ], HH.text " · " ]
-        Nothing -> []
+      case map snd a.albumShelf of
+        Just i | i /= "" -> [ HH.span [ tc "tile-pos" ] [ HH.text i ], HH.text " · " ]
+        _ -> []
     stars = if a.albumRating < 1 || a.albumRating > 5 then [] else
       [ HH.span [ tc "tile-stars", HP.title (show a.albumRating <> (if a.albumRating == 1 then " star" else " stars")) ]
                 [ HH.text (S.joinWith "" (replicate a.albumRating "★")) ] ]
@@ -319,10 +319,10 @@ render state =
                <> maybe "" (" " <> _) row.secsFrom
           _ -> ""
         loc = case a.albumShelf of
-          Just (Tuple shelf i) ->
+          Just at@(Tuple shelf _) ->
             [ HH.p [ tc "hov-meta" ]
-                [ HH.button [ tc "hov-loc", HE.onClick \_ -> ShowListSort (AlbumList (Just shelf)) "Default" Asc, HP.title ("Show " <> shelf) ]
-                            [ HH.text (shelf <> " · #" <> show i) ] ] ]
+                [ HH.button [ tc "hov-loc", HE.onClick \_ -> ShowListSort (AlbumList (Just shelf)) "Default" Asc, HP.title ("Show " <> listTitle state shelf) ]
+                            [ HH.text (placeText state at) ] ] ]
           Nothing -> []
         meta t = if t == "" then [] else [ HH.p [ tc "hov-meta" ] [ HH.text t ] ]
     in
@@ -458,18 +458,19 @@ render state =
 
     -- where the record on show is: its location list and position there, or its CD box; with
     -- another version on show, the album's first record that has a place. A click shows that shelf
-    whereIs = if isPhysical shown && detail /= Nothing then shown.vePlace
-              else head (mapMaybe _.vePlace vers) <|> a.albumShelf
-    whereView = case whereIs of
-      Just (Tuple shelf i) ->
-        HH.button [ cls "av-loc", HE.onClick \_ -> ShowListSort (AlbumList (Just shelf)) "Default" Asc
-                  , HP.title ("Show " <> shelf) ]
-                  [ HH.span_ [ HH.text "Location" ], HH.text (shelf <> " · #" <> show i) ]
-      -- a physical album in no location list; said only once the details are there
-      Nothing | isPhysical shown && detail /= Nothing ->
-        HH.div [ cls "av-loc av-loc-none", HP.title "In none of the location lists (Shelf, Cube, Box, …)" ]
-               [ HH.span_ [ HH.text "Location" ], HH.text "not filed" ]
-      Nothing -> HH.text ""
+    whereIs = if isPhysical shown && detail /= Nothing then shown.vePlaces
+              else fromMaybe (maybe [] (\p -> [ p ]) a.albumShelf) (find (not <<< null) (map _.vePlaces vers))
+    whereView
+      | not (null whereIs) = HH.div_ (map whereOne whereIs)
+      -- a record without a place; said only once the details are there
+      | isPhysical shown && detail /= Nothing =
+          HH.div [ cls "av-loc av-loc-none", HP.title "No place: in none of the cubes, shelves and boxes" ]
+                 [ HH.span_ [ HH.text "Location" ], HH.text "not filed" ]
+      | otherwise = HH.text ""
+    whereOne at@(Tuple shelf _) =
+      HH.button [ cls "av-loc", HE.onClick \_ -> ShowListSort (AlbumList (Just shelf)) "Default" Asc
+                , HP.title ("Show " <> listTitle state shelf) ]
+                [ HH.span_ [ HH.text "Location" ], HH.text (placeText state at) ]
     -- a Discogs release that is not a download or a stream
     isPhysical v = kindOf v == "D" && v.veFormat /= "Streaming" && not (S.contains (Pattern "File") v.veFormat)
 
@@ -753,11 +754,9 @@ render state =
           qual = dots [ if kind == "D" then S.joinWith ", " (map S.trim (drop 1 (S.split (Pattern ",") v.veFormat))) else fromMaybe "" v.veQuality
                       , if v.veExplicit then "explicit" else "" ]
           len = dots [ maybe "" (\n -> show n <> " tracks") v.veTracks, maybe "" (\s -> minutes s v.veSecsFrom) v.veSecs ]
-          place = case v.vePlace of
-            Just (Tuple shelf n) ->
-              [ HH.button [ cls "av-linkbtn", HE.onClick \_ -> ShowListSort (AlbumList (Just shelf)) "Default" Asc, HP.title ("Show " <> shelf) ]
-                          [ HH.text (shelf <> " · #" <> show n) ] ]
-            Nothing -> []
+          place = map (\at@(Tuple shelf _) ->
+              HH.button [ cls "av-linkbtn", HE.onClick \_ -> ShowListSort (AlbumList (Just shelf)) "Default" Asc, HP.title ("Show " <> listTitle state shelf) ]
+                        [ HH.text (placeText state at) ]) v.vePlaces
           storage = if v.veStorage == "" then [] else
             [ HH.button [ cls "av-linkbtn", HE.onClick \_ -> ShowList (AlbumList (Just ("Server " <> v.veStorage))), HP.title ("All albums stored in " <> storeName state v.veStorage) ]
                         [ HH.text ("Storage " <> storeName state v.veStorage) ] ]

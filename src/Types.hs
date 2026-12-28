@@ -20,6 +20,7 @@ module Types (
   SortOrder (..),
   MenuParams (..),
   StoreName (..),
+  PlaceName (..),
   AppM,
   Env (..),
   EnvR (..),
@@ -108,6 +109,7 @@ data MenuParams = MenuParams
   , mlocNames :: [Text]
   , mjellyfin :: Text -- Jellyfin as a browser reaches it; "" if there is none
   , mstores :: [StoreName] -- the storage locations that are shown under another name
+  , mplaces :: [PlaceName] -- the places of the records (Places): their lists, in the order of places.json
   }
   deriving (Eq, Show, Generic)
 instance ToJSON MenuParams
@@ -118,20 +120,25 @@ data StoreName = StoreName {snName :: Text, snLabel :: Text}
 instance ToJSON StoreName where
   toJSON s = object ["name" .= snName s, "label" .= snLabel s]
 
-pLocList :: Text -> Bool -- lists with location info
-pLocList n = case viaNonEmpty head . words $ n of
-  Just "Basement" -> True
-  Just "Box" -> True
-  Just "Cube" -> True
-  Just "Shelf" -> True
-  _ -> False
+-- a place's list ("Place cd3"), the name it is shown under, its group in the side bar
+data PlaceName = PlaceName {pnList :: Text, pnName :: Text, pnGroup :: Text}
+  deriving (Eq, Show)
+instance ToJSON PlaceName where
+  toJSON p = object ["list" .= pnList p, "name" .= pnName p, "group" .= pnGroup p]
+
+-- a place's list (Places.placeListName): its rows are records
+pLocList :: Text -> Bool
+pLocList = T.isPrefixOf "Place "
 
 type AppM = ReaderT Env Handler
 data Env = Env
   { albumsR :: IORef (Map AlbumKey Album)
   , listNamesR :: IORef (Map Text Int)
   , listsR :: IORef (Map Text (Int, Vector AlbumKey))
-  , locsR :: IORef (Map AlbumKey (Text, Int)) -- lookup (location, pos) by from albumID
+  , locsR :: IORef (Map AlbumKey [(Text, Text)]) -- a record -> its place's list and its position as shown, "" for none; then those of its parts
+  , placeListsR :: IORef (Map Text (Vector AlbumKey)) -- a place's list -> its records in order
+  , placesR :: IORef [PlaceName] -- the places, in the order of places.json
+  , slotsR :: IORef [AlbumKey] -- the records in places with fixed numbers (the CDR box), in that order
   , playsR :: IORef [PlayEvent] -- the play log, oldest first
   , discogsR :: IORef Discogs
   , tagsR :: IORef (Map Text [AlbumKey])
@@ -232,7 +239,7 @@ envGetEnvr = do
 
 data EnvR = EnvR
   { albums :: Map AlbumKey Album
-  , locs :: Map AlbumKey (Text, Int) -- lookup (location, pos) by from albumID
+  , locs :: Map AlbumKey [(Text, Text)] -- Env.locsR
   , plays :: [PlayEvent] -- the play log, oldest first
   , listNames :: Map Text Int
   , tags :: Map Text [AlbumKey]

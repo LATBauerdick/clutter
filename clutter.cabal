@@ -38,6 +38,7 @@ library
       Jellyfin
       Listened
       NowPlaying
+      Places
       Provider
       Quality
       Refresh

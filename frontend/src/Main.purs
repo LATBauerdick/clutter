@@ -128,6 +128,7 @@ defaultMenuParams =
   , mlocNames : [ ]
   , mjellyfin : ""
   , mstores : Nothing
+  , mplaces : Nothing
   }
 
 

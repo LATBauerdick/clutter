@@ -39,7 +39,7 @@ module Types  ( Album
               , pageSize
               ) where
 
-import Prelude (class Eq, class Show, (<<<), ($))
+import Prelude (class Eq, class Show, (==))
 import Halogen (ForkId)
 import Data.Newtype
 import Data.Maybe (Maybe(..), fromMaybe, maybe)
@@ -49,8 +49,7 @@ import Data.DateTime (DateTime)
 import Web.Event.Event (Event)
 import Data.Generic.Rep (class Generic)
 import Data.Show.Generic (genericShow)
-import Data.String.Utils ( words )
-import Data.Array ( head )
+import Data.String (take)
 
 data SortOrder = Asc | Desc
 derive instance eqSortOrder :: Eq SortOrder
@@ -63,14 +62,7 @@ pageSize :: Int
 pageSize = 2000
 
 pLocList :: AlbumList -> Boolean -- lists with location info
-pLocList (AlbumList xx) = maybe false xxx xx where
- xxx :: String -> Boolean
- xxx n = case head <<< words $ n of
-  Just "Basement" -> true
-  Just "Box" -> true
-  Just "Cube" -> true
-  Just "Shelf" -> true
-  _ -> false
+pLocList (AlbumList xx) = maybe false (\n -> take 6 n == "Place ") xx -- its name is in MenuParams.mplaces
 
 -- a list's row for an album drawn there
 rowRef :: Album -> RowRef
@@ -92,7 +84,7 @@ type Album =      { albumID :: String
                   , albumWiki :: Maybe String
                   , albumAllMusic :: Maybe String
                   , albumArtists :: Array ArtistRef
-                  , albumShelf :: Maybe (Tuple String Int)
+                  , albumShelf :: Maybe (Tuple String String) -- a record's place (its list) and its position there as shown, "" for none
                   , albumPlayedAt :: Maybe String -- set in the Listened views: the time of this play
                   , albumVersions :: Maybe (Array VersionRef) -- not in the server's album: set from the list's lversions, the album's versions, key and label ("Vinyl", "Tidal", "Files · imspl"); [] for an album of one
                   , albumRow :: Maybe RowRef -- set from the list's lrows
@@ -159,7 +151,7 @@ type VersionX =   { veKey :: String -- D…, T…, A…, Q…, J…
                   , veGoneSince :: Maybe String
                   , veLater :: Boolean -- on Tidal's "Save for later" list
                   , vePlays :: Boolean -- the chosen player can play it
-                  , vePlace :: Maybe (Tuple String Int) -- a record's shelf or box and its position there
+                  , vePlaces :: Array (Tuple String String) -- a record's place (its list) and its position there as shown, "" for none; then those of its parts (a DVD, a second copy)
                   , veStorage :: String -- a file album's storage location, "" if none
                   }
 -- a name with its Tidal artist id
@@ -300,14 +292,14 @@ type AlbumJ =     { aid :: String
                   }
 
 type AlbumsJ =    { listName :: String
-                  , lalbums :: Array (Tuple Album (Maybe (Tuple String Int)))
+                  , lalbums :: Array (Tuple Album (Maybe (Tuple String String)))
                   , lrows :: Array RowRef -- row by row
                   , lversions :: Array (Array VersionRef) -- row by row
                   }
 
 -- /api/listenedq: AlbumsJ, one row per play, plus the time of each play
 type ListenedJ =  { listName :: String
-                  , lalbums :: Array (Tuple Album (Maybe (Tuple String Int)))
+                  , lalbums :: Array (Tuple Album (Maybe (Tuple String String)))
                   , lplayed :: Array String
                   , lrows :: Array RowRef
                   , lversions :: Array (Array VersionRef)
@@ -387,6 +379,7 @@ type MenuParams = { msorts :: Array String
                   , mlocNames :: Array String
                   , mjellyfin :: String -- Jellyfin as the browser reaches it; "" if there is none
                   , mstores :: Maybe (Array { name :: String, label :: String }) -- storage locations shown under another name; Nothing from an older server
+                  , mplaces :: Maybe (Array { list :: String, name :: String, group :: String }) -- the places of the records, in order
                   }
 type ParamsJ =    { timeStamp :: String
                   , params :: MenuParams

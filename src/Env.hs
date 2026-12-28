@@ -64,6 +64,7 @@ import qualified AlbumLayer as AL
 import Collection (appleOnly, attachAlbumPlays, attachAlbums, attachAppleGone, attachCollection, attachClassical, attachCurated, attachFrom, ClassicalRule, readClassicalRule, buildLayer, collectionFile, followMove, readAlbumLog, readMoves, settleLookups, shelfIndexTags, spreadAlbumTags)
 import FromApple (appleAlbums, appleDropped, readAppleStore)
 import Jellyfin (JellyfinStore (..), apartStores, jellyfinAlbums, readJellyfinStore, shownTitles, storeLabels, workFiles)
+import Places (Counted (..), Place (..), inPlaces, placeListName, readPlaces, readPuts)
 import Search (artistAlbums, searchAlbums)
 import Listened (listenedDir, listenedName, listenedRows, listenedYears, readPlays)
 import Data.Time (addUTCTime, defaultTimeLocale, formatTime, getCurrentTime)
@@ -81,6 +82,7 @@ import Types (
   Layer (..),
   MenuParams (..),
   StoreName (..),
+  PlaceName (..),
   PlayEvent (..),
   SortOrder (..),
   rowOfName,
@@ -106,6 +108,7 @@ envUpdateMenuParams = do
   env <- ask
   labels <- liftIO storeLabels
   works <- M.keys <$> liftIO workFiles
+  places <- readIORef (placesR env)
 
   let ss = sorts env -- sort criteria
       sts :: [Text] -- sorted tags
@@ -127,7 +130,8 @@ envUpdateMenuParams = do
           <> (if null storages then [] else "Server" : map ("Server " <>) storages)
           -- a store sorted by work: a list per work ("Server <store>: <work>")
           <> map ("Server " <>) works
-          <> filter (\n -> not (pLocList n || discogsListenedList n)) (M.keys (listNames envr))
+          -- (the location lists on Discogs are given up: the places are clutter's, Places)
+          <> filter (\n -> not (discogsPlaceList n || discogsListenedList n)) (M.keys (listNames envr))
 
       storages = mapMaybe (T.stripPrefix "storage.") (M.keys (tags envr))
 
@@ -136,18 +140,18 @@ envUpdateMenuParams = do
         [y, "Listened"] -> T.length y == 4 && T.all (`elem` ['0' .. '9']) y
         _ -> False
 
-      slo =
-        -- sorted locations
-        filter pLocList $ M.keys (listNames envr)
+      discogsPlaceList :: Text -> Bool
+      discogsPlaceList n = maybe False (`elem` ["Basement", "Box", "Cube", "Shelf"]) (viaNonEmpty head (words n))
 
   let ms =
         MenuParams
           { msorts = ss
           , msts = sts
           , mlistNames = sli
-          , mlocNames = slo
+          , mlocNames = map pnList places
           , mjellyfin = jellyfinWeb env
           , mstores = map (uncurry StoreName) labels
+          , mplaces = places
           }
   pure ms
 
@@ -220,8 +224,7 @@ envJellyfinReload = do
 
 -- Take the Discogs snapshot in again after update-json --discogs replaced it, without a
 -- restart (the self-refreshing cache, src/Refresh.hs): the collection as Discogs has it now
--- -- a release sold or removed leaves, as at a restart -- then folders, lists and the shelf
--- positions. Refused (Left, the albums stay as they are) when the snapshot reads as empty or
+-- -- a release sold or removed leaves, as at a restart -- then folders and lists. Refused (Left, the albums stay as they are) when the snapshot reads as empty or
 -- as more than a tenth smaller than the collection held now: that is a page that could not
 -- be read, not a sale. Returns (new, gone).
 envDiscogsReload :: AppM (Either Text (Int, Int))
@@ -251,7 +254,6 @@ envDiscogsReload = do
       let allLists = lm <> readFolderAids fns allAlbums
       writeIORef (listsR env) allLists
       writeIORef (listNamesR env) $ M.fromList [(ln, lid) | (ln, (lid, _)) <- M.toList allLists]
-      writeIORef (locsR env) $ M.fromList . concatMap (discogsLocList allAlbums) . filter (pLocList . fst) . M.toList $ lm
       pure (Right counts)
 
 -- the Wikidata links and the album facts read again (after update-json --links)
@@ -262,14 +264,19 @@ envLinksReload = do
   liftIO readDetailStore >>= writeIORef (albumFactsR env) . factsOf
   rebuild
 
--- create list of [ <albumID>, (locList name, locList position) ]
--- A shelf's position is the record's place in the list. The CD box (list 1627102) is
--- numbered by its slots: a record's position is its C<n> in the Discogs Location field
--- (albumLocIdx, "C551"), not its rank in the list, which skips the slots of multi-disc sets
--- and of records not in the list; a box record without a C<n> gets no position.
-discogsLocList :: Map AlbumKey Album -> (Text, (Int, Vector AlbumKey)) -> [(AlbumKey, (Text, Int))]
-discogsLocList am (ln, (1627102, aids)) = [(aid, (ln, n)) | aid <- V.toList aids, Just n <- [M.lookup aid am >>= albumLocIdx]]
-discogsLocList _ (ln, (_, aids)) = zipWith (\idx aid -> (aid, (ln, idx))) [1 ..] (V.toList aids)
+-- the places and which record is where, from places.json and the collection log (Places)
+putPlaces :: Env -> Map AlbumKey Album -> IO ()
+putPlaces env am = do
+  fn <- collectionFile
+  ps <- readPlaces fn
+  puts <- readPuts fn
+  let ins = inPlaces (`M.member` am) ps puts
+      ln = placeListName . plId
+  writeIORef (placesR env) [PlaceName (ln p) (plName p) (plGroup p) | p <- ps]
+  writeIORef (placeListsR env) $ M.fromList [(ln p, V.fromList (ordNub (map (fst . fst) ks))) | (p, ks) <- ins]
+  -- (the record itself before its parts: "" sorts first)
+  writeIORef (locsR env) . M.map (map snd . sortOn fst) $ M.fromListWith (flip (<>)) [(k, [(part, (ln p, pos))]) | (p, ks) <- ins, ((k, part), pos) <- ks]
+  writeIORef (slotsR env) [k | (p, ks) <- ins, plCount p == Slots, ((k, _), _) <- ks]
 
 -- the tags index for all albums in one pass; inserting album by album with L.union costs
 -- n^2 per tag, deferred to the tag's first use, which made a focus on a big tag
@@ -341,6 +348,7 @@ rebuild = do
   writeIORef (albumsR env) am
   writeIORef (tagsR env) (buildTags (M.elems am))
   writeIORef (shelfTagsR env) (buildTagsWith shelf am)
+  liftIO $ putPlaces env am
 
 -- initialize Env from the snapshots in cache/ (the server refreshes them itself, src/Refresh.hs)
 -- we do not yet have the App Monad, so this is in the IO Monad instead
@@ -422,12 +430,14 @@ envInit = do
   let lists' = lm <> fm
   let listNames' :: Map Text Int
       listNames' = M.fromList . map (\(ln, (lid, _)) -> (ln, lid)) $ M.toList lists'
-  let lcs' = M.fromList . concatMap (discogsLocList albums') . filter (pLocList . fst) . M.toList $ lm
 
   dr <- newIORef dc
   ar <- newIORef albums'
   lr <- newIORef lists'
-  lcs <- newIORef lcs'
+  lcs <- newIORef M.empty
+  plr <- newIORef M.empty
+  pnr <- newIORef []
+  slr <- newIORef []
   lds <- newIORef plays0
   lnr <- newIORef listNames'
   tr <- newIORef tagsMap
@@ -473,27 +483,32 @@ envInit = do
           , ("Title", sTitle)
           , ("Added", sAdded)
           ]
-  pure
-    Env
-      { discogsR = dr
-      , albumsR = ar
-      , listsR = lr
-      , locsR = lcs
-      , playsR = lds
-      , listNamesR = lnr
-      , tagsR = tr
-      , getList = getList'
-      , sorts = V.fromList $ M.keys sfs
-      , getSort = \am sn -> fromMaybe sDef (M.lookup sn sfs) am
-      , wikiLinksR = wlr
-      , albumFactsR = afr
-      , jellyfinWeb = jweb
-      , baseR = bsr
-      , appleR = apr
-      , appleDroppedR = apd
-      , layerR = lyr
-      , shelfTagsR = str
-      }
+  let env =
+          Env
+          { discogsR = dr
+          , albumsR = ar
+          , listsR = lr
+          , locsR = lcs
+          , placeListsR = plr
+          , placesR = pnr
+          , slotsR = slr
+          , playsR = lds
+          , listNamesR = lnr
+          , tagsR = tr
+          , getList = getList'
+          , sorts = V.fromList $ M.keys sfs
+          , getSort = \am sn -> fromMaybe sDef (M.lookup sn sfs) am
+          , wikiLinksR = wlr
+          , albumFactsR = afr
+          , jellyfinWeb = jweb
+          , baseR = bsr
+          , appleR = apr
+          , appleDroppedR = apd
+          , layerR = lyr
+          , shelfTagsR = str
+          }
+  putPlaces env albums'
+  pure env
 
 --
 -- define the function for (env getList) :: Text -> AppM ( Vector Int )
@@ -518,9 +533,9 @@ getList' ln = case listenedName ln of
     | ln == "No place" -> do
         rs <- getDiscogsList "Discogs"
         lcs <- asks locsR >>= readIORef
-        -- newest first; a place written in the Discogs Location field ("Elsa") counts as one
-        let placed am k = M.member k lcs || maybe False (not . TX.null . TX.strip) (M.lookup k am >>= albumLocation)
-        withLayer (\_ am -> V.fromList . sortOn (Down . fmap albumAdded . (`M.lookup` am)) . filter (\k -> M.member k am && not (placed am k)) $ V.toList rs)
+        -- newest first
+        withLayer (\_ am -> V.fromList . sortOn (Down . fmap albumAdded . (`M.lookup` am)) . filter (\k -> M.member k am && M.notMember k lcs) $ V.toList rs)
+    | pLocList ln -> M.findWithDefault V.empty ln <$> (asks placeListsR >>= readIORef)
     | ln == "All" -> withLayer allList
     -- what the search box finds, best first; an artist's albums, by year (Search)
     | Just q <- T.stripPrefix "Search " ln -> do
@@ -549,12 +564,6 @@ getDiscogsList ln = do
   if V.null aids'
     then do
       aids <- readDiscogsListAids lid
-      when (pLocList ln) $ do
-        lcs <- readIORef (locsR env)
-        am <- readIORef (albumsR env)
-        let lcs' = M.union (M.fromList (discogsLocList am (ln, (lid, aids)))) lcs
-        _ <- writeIORef (locsR env) lcs'
-        pure ()
       -- write back modified lists
       _ <- writeIORef (listsR env) $ M.insert ln (lid, aids) ls'
       pure aids
