@@ -249,7 +249,7 @@ type SearchJ =    { srQ :: String
 type Curated =    { ctTag :: String
                   , ctName :: String
                   , ctCount :: Int
-                  , ctMenu :: Maybe Boolean -- in the lists' Music menu; Nothing from an older server
+                  , ctMenu :: Maybe Boolean -- in the lists' Music menu; else a list to work through, in the sidebar's To do
                   , ctNot :: Maybe String -- there too: the name of everything without the tag, "" if not offered
                   }
 -- /api/reviewq: a file album the inventory could not link for sure, with the albums it may
@@ -325,7 +325,8 @@ type State =      { apiUrl :: String
                   , confirmDrop :: Boolean -- "Remove from clutter" was clicked: ask once more
                   , notice :: Maybe String -- the answer to the last update, shown in the top bar
                   , sideOpen :: Boolean
-                  , listenedOpen :: Boolean -- the sidebar's Listened fold, while a Listened list is on show; and that of a store sorted by work, while all of it is
+                  , listenedOpen :: Boolean -- the sidebar's fold whose whole list is on show (Records, Files, a store sorted by work), or one of whose lists is (Streaming, Plays)
+                  , todoOpen :: Boolean -- the sidebar's To do fold: only a click on its name opens or closes it
                   , search :: String
                   , searchR :: Maybe SearchJ -- what all of clutter has for the words, for the panel under the box
                   , searchOpen :: Boolean -- the top bar's loupe opened its box (a list: search it; anywhere: an id)
@@ -339,7 +340,7 @@ type State =      { apiUrl :: String
                   , catF :: Maybe CatFindJ -- what it answered (/api/tidalfind, /api/applefind)
                   , catBusy :: Boolean -- asked, no answer yet
                   , catAll :: Boolean -- all hits, not the first five
-                  , curated :: Array Curated -- the curated tags clutter offers (/api/curated): the sidebar's views, the album page's picker
+                  , curated :: Array Curated -- the curated tags clutter offers (/api/curated): the Music menu, the sidebar's To do, the album page's picker
                   , views :: Array View
                   , pos :: Int
                   , album :: Maybe Album
@@ -376,6 +377,7 @@ type State =      { apiUrl :: String
 type MenuState =  { params :: MenuParams
                   , ln :: String
                   , ffs :: Array (Tuple String Boolean)
+                  , music :: Maybe (Tuple String Boolean) -- the one of ffs that the Music menu chose; the same tag chosen elsewhere is a tag like any other (Music.musicOf)
                   , sortName :: String
                   , sso :: SortOrder
                   }
@@ -392,7 +394,7 @@ type ParamsJ =    { timeStamp :: String
 
 -- a view to go back to: an album, or a list with its focus and sort, or the review
 data View = VAlbum String String -- album, the version on show
-          | VList AlbumList String (Array (Tuple String Boolean)) String SortOrder
+          | VList AlbumList String (Array (Tuple String Boolean)) (Maybe (Tuple String Boolean)) String SortOrder -- the Maybe: MenuState.music
           | VReview
 
 data Action = ToggleSortOrder
@@ -452,8 +454,7 @@ data Action = ToggleSortOrder
             | LeadVersion String String -- album, version: that version leads the album; "": back to the rule
             | TagAlbum String String Boolean -- album, curated tag: put it on (true) or take it off (false)
             | RateAlbum String Int -- album, stars 1–5; 0 takes the rating off
-            | ShowCurated String -- the view of a curated tag: All, focused on that tag
-            | ShowSaved (Array (Tuple String Boolean)) -- a saved focus (Never-played vinyl): All, with that focus
+            | ShowSaved (Array (Tuple String Boolean)) -- a saved focus (Never-played vinyl, in Records): All, with that focus
             | SetMusic (Maybe (Tuple String Boolean)) -- the Music menu: a curated tag, or without it; Nothing: all music
             | LoadCurated -- fetch the curated tags and their counts again
             | SetAddQ String
@@ -469,8 +470,8 @@ data Action = ToggleSortOrder
             | TogglePop String -- open or close a menu: focus | sort | more
             | ClosePops -- a click beside the menus: close them and the drawer
             | StreamingClick -- the sidebar's "Streaming": show the service chosen last (Tidal at first) and open the fold; with one on show: open or close it
-            | StoreClick String -- the sidebar's fold of a store sorted by work: show all of it and open the fold; if it is on show: open or close it
-            | ListenedClick String -- the sidebar's "Listened": show that list (this year's) and open the fold; on a Listened list: open or close it
+            | FoldClick (Array String) String -- a fold of the sidebar, by the lists it stands for: with one of them on show open or close it, else show the second argument and open it (Records: its whole list; Plays: the newest year)
+            | TodoClick -- the sidebar's "To do": open or close the fold
             | ToggleSide -- the sidebar as a drawer (narrow screens)
             | SetSearch String
             | ToggleSearch -- the loupe: open the box, or close and empty it

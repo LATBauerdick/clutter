@@ -607,7 +607,7 @@ render state =
                                 [ HH.text s ]) styles
         <> (if null genres && null styles then [] else [ HH.span [ cls "av-chip-sep" ] [] ])
         <> map (\t -> HH.span [ cls "av-chip av-my" ]
-                        [ HH.button [ HE.onClick \_ -> ShowCurated t, HP.title ("All albums tagged " <> curatedName t) ] [ HH.text (curatedName t) ]
+                        [ HH.button [ HE.onClick \_ -> ShowFocus t, HP.title ("All albums tagged " <> curatedName t) ] [ HH.text (curatedName t) ]
                         , HH.button [ cls "av-my-x", HE.onClick \_ -> TagAlbum a.albumID t false, HP.title ("Take " <> curatedName t <> " off") ] [ HH.text "×" ] ])
                myTags
         <> (if null tagChoices then [] else

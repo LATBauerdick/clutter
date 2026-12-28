@@ -61,6 +61,7 @@ initialState = do -- should eventually be saved in preferences
       ms = { sortName : "Default"
            , ln : ln
            , ffs : []
+           , music : Nothing
            , sso : Asc
            , params : mps
            }
@@ -78,6 +79,7 @@ initialState = do -- should eventually be saved in preferences
         , confirmDrop: false
         , sideOpen: false
         , listenedOpen: false
+        , todoOpen: false
         , sortKept: Nothing
         , search: ""
         , searchR: Nothing

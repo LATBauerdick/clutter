@@ -379,11 +379,8 @@ body { margin: 0; }
 .side .nav-item { padding-left: 29px; }
 .nav-item:hover { background: rgba(127, 127, 127, .14); }
 .nav-item.nav-on { background: #e9ebfa; color: #5b5bd6; font-weight: 600; }
-.side details { margin: 0; }
-.side summary { list-style: none; cursor: pointer; padding: 6px 12px; border-radius: 7px; font-size: 14px; color: #1d1d1f; font-weight: 400; }
-.side summary:hover { background: rgba(127, 127, 127, .14); }
-.side details .nav-item, .side .nav-folded .nav-item { padding-left: 45px; }
-/* a fold that the app opens (Listened): looks like the <details> ones */
+.side .nav-folded .nav-item { padding-left: 45px; }
+/* a fold of the sidebar */
 .nav-fold {
   display: block;
   width: 100%;
@@ -400,12 +397,15 @@ body { margin: 0; }
   cursor: pointer;
 }
 .nav-fold:hover { background: rgba(127, 127, 127, .14); }
+/* Plays: a heading like Library and Sources that can be clicked; no triangle */
+.nav-head { display: block; width: 100%; text-align: left; border: 0; background: transparent; font-family: inherit; font-size: 12px; letter-spacing: .09em; text-transform: uppercase; color: #1d1d1f; margin: 18px 0 0 0; padding: 6px 12px; border-radius: 7px; font-weight: 700; cursor: pointer; }
+.nav-head:hover { background: rgba(127, 127, 127, .14); }
+.nav-head.nav-fold-on { background: #e9ebfa; color: #5b5bd6; }
+.nav-todo { margin-top: 18px; }
 /* closed, with one of its lists on show */
 .nav-fold.nav-fold-on { background: #e9ebfa; color: #5b5bd6; font-weight: 600; }
-/* one triangle for both kinds of fold */
-.side summary::-webkit-details-marker { display: none; }
-.nav-fold::before, .side summary::before { content: "▸"; display: inline-block; width: 17px; font-size: 14px; line-height: 1; }
-.nav-fold.nav-fold-open::before, .side details[open] > summary::before { content: "▾"; }
+.nav-fold::before { content: "▸"; display: inline-block; width: 17px; font-size: 14px; line-height: 1; }
+.nav-fold.nav-fold-open::before { content: "▾"; }
 .main { min-width: 0; }
 .top {
   display: flex;
@@ -479,6 +479,7 @@ a.player-name { text-decoration: none; }
 .pop.pop-open { display: block; }
 .pop.pop-right { left: auto; right: 0; }
 .pop-focus { width: min(640px, calc(100vw - 280px)); max-height: 70vh; overflow-y: auto; }
+.pop-music { max-height: 70vh; overflow-y: auto; }
 .pop h5 { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: #6b6b70; margin: 12px 0 4px 0; font-weight: 600; }
 .pop-note { font-size: 12px; color: #6b6b70; margin-top: 10px; }
 .menuitem { display: block; width: 100%; text-align: left; border: 0; background: transparent; color: #1d1d1f; font-family: inherit; font-size: 14px; padding: 7px 10px; border-radius: 7px; white-space: nowrap; cursor: pointer; }

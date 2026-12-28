@@ -71,7 +71,8 @@ handleAction = case _ of
     -- has the tag, has it not, and back; only the × of its chip takes it out (LATB 12-25)
     let nffs :: Array (Tuple String Boolean)
         nffs = M.toUnfoldable $ M.alter (Just <<< maybe true not) f mffs
-    H.modify_ _ { menu { ffs = nffs }}
+    -- a tag clicked here is a tag like any other from now on, not the Music menu's choice
+    H.modify_ \st -> st { menu { ffs = nffs, music = if map fst st.menu.music == Just f then Nothing else st.menu.music } }
     updateAlbumList
   SetSort sn -> do
     osn <- H.gets _.menu.sortName
@@ -178,14 +179,9 @@ handleAction = case _ of
         H.modify_ _ { notice = Just i }
       Right { rjInfo: i } -> H.modify_ _ { notice = Just i }
       Left _ -> H.modify_ _ { notice = Just "Rate: no answer" }
-  ShowCurated t -> do
-    pushView
-    adjustSort "All"
-    H.modify_ _ { listName = AlbumList (Just "All"), loading = true, menu { ln = "All", ffs = [ Tuple t true ] } }
-    updateAlbumList
   SetMusic mf -> do
     fo <- H.gets \st -> withMusic st mf
-    H.modify_ _ { menuOpen = Nothing }
+    H.modify_ _ { menuOpen = Nothing, menu { music = mf } }
     handleAction (SetFocus fo)
   LoadCurated -> do
     api <- H.gets _.apiUrl
@@ -280,31 +276,17 @@ handleAction = case _ of
   TogglePop p -> H.modify_ \st -> st { menuOpen = if st.menuOpen == Just p then Nothing else Just p }
   ClosePops -> H.modify_ _ { menuOpen = Nothing, sideOpen = false }
   StreamingClick -> do
+    services <- H.gets (A.filter (\n -> n == "Tidal" || n == "Apple Music") <<< _.menu.params.mlistNames)
+    last' <- H.liftEffect (loadSetting "clutter.stream")
+    handleAction (FoldClick services (if elem last' services then last' else "Tidal"))
+  FoldClick lists first -> do
     st <- H.get
-    let services = A.filter (\n -> n == "Tidal" || n == "Apple Music") st.menu.params.mlistNames
-    if maybe false (\n -> elem n services) (unwrap st.listName)
-      then H.modify_ _ { listenedOpen = not st.listenedOpen }
-      else do
-        last' <- H.liftEffect (loadSetting "clutter.stream")
-        H.modify_ _ { listenedOpen = true }
-        handleAction (ShowList (AlbumList (Just (if elem last' services then last' else "Tidal"))))
-  StoreClick whole -> do
-    st <- H.get
-    if unwrap st.listName == Just whole
+    if maybe false (\n -> elem n lists) (unwrap st.listName)
       then H.modify_ _ { listenedOpen = not st.listenedOpen }
       else do
         H.modify_ _ { listenedOpen = true }
-        handleAction (ShowList (AlbumList (Just whole)))
-  ListenedClick year -> do
-    st <- H.get
-    let onListened = case st.listName of
-          AlbumList (Just n) -> S.take 8 n == "Listened"
-          _ -> false
-    if onListened
-      then H.modify_ _ { listenedOpen = not st.listenedOpen }
-      else do
-        H.modify_ _ { listenedOpen = true }
-        handleAction (ShowList (AlbumList (Just year)))
+        handleAction (ShowList (AlbumList (Just first)))
+  TodoClick -> H.modify_ \st -> st { todoOpen = not st.todoOpen }
   ToggleSide -> H.modify_ \st -> st { sideOpen = not st.sideOpen, menuOpen = Nothing }
   -- the list on show filters at once; all of clutter is asked when the typing pauses
   SetSearch s -> do
@@ -369,13 +351,13 @@ handleAction = case _ of
           VReview -> loadReview
           -- the version that was on show, not the best one again (opened from a list)
           VAlbum aid ver -> H.modify_ _ { tab = "tracks" } *> showAlbumAt ver aid
-          VList alist ln ffs sn so -> do
+          VList alist ln ffs mu sn so -> do
             -- the entry brings its own sort; going back into a list with its own order (play
             -- log, shelf), keep the lists' sort
             H.modify_ _ { sortKept = if inOrder st ln && not (inOrder st st.menu.ln)
                                        then Just (Tuple st.menu.sortName st.menu.sso)
                                        else if inOrder st ln then st.sortKept else Nothing }
-            H.modify_ _ { listName = alist, loading = true, menu { ln = ln, ffs = ffs, sortName = sn, sso = so } }
+            H.modify_ _ { listName = alist, loading = true, menu { ln = ln, ffs = ffs, music = mu, sortName = sn, sso = so } }
             updateAlbumList
 
   ShowListSort alist sn so -> do
@@ -428,10 +410,10 @@ handleAction = case _ of
     updateAlbumList
   ShowFocus tag -> do
     pushView
-    -- from the album view: all albums with this tag (a genre chip, a tag)
+    -- all albums with this tag (the album page's chips, the sidebar's To do)
     let alist = AlbumList (Just "All")
     adjustSort "All"
-    H.modify_ _ { listName = alist, loading = true, menu { ln = "All", ffs = [ Tuple tag true ] } }
+    H.modify_ _ { listName = alist, loading = true, menu { ln = "All", ffs = [ Tuple tag true ], music = Nothing } }
     updateAlbumList
   AlbumPlayed aid -> do
     t <- titleOf aid
@@ -509,14 +491,16 @@ handleAction = case _ of
              else do
                H.modify_ _ { searchOpen = true, search = opened, notice = Just "Not an album link: it takes a Tidal, Apple Music or Qobuz album link, a Tidal track link, or an album id" }
                H.liftEffect loadView
-    case S.split (Pattern "\t") saved of
+    -- (a list saved before 12-27 has no sixth field, the Music menu's choice)
+    case (\ps -> if A.length ps == 5 then snoc ps "" else ps) (S.split (Pattern "\t") saved) of
       [ "album", aid ] | aid /= "" -> H.modify_ _ { listName = AlbumList Nothing } *> showAlbum aid -- on that version
-      [ "list", ln, sn, so, fs ] | ln /= "" -> do
-        let ffs = A.mapMaybe (\f -> case S.take 1 f of
-                                "1" -> Just (Tuple (S.drop 1 f) true)
-                                "0" -> Just (Tuple (S.drop 1 f) false)
-                                _ -> Nothing) (S.split (Pattern "\n") fs)
-        H.modify_ _ { listName = AlbumList (Just ln), loading = true, menu { ln = ln, ffs = ffs, sortName = sn, sso = if so == "Desc" then Desc else Asc } }
+      [ "list", ln, sn, so, fs, mu ] | ln /= "" -> do
+        let focusOf = \f -> case S.take 1 f of
+              "1" -> Just (Tuple (S.drop 1 f) true)
+              "0" -> Just (Tuple (S.drop 1 f) false)
+              _ -> Nothing
+            ffs = A.mapMaybe focusOf (S.split (Pattern "\n") fs)
+        H.modify_ _ { listName = AlbumList (Just ln), loading = true, menu { ln = ln, ffs = ffs, music = focusOf mu, sortName = sn, sso = if so == "Desc" then Desc else Asc } }
         updateAlbumList
       _ -> pure unit
     -- the players, in the background (a player that is off answers late): the one chosen
@@ -895,7 +879,7 @@ handleAction = case _ of
       _, _ | st.review /= Nothing -> Just VReview
       AlbumList Nothing, Just a -> Just (VAlbum a.albumID st.version)
       AlbumList Nothing, Nothing -> Nothing
-      l, _ -> Just (VList l st.menu.ln st.menu.ffs st.menu.sortName st.menu.sso)
+      l, _ -> Just (VList l st.menu.ln st.menu.ffs st.menu.music st.menu.sortName st.menu.sso)
 
     -- before showing something new: keep the view we are leaving at its history entry,
     -- drop what was ahead of it, and open a new entry for what comes
@@ -1075,12 +1059,14 @@ handleAction = case _ of
       sn <- H.gets _.menu.sortName
       so <- H.gets _.menu.sso
       ffs <- H.gets _.menu.ffs
+      mu <- H.gets _.menu.music
       let ln = fromMaybe "" mln
+          written (Tuple t b) = (if b then "1" else "0") <> t
       ls <- fetchAlbumList
       H.modify_ _ { loading = false, albumList = ls, selected = (Set.empty :: Set.Set String), shownMax = pageSize }
       -- remembered for a refresh or restart (not the review, not the album page's list)
       when (ln /= "") $ H.liftEffect $ saveView $ joinWith "\t"
-        [ "list", ln, sn, show so, joinWith "\n" (map (\(Tuple t b) -> (if b then "1" else "0") <> t) ffs) ]
+        [ "list", ln, sn, show so, joinWith "\n" (map written ffs), maybe "" written mu ]
 
     -- the albums of the list on show, as the server has them now
     fetchAlbumList :: forall output' m'. MonadAff m' => H.HalogenM State Action () output' m' (Array Album)
