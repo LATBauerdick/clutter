@@ -7,10 +7,8 @@
 {-# LANGUAGE TypeOperators #-}
 
 module FromDiscogs
-  ( readDiscogsListAids,
-    readDiscogsReleasesCache,
+  ( readDiscogsReleasesCache,
     readDiscogsRelease,
-    readDiscogsLists,
     readDiscogsFolders,
     readDiscogsFoldersCache,
   )
@@ -24,8 +22,6 @@ import qualified Data.Text as T
     stripSuffix,
     toCaseFold,
   )
-import Data.Vector (Vector)
-import qualified Data.Vector as V (empty, fromList)
 import GHC.Generics ()
 import Network.HTTP.Client (newManager)
 import Network.HTTP.Client.TLS (tlsManagerSettings)
@@ -37,12 +33,6 @@ import Types
   ( Discogs (..),
     Release (..),
   )
-
-data WLists = WLists
-  { pagination :: WPagination,
-    lists :: [WList]
-  }
-  deriving (Show, Generic)
 
 data WPagination = WPagination
   { pages :: Int,
@@ -121,26 +111,6 @@ data WFormat = WFormat
   }
   deriving (Show, Generic)
 
--- List Items
-newtype WLItems = WLItems {wlitems :: [WLAid]} deriving (Show, Generic)
-
-instance FromJSON WLItems where
-  parseJSON = withObject "wlitems" $ \o -> do
-    d_ <- o .: "items"
-    pure $ WLItems d_
-
-newtype WLAid = WLAid
-  { wlaid :: Int
-  }
-  deriving (Show)
-
-instance FromJSON WLAid where
-  parseJSON = withObject "wlaid" $ \o -> do
-    d_ <- o .: "id"
-    pure $ WLAid d_
-
-instance FromJSON WLists
-
 instance FromJSON WFolders
 
 instance FromJSON WList
@@ -179,19 +149,6 @@ type DiscogsAPI =
     :> QueryParam "token" Token
     :> Header "User-Agent" UserAgent
     :> Get '[JSON] WFolders
-    -- GET lists
-    :<|> "users"
-      :> Capture "name" UserName
-      :> "lists"
-      :> QueryParam "token" Token
-      :> Header "User-Agent" UserAgent
-      :> Get '[JSON] WLists
-    -- Get list items
-    :<|> "lists"
-      :> Capture "listid" Int
-      :> QueryParam "token" Token
-      :> Header "User-Agent" UserAgent
-      :> Get '[JSON] WLItems
     -- Get release item
     :<|> "users"
       :> Capture "name" UserName
@@ -207,16 +164,6 @@ discogsGetFolders ::
   Maybe Token ->
   Maybe UserAgent ->
   ClientM WFolders
-discogsGetLists ::
-  UserName ->
-  Maybe Token ->
-  Maybe UserAgent ->
-  ClientM WLists
-discogsGetList ::
-  Int ->
-  Maybe Token ->
-  Maybe UserAgent ->
-  ClientM WLItems
 discogsGetRelease ::
   UserName ->
   Int ->
@@ -225,7 +172,7 @@ discogsGetRelease ::
   ClientM WReleases
 discogsAPI :: Proxy DiscogsAPI
 discogsAPI = Proxy
-discogsGetFolders :<|> discogsGetLists :<|> discogsGetList :<|> discogsGetRelease = client discogsAPI
+discogsGetFolders :<|> discogsGetRelease = client discogsAPI
 
 getWr :: WReleases -> [WRelease]
 getWr wr = rs
@@ -388,49 +335,6 @@ releaseFromDiscogsApi di aid = do
       Nothing -> Left $ "No Release Found for " <> show aid
       Just r -> Right r
 
-listsFromDiscogsApi :: Discogs -> IO (Either String WLists)
-listsFromDiscogsApi di = do
-  m <- newManager tlsManagerSettings -- defaultManagerSettings
-  let (tok, un) = getToken di
-  let dc = mkClientEnv m discogsBaseUrl
-  -- get list and folder names and ids
-  let query :: ClientM WLists
-      query = discogsGetLists un (Just tok) userAgent
-  res <- runClientM query dc
-  pure $ case res of
-    Left err -> Left (show err)
-    Right r -> Right r
-
-readDiscogsLists :: Discogs -> IO (Map Text (Int, Vector Int))
-readDiscogsLists di = do
-  res <- case di of
-    DiscogsFile fn -> do
-      listsFromCacheFile fn
-    _ -> do
-      putTextLn "discogs: getting lists"
-      listsFromDiscogsApi di
-
-  case res of
-    Left err -> putTextLn $ "discogs error: " <> show err
-    Right _ -> pure ()
-  let ls :: [WList]
-      ls = case res of
-        Left _ -> []
-        -- (the location lists are given up, clutter keeps the places itself: Places)
-        Right wls -> filter (not . placeList . (\WList {name = n} -> n)) (lists wls)
-      placeList n = maybe False (`elem` ["Basement", "Box", "Cube", "Shelf"]) (viaNonEmpty head (words n))
-  let getAids :: Discogs -> WList -> IO (Text, (Int, Vector Int))
-      getAids dd WList {id = i, name = n} = do
-        -- lists are returend empty and read when used, unless cached...
-        is <- case dd of
-          DiscogsFile _ -> readDiscogsListAids dd i
-          _ -> pure V.empty
-        pure (n, (i, is))
-  M.fromList <$> traverse (getAids di) ls
-
-listsFromCacheFile :: FilePath -> IO (Either String WLists)
-listsFromCacheFile fn = eitherDecode <$> readFileLBS (fn <> "lists-raw.json") :: IO (Either String WLists)
-
 foldersFromDiscogsApi :: Discogs -> IO (Either String WFolders)
 foldersFromDiscogsApi di = do
   m <- newManager tlsManagerSettings
@@ -476,29 +380,3 @@ readDiscogsFoldersCache fn = do
   let fm :: [(Text, Int)]
       fm = (\WList {id = i, name = n} -> (n, i)) <$> fs
   pure $ M.fromList fm
-
--- for each Discog list, read the lists of album ids from JSON
--- we're treating Discog folders like lists,
--- also assuming that their IDs are unique
--- NB: the JSON required to extract album id info is different between them
-readWLItemsCache :: FilePath -> IO (Either String WLItems)
-readWLItemsCache fn = (eitherDecode <$> readFileLBS fn) :: IO (Either String WLItems)
-
-readWLItems :: Text -> Int -> IO (Either String WLItems)
-readWLItems tok i = do
-  m <- newManager tlsManagerSettings
-  let dc = mkClientEnv m discogsBaseUrl
-  res <- runClientM (discogsGetList i (Just tok) userAgent) dc
-  pure $ case res of
-    Left err -> Left ("Error: " <> show err)
-    Right x -> Right x
-
-readDiscogsListAids :: Discogs -> Int -> IO (Vector Int)
-readDiscogsListAids di i = do
-  res <- case di of
-    DiscogsFile fn -> readWLItemsCache (fn <> "l" <> show i <> "-raw.json")
-    DiscogsSession tok _ -> readWLItems tok i
-  case res of
-    Left err -> putTextLn $ "discogs error: " <> show err
-    Right _ -> pure ()
-  pure (wlaid <$> V.fromList (wlitems (fromRight (WLItems []) res)))

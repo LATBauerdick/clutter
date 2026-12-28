@@ -4,13 +4,11 @@
 {-# OPTIONS_GHC -fno-warn-warnings-deprecations #-}
 
 module Provider (
-  readDiscogsListAids,
   readAlbum,
   readAlbumFrom,
   readFolders,
   -- IO
   readDiscogsAlbums,
-  readDiscogsLists,
   readDiscogsFolders,
   readTidalAlbums,
   readTidalDropped,
@@ -36,8 +34,6 @@ import qualified Data.Vector as V
 import qualified FromDiscogs as FD (
   readDiscogsFolders,
   readDiscogsFoldersCache,
-  readDiscogsListAids,
-  readDiscogsLists,
   readDiscogsRelease,
   readDiscogsReleasesCache,
  )
@@ -107,10 +103,6 @@ artistRefs r = zipWith ref (dartists r) (dartistids r <> repeat "")
  where
   ref n k = ArtistRef{arName = W.displayName n, arKey = k, arWiki = Nothing, arAllMusic = Nothing}
 
--- Discogs lists hold Discogs releases
-readDiscogsLists :: Discogs -> IO (Map Text (Int, Vector AlbumKey))
-readDiscogsLists = fmap (M.map (second (V.map D))) . FD.readDiscogsLists
-
 readAlbum :: Int -> AppM (Maybe Album)
 readAlbum aid = envGetDiscogs >>= \p -> readAlbumFrom p aid
 
@@ -132,11 +124,6 @@ readDiscogsAlbums dir lns = do
   let as = dToAlbum <$> ds
   putTextLn $ "discogs: " <> show (length as) <> " releases"
   pure $ V.fromList as
-
-readDiscogsListAids :: Int -> AppM (Vector AlbumKey)
-readDiscogsListAids i = do
-  di <- envGetDiscogs
-  liftIO $ V.map D <$> FD.readDiscogsListAids di i
 
 readFolders :: AppM (Map Text Int)
 readFolders = do

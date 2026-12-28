@@ -31,7 +31,6 @@ import Data.Vector (Vector)
 import qualified Data.Vector as V (
   empty,
   fromList,
-  null,
   reverse,
   toList,
  )
@@ -40,8 +39,6 @@ import Provider (
   readAlbumFrom,
   readDiscogsAlbums,
   readDiscogsFolders,
-  readDiscogsListAids,
-  readDiscogsLists,
   readFolderAids,
   readFolders,
   readTidalAlbums,
@@ -224,7 +221,8 @@ envJellyfinReload = do
 
 -- Take the Discogs snapshot in again after update-json --discogs replaced it, without a
 -- restart (the self-refreshing cache, src/Refresh.hs): the collection as Discogs has it now
--- -- a release sold or removed leaves, as at a restart -- then folders and lists. Refused (Left, the albums stay as they are) when the snapshot reads as empty or
+-- -- a release sold or removed leaves, as at a restart -- then the folders. Refused (Left,
+-- the albums stay as they are) when the snapshot reads as empty or
 -- as more than a tenth smaller than the collection held now: that is a page that could not
 -- be read, not a sale. Returns (new, gone).
 envDiscogsReload :: AppM (Either Text (Int, Int))
@@ -232,7 +230,6 @@ envDiscogsReload = do
   env <- ask
   fns <- liftIO $ readDiscogsFolders (DiscogsFile discogsCache)
   vda <- liftIO $ readDiscogsAlbums discogsCache fns
-  lm <- liftIO $ readDiscogsLists (DiscogsFile discogsCache)
   let isD a = case albumID a of
         D _ -> True
         _ -> False
@@ -251,7 +248,7 @@ envDiscogsReload = do
     Right counts -> do
       rebuild
       allAlbums <- readIORef (albumsR env)
-      let allLists = lm <> readFolderAids fns allAlbums
+      let allLists = readFolderAids fns allAlbums
       writeIORef (listsR env) allLists
       writeIORef (listNamesR env) $ M.fromList [(ln, lid) | (ln, (lid, _)) <- M.toList allLists]
       pure (Right counts)
@@ -356,7 +353,7 @@ rebuild = do
 -- initialize Env from the snapshots in cache/ (the server refreshes them itself, src/Refresh.hs)
 -- we do not yet have the App Monad, so this is in the IO Monad instead
 --
-initInit :: IO (Discogs, Map AlbumKey Album, Map Text Int, Map Text (Int, Vector AlbumKey), Text)
+initInit :: IO (Discogs, Map AlbumKey Album, Map Text Int, Text)
 initInit = do
   let dc = DiscogsFile discogsCache
   -- for the live calls left: a release that is not held, or that Discogs changed
@@ -379,10 +376,7 @@ initInit = do
         M.fromList $
           (\a -> (albumID a, a)) <$> V.toList (vda <> vta <> vja)
 
-  -- read the map of Discogs lists (still empty album ids if from API)
-  lm <- readDiscogsLists dc
-
-  pure (fromMaybe (DiscogsSession "" "") dci, albums', fns, lm, jsWeb jstore)
+  pure (fromMaybe (DiscogsSession "" "") dci, albums', fns, jsWeb jstore)
 
 envInit :: IO Env
 envInit = do
@@ -398,7 +392,7 @@ envInit = do
   --  albums' :: Map AlbumKey Album          -- map of Albums indexed with their IDs
   --  fns :: Map Text Int               -- map of folder names with their IDs
   --  lm :: Map Text (Int, Vector AlbumKey)  -- map of list names with IDs and contents
-  (dc, albums'', fns, lm, jweb) <- initInit
+  (dc, albums'', fns, jweb) <- initInit
 
   -- clutter's play log, attached to the albums before the tags index is built
   ldir <- listenedDir
@@ -430,13 +424,12 @@ envInit = do
   let fm :: Map Text (Int, Vector AlbumKey)
       fm = readFolderAids fns albums'
 
-  let lists' = lm <> fm
   let listNames' :: Map Text Int
-      listNames' = M.fromList . map (\(ln, (lid, _)) -> (ln, lid)) $ M.toList lists'
+      listNames' = M.fromList . map (\(ln, (lid, _)) -> (ln, lid)) $ M.toList fm
 
   dr <- newIORef dc
   ar <- newIORef albums'
-  lr <- newIORef lists'
+  lr <- newIORef fm
   lcs <- newIORef M.empty
   plr <- newIORef M.empty
   pnr <- newIORef []
@@ -559,18 +552,10 @@ getList' ln = case listenedName ln of
   withLayer :: (Layer -> Map AlbumKey Album -> b) -> AppM b
   withLayer f = f <$> (asks layerR >>= readIORef) <*> (asks albumsR >>= readIORef)
 
+-- a Discogs folder, or a built-in list kept like one ("Discogs"); LATB's own lists on Discogs
+-- are not read any more (tags and places took their place, 12-28)
 getDiscogsList :: Text -> AppM (Vector AlbumKey)
-getDiscogsList ln = do
-  env <- ask
-  ls' <- readIORef (listsR env)
-  let (lid, aids') = fromMaybe (0, V.empty) (M.lookup ln ls')
-  if V.null aids'
-    then do
-      aids <- readDiscogsListAids lid
-      -- write back modified lists
-      _ <- writeIORef (listsR env) $ M.insert ln (lid, aids) ls'
-      pure aids
-    else pure aids'
+getDiscogsList ln = maybe V.empty snd . M.lookup ln <$> (asks listsR >>= readIORef)
 
 -- The album page's album, at once: as clutter holds it (slice 18 — no Discogs call, no
 -- recomputation). Only a Discogs release clutter does not hold yet is fetched.
@@ -664,23 +649,18 @@ envUpdateAlbum aid = do
 envPutAlbum :: Album -> AppM ()
 envPutAlbum a = do
   env <- ask
-  dc <- readIORef (discogsR env)
   let aid = albumID a
   -- the release as Discogs gives it, then everything computed again (tags indexes too)
   modifyIORef' (baseR env) (M.insert aid a)
   rebuild
   am <- readIORef (albumsR env)
-  -- update lists and folders
+  -- update the folders
   newFolders <- readFolders
-  -- reread Discogs lists info
-  lm <- liftIO $ readDiscogsLists dc
   -- reread folder album ids
   let fm :: Map Text (Int, Vector AlbumKey)
       fm = readFolderAids newFolders am
-  let allLists = lm <> fm
-
-  _ <- writeIORef (listsR env) allLists
-  writeIORef (listNamesR env) $ M.fromList . map (\(ln, (lid, _)) -> (ln, lid)) $ M.toList allLists
+  writeIORef (listsR env) fm
+  writeIORef (listNamesR env) $ M.fromList . map (\(ln, (lid, _)) -> (ln, lid)) $ M.toList fm
 
 envGetTag :: Text -> AppM [AlbumKey]
 envGetTag t = do
