@@ -35,6 +35,7 @@ library
       FromApple
       FromDiscogs
       FromTidal
+      HandList
       Jellyfin
       Listened
       NowPlaying

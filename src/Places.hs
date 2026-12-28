@@ -16,6 +16,7 @@ module Places (
   Place (..),
   Counted (..),
   countName,
+  countOf,
   Put (..),
   Thing,
   readPlaces,
@@ -38,6 +39,7 @@ import Data.Char (isAsciiLower, isDigit, isUpper)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import qualified Data.Text as T
+import HandList (handList)
 import Relude
 import System.Directory (doesFileExist, renameFile)
 import System.FilePath (takeDirectory, (</>))
@@ -55,6 +57,9 @@ data Counted
 -- as places.json has it
 countName :: Counted -> Text
 countName = \case Row -> "row"; Stacks -> "stacks"; Slots -> "slots"; Uncounted -> "none"
+
+countOf :: Text -> Counted
+countOf c = fromMaybe Row (find ((== c) . countName) [Row, Stacks, Slots, Uncounted])
 
 data Place = Place
   { plId :: Text -- never changes; the log names it
@@ -103,21 +108,24 @@ readPlaces logFn = do
   if not exists
     then hPutStrLn stderr ("WARNING: no " <> fn <> ": no record has a place") $> []
     else
-      eitherDecodeStrict <$> readFileBS fn >>= \case
-        Left e -> hPutStrLn stderr ("WARNING: " <> fn <> ": " <> e <> ": no record has a place") $> []
-        Right ps -> pure (ordNubOn plId ps)
+      -- all of it or nothing: a place left out would be lost at the next writePlaces
+      handList <$> readFileBS fn >>= \case
+        (bad@(_ : _), _) -> broken fn (T.intercalate "; " bad)
+        ([], vs) -> either (broken fn . toText) (pure . ordNubOn plId) (parseEither (mapM parseJSON) vs)
+ where
+  broken fn e = hPutStrLn stderr ("WARNING: " <> fn <> " not read: " <> toString e) $> []
 
 -- a record or a part of it: "" the record itself, "DVD", "2nd copy"
 type Thing = (AlbumKey, Text)
 
--- the file written again, a place a line, as edited by hand; never over one that cannot be read
+-- the file written again, a place a line without commas (HandList); never over one that cannot be read
 writePlaces :: FilePath -> [Place] -> IO ()
 writePlaces logFn ps = do
   fn <- placesFile logFn
-  BL.writeFile (fn <> ".tmp") ("[\n" <> BL.intercalate ",\n" (map line ps) <> "\n]\n")
+  BL.writeFile (fn <> ".tmp") (BL.concat (map line ps))
   renameFile (fn <> ".tmp") fn
  where
-  line p = "  " <> encodingToLazyByteString (pairs ("id" .= plId p <> "name" .= plName p <> "group" .= plGroup p <> "count" .= countName (plCount p)))
+  line p = encodingToLazyByteString (pairs ("id" .= plId p <> "name" .= plName p <> "group" .= plGroup p <> "count" .= countName (plCount p))) <> "\n"
 
 data PlaceEdit
   = AddPlace Text Text -- name, group

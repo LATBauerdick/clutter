@@ -65,7 +65,7 @@ import qualified AlbumLayer as AL
 import Collection (appleOnly, attachAlbumPlays, attachAlbums, attachAppleGone, attachCollection, attachClassical, attachCurated, attachFrom, ClassicalRule, readClassicalRule, buildLayer, collectionFile, followMove, readAlbumLog, readMoves, settleLookups, shelfIndexTags, spreadAlbumTags)
 import FromApple (appleAlbums, appleDropped, readAppleStore)
 import Jellyfin (JellyfinStore (..), apartStores, jellyfinAlbums, readJellyfinStore, shownTitles, storeLabels, workFiles)
-import Places (Counted (..), Place (..), countName, inPlaces, placeListName, readPlaces, readPuts)
+import Places (Counted (..), Place (..), countName, countOf, inPlaces, placeListName, readPlaces, readPuts)
 import Search (artistAlbums, searchAlbums)
 import Listened (listenedDir, listenedName, listenedRows, listenedYears, readPlays)
 import Data.Time (addUTCTime, defaultTimeLocale, formatTime, getCurrentTime)
@@ -106,6 +106,8 @@ discogsCache = "cache/"
 
 envUpdateMenuParams :: AppM MenuParams
 envUpdateMenuParams = do
+  -- a page loaded: places.json may have been edited by hand (the order in the side bar)
+  envReloadPlaces
   envr <- envGetEnvr
   env <- ask
   labels <- liftIO storeLabels
@@ -270,7 +272,10 @@ envLinksReload = do
 putPlaces :: Env -> Map AlbumKey Album -> IO ()
 putPlaces env am = do
   fn <- collectionFile
-  ps <- readPlaces fn
+  read0 <- readPlaces fn
+  before <- readIORef (placesR env)
+  -- (a file that cannot be read, a comma missing after an edit: the places stay as they were)
+  let ps = if null read0 then [Place (fromMaybe (pnList b) (T.stripPrefix (placeListName "") (pnList b))) (pnName b) (pnGroup b) (countOf (pnCount b)) | b <- before] else read0
   puts <- readPuts fn
   let ins = inPlaces (`M.member` am) ps puts
       ln = placeListName . plId

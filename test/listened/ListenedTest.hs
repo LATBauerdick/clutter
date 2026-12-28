@@ -9,6 +9,7 @@ import System.FilePath ((</>))
 import Data.Aeson (Value (Null), encode, object, (.=))
 import Data.Aeson.Types (parseMaybe)
 import qualified Data.Map.Strict as M
+import HandList (handList)
 import Places (Counted (..), Place (..), PlaceEdit (..), Put (..), Thing, editPlaces, inPlaces, posFor, placeLine)
 import SearchWords (searchFor)
 import qualified Data.Text as T
@@ -64,6 +65,9 @@ check name ok = do
 -- records (release, "pos") in one place, in the order they were put there
 puts :: [(Int, Text)] -> Map Thing (Int, Put)
 puts ks = M.fromList [((D k, ""), (n, Put "x" p)) | (n, (k, p)) <- zip [1 ..] ks]
+
+ent :: Text -> Value
+ent i = object ["id" .= i]
 
 edit :: PlaceEdit -> Either Text (Place, [Place])
 edit e = editPlaces (fromList ["box-cd7"]) (fromList ["cube"]) e [Place "cube" "Cube" "Cubes" Row, Place "box-cd1" "Box CD1" "CD boxes" Stacks, Place "elsa" "Elsa" "Elsewhere" Row]
@@ -128,6 +132,8 @@ main = do
       , check "a place moves to another group" (fmap (map plId . snd) (edit (RenamePlace "cube" "Cube" "Elsewhere")) == Right ["box-cd1", "elsa", "cube"])
       , check "no two places of one name, none without" (all (isLeft . edit) [AddPlace "elsa" "", AddPlace " " "", RenamePlace "cube" "Elsa" "Cubes", RenamePlace "none" "X" ""])
       , check "only an empty place is removed" (isLeft (edit (RemovePlace "cube")) && fmap (map plId . snd) (edit (RemovePlace "elsa")) == Right ["cube", "box-cd1"])
+      , check "a hand-edited list, with or without commas and brackets" (all (== ([], [ent "a", ent "b"])) (map handList ["[{\"id\":\"a\"},{\"id\":\"b\"}]", "[\n {\"id\":\"a\"}\n {\"id\":\"b\"},\n]\n", "{\"id\":\"a\"}\r\n\n# note\n{\"id\":\"b\"}", "[{\"id\":\"a\"}\n{\"id\":\"b\"}]", "[\n{\"id\":\n\"a\"},{\"id\":\"b\"}]"]))
+      , check "a line that cannot be read is named" (first length (handList "{\"id\":\"a\"}\n{\"id\" \"b\"}") == (1, [ent "a"]) && fst (handList "{\"id\":\"a\"}\n{\"id\"}") == ["line 2: {\"id\"}"])
       , check "only a record has a place" (isNothing (parseMaybe placeLine (object ["op" .= ("place" :: Text), "key" .= ("T5" :: Text), "place" .= ("cd3" :: Text)])))
       , check "never played" (playedTags 0 0 == ["played.never"])
       , check "played only before the log" (playedTags 0 3 == ["played.", "played.early"])

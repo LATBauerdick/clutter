@@ -91,7 +91,8 @@ module Collection (
 
 import qualified AlbumLayer as AL
 import Data.Aeson (Value, eitherDecodeStrict, encode, object, withObject, (.!=), (.:), (.:?), (.=))
-import Data.Aeson.Types (Pair, Parser, parseEither)
+import Data.Aeson.Types (Pair, Parser, parseEither, parseMaybe)
+import HandList (handList)
 import Jellyfin (apartStores, classicalStores)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
@@ -480,12 +481,12 @@ attachFrom cr alog ly am = if null (crFrom cr) then am else M.mapWithKey put am
 -- the rule's curated tags and stores, from the two files; nothing there: the genres decide
 readClassicalRule :: IO ClassicalRule
 readClassicalRule = do
-  bs <- curatedFile
+  (_, vs) <- handList <$> curatedFile
   stores <- classicalStores
   apart <- apartStores
-  let from = either (const []) catMaybes $ eitherDecodeStrict bs >>= parseEither (mapM (withObject "curated" (\o -> (\t f -> (,) (T.toLower t) . S.fromList . map T.toLower <$> f) <$> o .: "tag" <*> o .:? "from")))
+  let from = catMaybes $ mapMaybe (parseMaybe (withObject "curated" (\o -> (\t f -> (,) (T.toLower t) . S.fromList . map T.toLower <$> f) <$> o .: "tag" <*> o .:? "from"))) vs
       says :: [(Text, Text)]
-      says = either (const []) catMaybes $ eitherDecodeStrict bs >>= parseEither (mapM (withObject "curated" (\o -> (\t c -> (,) (T.toLower t) <$> c) <$> o .: "tag" <*> o .:? "classical")))
+      says = catMaybes $ mapMaybe (parseMaybe (withObject "curated" (\o -> (\t c -> (,) (T.toLower t) <$> c) <$> o .: "tag" <*> o .:? "classical"))) vs
       those w = S.fromList [t | (t, c) <- says, c == w]
   pure ClassicalRule{crYes = those "yes", crNo = those "no", crHint = those "if no genre", crStores = S.fromList (map ("storage." <>) stores), crApart = S.fromList (map ("storage." <>) apart), crFrom = from}
 
@@ -515,14 +516,15 @@ curatedFile = do
 
 -- The curated tags clutter offers (~/Sync/clutter/curated-tags.json, $CLUTTER_CURATED_TAGS:
 -- [{"tag":"my.piano","name":"Piano"}, …], in the sidebar's order), then any my.* tag in use
--- that the file does not name (its name: the tag without "my."). A missing or broken file
--- is an empty list.
+-- that the file does not name (its name: the tag without "my."). One entry a line, with or
+-- without commas (HandList); a line that cannot be read is left out, with a warning.
 readCurated :: [Text] -> IO [Curated]
 readCurated inUse = do
   bs <- curatedFile
-  let listed =
-        either (const []) id $
-          eitherDecodeStrict bs >>= parseEither (mapM (withObject "curated" (\o -> Curated <$> (T.toLower <$> o .: "tag") <*> o .: "name" <*> o .:? "menu" .!= False <*> o .:? "not" .!= "")))
+  let (bad, vs) = handList bs
+      (odd', listed) = partitionEithers (map (parseEither (withObject "curated" (\o -> Curated <$> (T.toLower <$> o .: "tag") <*> o .: "name" <*> o .:? "menu" .!= False <*> o .:? "not" .!= ""))) vs)
+  unless (null bad && null odd') $
+    hPutStrLn stderr ("WARNING: curated-tags.json, left out: " <> toString (T.intercalate "; " (bad <> map toText odd')))
   let known = S.fromList (map cuTag listed)
       extra = [Curated t (T.drop 3 t) False "" | t <- ordNub (sort inUse), "my." `T.isPrefixOf` t, not (S.member t known)]
   pure (listed <> extra)
