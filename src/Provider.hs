@@ -76,8 +76,6 @@ dToAlbum r =
     (makeDiscogsURL (daid r))
     (dformat r)
     Nothing -- albumLookup
-    (dlocIdx r)
-    (dlocation r)
     (dtags r)
     (drating r)
     (dplays r)
@@ -312,8 +310,6 @@ readTidalAlbums = do
         (makeTidalURL (daid r))
         "Tidal"
         (appleKey r) -- albumLookup, from the Tidal album store
-        Nothing
-        Nothing
         (dtags r)
         0
         0

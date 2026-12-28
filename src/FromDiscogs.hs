@@ -17,20 +17,13 @@ module FromDiscogs
 where
 
 import Data.Aeson (FromJSON (..), eitherDecode, withObject, (.!=), (.:), (.:?))
-import Data.Char as Ch (isDigit)
 import qualified Data.Map as M
 import qualified Data.Text as T
-  ( filter,
-    intercalate,
-    null,
-    strip,
+  ( intercalate,
     stripPrefix,
     stripSuffix,
-    take,
     toCaseFold,
-    unpack,
   )
-import qualified Data.Text.Read as TR (decimal)
 import Data.Vector (Vector)
 import qualified Data.Vector as V (empty, fromList)
 import GHC.Generics ()
@@ -136,17 +129,15 @@ instance FromJSON WLItems where
     d_ <- o .: "items"
     pure $ WLItems d_
 
-data WLAid = WLAid
-  { wlaid :: Int,
-    wlcomment :: Maybe Text
+newtype WLAid = WLAid
+  { wlaid :: Int
   }
   deriving (Show)
 
 instance FromJSON WLAid where
   parseJSON = withObject "wlaid" $ \o -> do
     d_ <- o .: "id"
-    c_ <- o .:? "comment"
-    pure $ WLAid d_ c_
+    pure $ WLAid d_
 
 instance FromJSON WLists
 
@@ -276,69 +267,6 @@ getR lns dr = r
       mapMaybe (T.stripPrefix "#")
         . words
         $ fromMaybe "" nts
-    -- parse location text (field 4), look for C<Box position>
-    loct :: Maybe Text
-    loct = case listToMaybe . mapMaybe (\WNote {field_id = i, value = v} -> if i /= 4 then Nothing else Just v) $ notes of
-      Just a -> if a /= "" then Just a else Nothing
-      _ -> Nothing
-    -- (the streams and file albums of a release are in clutter's collection log since 2026-11-25;
-    -- the T/A/Q/J ids in the Location field are not read. Discogs is left as it is)
-    cdboxid :: Maybe Int
-    cdboxid =
-      viaNonEmpty head
-        $ mapMaybe (T.stripPrefix "C" >=> (readMaybe . T.unpack))
-        $ words (fromMaybe "" loct)
-    -- remove A/T/Q/J<id> and C<id>etc tokens -- probably should use attoparsec instead
-    loc :: Maybe Text
-    loc = case listToMaybe . mapMaybe (\WNote {field_id = i, value = v} -> if i /= 4 then Nothing else Just v) $ notes of
-      Just a ->
-        if a /= ""
-          then
-            Just
-              ( unwords
-                  . mapMaybe (\t -> maybe (Just t) (const Nothing) . T.stripPrefix "https://music.apple.com/us/album/" $ t)
-                  . mapMaybe (\t -> maybe (Just t) (const Nothing) . T.stripPrefix "https://tidal.com/" $ t)
-                  . mapMaybe (\t -> maybe (Just t) (const Nothing) . T.stripPrefix "https://play.qobuz.com/album/" $ t)
-                  . mapMaybe
-                    ( \t -> case T.stripPrefix "T" t of
-                        Nothing -> Just t
-                        Just ta ->
-                          if T.null (T.filter (not . Ch.isDigit) ta)
-                            then Nothing
-                            else Just t
-                    )
-                  . mapMaybe
-                    ( \t -> case T.stripPrefix "A" t of
-                        Nothing -> Just t
-                        Just ta ->
-                          if T.null (T.filter (not . Ch.isDigit) ta) || (T.take 2 ta == "l.")
-                            then Nothing
-                            else Just t
-                    )
-                  . mapMaybe
-                    ( \t -> case T.stripPrefix "Q" t of
-                        Nothing -> Just t
-                        Just _ -> Nothing
-                    )
-                  . mapMaybe
-                    ( \t -> case T.stripPrefix "C" t of
-                        Nothing -> Just t
-                        Just t' -> Just ("Box CDs" <> t')
-                    )
-                  . mapMaybe
-                    ( \t -> case T.stripPrefix "J" t of
-                        Nothing -> Just t
-                        Just _ -> Nothing
-                    )
-                  -- an old file-server path ("/Music/Metallica/Metallica - Metallica (1991)"),
-                  -- always the end of the field: no longer of use
-                  . takeWhile ((/= "/") . T.take 1)
-                  . words
-                  $ a
-              )
-          else Nothing
-      _ -> Nothing
-
     -- field 7 "Play Count" is a dropdown: 1..6, Many
     plays :: Int
     plays = case listToMaybe . mapMaybe (\WNote {field_id = i, value = v} -> if i /= 7 then Nothing else Just v) $ notes of
@@ -384,7 +312,7 @@ getR lns dr = r
       3 -> ["rated.", "rated.***"]
       4 -> ["rated.", "rated.****", "rated.like"]
       _ -> ["rated.", "rated.*****", "rated.like"]
-    tagsProvider = ["provider.discogs"] <> maybe [] (const ["provider.cdbox"]) cdboxid <> maybe [] (const ["provider.local"]) (if loc == Just "" then Nothing else loc)
+    tagsProvider = ["provider.discogs"]
 
     tagsList :: [Text]
     tagsList = sortNub $ tagsProvider <> tagsFormats fs <> tags <> tagsGenres gs <> map T.toCaseFold styles <> tagsRated rating <> tagsFolder folder_id
@@ -402,8 +330,6 @@ getR lns dr = r
           dfolder = folder_id,
           dformat = T.intercalate ", " fs,
           damid = Nothing,
-          dlocIdx = cdboxid,
-          dlocation = if loc == Just "" then Nothing else loc,
           dtags = tagsList,
           drating = rating,
           dplays = plays
@@ -490,7 +416,9 @@ readDiscogsLists di = do
   let ls :: [WList]
       ls = case res of
         Left _ -> []
-        Right wls -> lists wls
+        -- (the location lists are given up, clutter keeps the places itself: Places)
+        Right wls -> filter (not . placeList . (\WList {name = n} -> n)) (lists wls)
+      placeList n = maybe False (`elem` ["Basement", "Box", "Cube", "Shelf"]) (viaNonEmpty head (words n))
   let getAids :: Discogs -> WList -> IO (Text, (Int, Vector Int))
       getAids dd WList {id = i, name = n} = do
         -- lists are returend empty and read when used, unless cached...
@@ -498,12 +426,7 @@ readDiscogsLists di = do
           DiscogsFile _ -> readDiscogsListAids dd i
           _ -> pure V.empty
         pure (n, (i, is))
-  lm <- traverse (getAids di) ls
-
-  -- ...except Box CDs
-  wl' <- readBoxListAids di
-
-  pure . M.fromList $ lm <> one ("Box CDs", (1627102, wl'))
+  M.fromList <$> traverse (getAids di) ls
 
 listsFromCacheFile :: FilePath -> IO (Either String WLists)
 listsFromCacheFile fn = eitherDecode <$> readFileLBS (fn <> "lists-raw.json") :: IO (Either String WLists)
@@ -572,57 +495,10 @@ readWLItems tok i = do
 
 readDiscogsListAids :: Discogs -> Int -> IO (Vector Int)
 readDiscogsListAids di i = do
-  case i of
-    1627102 -> readBoxListAids di
-    _ -> do
-      res <- case di of
-        DiscogsFile fn -> do
-          let fn' = fn <> "l" <> show i <> "-raw.json"
-          readWLItemsCache fn'
-        DiscogsSession tok _ -> readWLItems tok i
-      case res of
-        Left err -> putTextLn $ "discogs error: " <> show err
-        Right _ -> pure ()
-
-      let aids = wlaid <$> V.fromList (wlitems (fromRight (WLItems []) res))
-      pure aids
-
-sortByNums :: [] Int -> [Maybe Text] -> [] Int
-sortByNums aids nums = fst <$> sortOn snd pairs
-  where
-    pairs :: [(Int, Int)]
-    pairs =
-      concatMap
-        ( \(aid, maybeNums) ->
-            case maybeNums of
-              Just numsText
-                | not (T.null numsText) ->
-                    -- let individualNums = mapMaybe (either (const Nothing) (Just . fst) . TR.decimal . T.strip) . T.splitOn "," $ numsText
-                    let individualNums = mapMaybe (either (const Nothing) (Just . fst) . TR.decimal . T.strip) [numsText]
-                     in map (\d -> (aid, d)) individualNums
-              -- _ -> [] -- Nothing or empty text or not a number -> exclude this ID
-              _ -> [(aid, 0)]
-        )
-        (zip aids nums)
-
-readBoxListAids :: Discogs -> IO (Vector Int)
-readBoxListAids di = do
-  let i = 1627102
   res <- case di of
-    DiscogsFile fn -> do
-      let fn' = fn <> "l" <> show i <> "-raw.json"
-      readWLItemsCache fn'
-    DiscogsSession tok _ -> do
-      putTextLn "discogs: getting box list"
-      readWLItems tok i
-
+    DiscogsFile fn -> readWLItemsCache (fn <> "l" <> show i <> "-raw.json")
+    DiscogsSession tok _ -> readWLItems tok i
   case res of
-    Left err -> putTextLn $ "Reading BoxList: " <> show err
+    Left err -> putTextLn $ "discogs error: " <> show err
     Right _ -> pure ()
-  let wls :: [WLAid]
-      wls = case res of
-        Left _ -> []
-        Right wl -> wlitems wl
-  let aids = wlaid <$> wls
-  let cs = wlcomment <$> wls
-  pure . V.fromList $ sortByNums aids cs
+  pure (wlaid <$> V.fromList (wlitems (fromRight (WLItems []) res)))

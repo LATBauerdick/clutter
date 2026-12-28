@@ -81,7 +81,8 @@ if [ -n "$DISCOGS" ]; then
     [ "$GOT" -eq "$ITEMS" ] || fail "the collection pages hold $GOT releases, Discogs counts $ITEMS"
     fetch "$S/folders-raw.json" "$API/users/$USR/collection/folders" "$H" '.folders | type == "array"'
     fetch "$S/lists-raw.json" "$API/users/$USR/lists" "$H" '.lists | type == "array"'
-    jq -r '.lists[].id' "$S/lists-raw.json" > "$S/all-list-ids"
+    # not the location lists (Cube, Shelf, Box, Basement): the places are clutter's own now
+    jq -r '.lists[] | select(.name | test("^(Basement|Box|Cube|Shelf)( |$)") | not) | .id' "$S/lists-raw.json" > "$S/all-list-ids"
     # a list every 1.5 s: Discogs allows 60 requests a minute, and the server's page-open
     # checks use the same token. A list that cannot be fetched keeps its previous copy (a
     # warning, not a failed run); with no previous copy the run fails.

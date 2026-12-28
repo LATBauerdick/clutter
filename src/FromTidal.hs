@@ -108,8 +108,6 @@ getReleases t = getRelease <$> tis
         , dfolder = fromEnum TTidal
         , dformat = "Streaming"
         , damid = Nothing
-        , dlocIdx = Nothing
-        , dlocation = Nothing
         , dtags = ["provider.tidal"]
         , drating = 0
         , dplays = 0
@@ -200,8 +198,6 @@ readTidalStore fn = do
         , dfolder = fromEnum TTidal
         , dformat = "Streaming"
         , damid = show <$> seApple e
-        , dlocIdx = Nothing
-        , dlocation = Nothing
         , dtags = ["provider.tidal"] <> ["provider.applemusic" | isJust (seApple e)] <> ["tidal.collection" | isFav]
             <> ["tidal.later" | isLater]
             <> ["tidal.arrived" | isJust (seArrived e)]

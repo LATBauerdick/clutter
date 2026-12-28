@@ -269,8 +269,6 @@ data Release = Release
   , dfolder :: Int
   , dformat :: Text
   , damid :: Maybe Text -- the Apple Music album: Tidal's by the store's lookup, an Apple library album's in the catalogue
-  , dlocIdx :: Maybe Int
-  , dlocation :: Maybe Text
   , dtags :: [Text]
   , drating :: Int
   , dplays :: Int
@@ -289,8 +287,6 @@ data Album = Album
   , albumURL :: Text
   , albumFormat :: Text
   , albumLookup :: Maybe AlbumKey -- the Apple Music album a store names for it: a Tidal album's by the Tidal store's lookup (a version of its album if Layer.lyApple says so), an Apple library album's own in the catalogue
-  , albumLocIdx :: Maybe Int
-  , albumLocation :: Maybe Text
   , albumTags :: [Text]
   , albumRating :: Int
   , albumPlays :: Int -- Discogs collection field 7 "Plays"

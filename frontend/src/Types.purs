@@ -76,7 +76,6 @@ type Album =      { albumID :: String
                   , albumCover :: String
                   , albumURL :: String
                   , albumFormat :: String
-                  , albumLocIdx :: Maybe Int
                   , albumTags :: Array String
                   , albumPlays :: Int
                   , albumListenedDates :: Array String

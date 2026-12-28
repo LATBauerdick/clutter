@@ -134,8 +134,7 @@ envUpdateMenuParams = do
           <> (if null storages then [] else "Server" : map ("Server " <>) storages)
           -- a store sorted by work: a list per work ("Server <store>: <work>")
           <> map ("Server " <>) works
-          -- (the location lists on Discogs are given up: the places are clutter's, Places)
-          <> filter (\n -> not (discogsPlaceList n || discogsListenedList n)) (M.keys (listNames envr))
+          <> filter (\n -> not (discogsListenedList n)) (M.keys (listNames envr))
 
       storages = mapMaybe (T.stripPrefix "storage.") (M.keys (tags envr))
 
@@ -143,9 +142,6 @@ envUpdateMenuParams = do
       discogsListenedList n = case words n of
         [y, "Listened"] -> T.length y == 4 && T.all (`elem` ['0' .. '9']) y
         _ -> False
-
-      discogsPlaceList :: Text -> Bool
-      discogsPlaceList n = maybe False (`elem` ["Basement", "Box", "Cube", "Shelf"]) (viaNonEmpty head (words n))
 
   let ms =
         MenuParams
@@ -626,7 +622,7 @@ discogsFromTok = do
 
 -- what a Discogs release brings with it, without what clutter attaches (plays, links,
 -- collection, lengths, …: tags with those prefixes, and the other fields)
-discogsView :: Album -> (Text, Text, Text, Text, Text, Int, Text, Maybe Int, Maybe Text, Int, Int, [Text])
+discogsView :: Album -> (Text, Text, Text, Text, Text, Int, Text, Int, Int, [Text])
 discogsView a =
   ( albumTitle a
   , albumArtist a
@@ -635,8 +631,6 @@ discogsView a =
   , albumAdded a
   , albumFolder a
   , albumFormat a
-  , albumLocIdx a
-  , albumLocation a
   , albumRating a
   , albumPlays a
   , sort (filter own (albumTags a))

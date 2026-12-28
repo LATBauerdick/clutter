@@ -225,8 +225,6 @@ jellyfinAlbums (JellyfinStore web as) = uncurry toAlbum <$> M.toList as
       , albumURL = if have then web <> "/web/#/details?id=" <> i else ""
       , albumFormat = "Jellyfin"
       , albumLookup = Nothing
-      , albumLocIdx = Nothing
-      , albumLocation = Nothing
       , albumTags = "provider.jellyfin" : ["storage." <> jaStorage a | not (T.null (jaStorage a))]
       , albumRating = 0
       , albumPlays = 0

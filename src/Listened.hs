@@ -64,7 +64,7 @@ playEvent now a =
     , peInst = case k of D _ | albumInst a /= 0 -> Just (albumInst a); _ -> Nothing
     , peTidal = case k of T i -> Just i; _ -> Nothing
     , peApple = appleId
-    , peApplelib = case k of A _ | isNothing appleId -> albumLocation a; _ -> Nothing
+    , peApplelib = Nothing
     , peJellyfin = case k of J i -> Just i; _ -> Nothing
     , peArtist = albumArtist a
     , peTitle = albumTitle a
@@ -202,8 +202,6 @@ playAlbum e =
         "jellyfin" -> "Jellyfin"
         _ -> ""
     , albumLookup = A <$> peApple e
-    , albumLocIdx = Nothing
-    , albumLocation = Nothing
     , albumTags = []
     , albumRating = 0
     , albumPlays = 0
