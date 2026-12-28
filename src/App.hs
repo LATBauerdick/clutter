@@ -43,6 +43,7 @@ import Env (
   envInit,
   envRefreshPlays,
   envReloadLog,
+  envReloadPlaces,
   envTidalReload,
   envAppleReload,
   envJellyfinReload,
@@ -56,7 +57,7 @@ import Env (
  )
 import qualified AlbumLayer as AL
 import AppleSearch (findOnApple)
-import Collection (Curated (..), appendLead, appendMark, appendMerge, appendNotSame, appendRate, appendRef, parseDiscogsRef, appendSkip, appendSplit, appendTag, appendVersion, collectionFile, readCurated, followMove, parseStreamRef, readMoves, reviewedFiles, sameKind)
+import Collection (Curated (..), appendLead, appendMark, appendMerge, appendNotSame, appendPlace, appendRate, appendRef, parseDiscogsRef, appendSkip, appendSplit, appendTag, appendVersion, collectionFile, readCurated, followMove, parseStreamRef, readMoves, reviewedFiles, sameKind)
 import qualified Data.Text as TX
 import Listened (appendPlay, listenedDir, listenedName, listenedRows, playAlbum, playEvent)
 import Related (Related (..), noRelated, related)
@@ -65,6 +66,8 @@ import Quality (qualityRank)
 import Refresh (Source (..), missingSnapshots, refreshAfter, refreshGuarded, refreshLoop, laterLoop, sourceName, withStoreLock)
 import Signal (Said (..), listen, listsChanged, showOn, usedWithin)
 import Provider (readTidalDropped, storeOnly)
+import Places (PlaceEdit (..), Put (..), editPlaces, placeListName, posFor, readPlaces, readPuts, writePlaces)
+import qualified Places as PL (Place (..))
 import Search (searchAlbums, searchArtists)
 import SearchWords (searchFor)
 import TidalSearch (Hit (..), Kind (..), Want (..), findOnTidal)
@@ -104,6 +107,7 @@ import Types (
   heldKey,
   nameOf,
   pLocList,
+  PlaceAt (..),
   parseKey,
   rowOf,
   rowOfName,
@@ -352,7 +356,7 @@ data VersionJ = VersionJ
   , veGoneSince :: Maybe Text
   , veLater :: Bool -- on Tidal's "Save for later" list
   , vePlays :: Bool -- the chosen player can play it: a Tidal album not gone, files in a folder it has
-  , vePlaces :: [(Text, Text)] -- a record's place (its list, "Place box-cd3") and its position there as shown, "" for none; then those of its parts
+  , vePlaces :: [PlaceAt] -- a record's place, then those of its parts
   , veStorage :: Text -- a file album's storage location, "" if none
   }
   deriving (Show, Generic)
@@ -588,6 +592,32 @@ type API25 =
     :<|> "api"
       :> "curated"
       :> Get '[JSON] [CuratedJ]
+    -- a record, or a part of it, put in a place (Places): /api/albumplace/D363846?place=box-cd3
+    -- &pos=C11[&part=DVD]; pos as it is shown there, none: at the end; no place: in none
+    :<|> "api"
+      :> "albumplace"
+      :> Capture "key" AlbumKey
+      :> QueryParam "place" Text
+      :> QueryParam "pos" Text
+      :> QueryParam "part" Text
+      :> Get '[JSON] RowJ
+    -- the places themselves: /api/place?op=add&name=Box CD7&group=CD boxes,
+    -- ?op=name&id=box-cd6&name=…&group=…, ?op=remove&id=… (an empty one)
+    :<|> "api"
+      :> "place"
+      :> QueryParam "op" Text
+      :> QueryParam "id" Text
+      :> QueryParam "name" Text
+      :> QueryParam "group" Text
+      :> Get '[JSON] PlaceDoneJ
+
+data PlaceDoneJ = PlaceDoneJ
+  { pdInfo :: Text
+  , pdResult :: Int
+  , pdList :: Text -- the place's list, "" if nothing was done
+  }
+  deriving (Show, Generic)
+instance ToJSON PlaceDoneJ
 
 -- a curated tag: "my.piano", its name "Piano", and how many album rows have it
 data CuratedJ = CuratedJ
@@ -715,8 +745,12 @@ instance ToJSON RowL where
   toJSON r = object ["id" .= rwId r, "open" .= rwOpen r, "secs" .= (fst <$> rwLength r), "secsFrom" .= (snd =<< rwLength r)]
 
 -- where a record itself is (its parts come after it)
-firstPlace :: Map AlbumKey [(Text, Text)] -> AlbumKey -> Maybe (Text, Text)
-firstPlace m k = viaNonEmpty head (M.findWithDefault [] k m)
+firstPlace :: Map AlbumKey [PlaceAt] -> AlbumKey -> Maybe (Text, Text)
+firstPlace m k = placeText <$> viaNonEmpty head (M.findWithDefault [] k m)
+
+-- a place's list and the position as a card shows it: "C562 (DVD)"
+placeText :: PlaceAt -> (Text, Text)
+placeText p = (paList p, TX.strip (paPos p <> (if T.null (paPart p) then "" else " (" <> paPart p <> ")")))
 
 rowL :: AlbumKey -> AlbumKey -> AlbumKey -> RowL
 rowL i o k = RowL i o k Nothing
@@ -860,7 +894,7 @@ clutterServer sd =
     :<|> serveAlbumskeep
     :<|> serveNodeplayfiles
     :<|> (serveAlbumjoin :<|> serveAlbumsplit :<|> serveAlbumlead :<|> serveAlbumfind :<|> serveCatfind False :<|> serveCatfind True :<|> serveSearch)
-    :<|> (serveAlbumtag :<|> serveAlbumrate :<|> serveCurated)
+    :<|> (serveAlbumtag :<|> serveAlbumrate :<|> serveCurated :<|> serveAlbumplace :<|> servePlace)
     :<|> (serveAlbumref :<|> serveAlbumrefq)
     :<|> serveAlbumupdate
     :<|> serveTidaladd
@@ -1050,7 +1084,7 @@ clutterServer sd =
               a{albumCover = albumCover v}
           | otherwise = a
         -- in a place's list the position there, else the record's own place
-        placeHere k = find ((== ln) . fst) (M.findWithDefault [] k (locs envr)) <|> firstPlace (locs envr) k
+        placeHere k = (placeText <$> find ((== ln) . paList) (M.findWithDefault [] k (locs envr))) <|> firstPlace (locs envr) k
         shown = [(r, folderTitle r (ownCover r a)) | r <- V.toList rows, Just a <- [M.lookup (rwKey r) am]]
     pure
       AlbumsJ
@@ -1704,6 +1738,66 @@ clutterServer sd =
               (\fn -> appendTag fn now (lyMark ly i) t v a)
               ((if v then "Tagged " else "Took off ") <> t)
               i
+
+  -- record k, or a part of it ("DVD", "2nd copy"), is in this place now (Places), at the
+  -- position as it is shown there; without a place: in none
+  serveAlbumplace :: AlbumKey -> Maybe Text -> Maybe Text -> Maybe Text -> AppM RowJ
+  serveAlbumplace k mplace mpos mpart = do
+    now <- liftIO getZonedTime
+    am <- asks albumsR >>= readIORef
+    ly <- asks layerR >>= readIORef
+    fn <- liftIO collectionFile
+    ps <- liftIO $ readPlaces fn
+    puts <- liftIO $ readPuts fn
+    let part = TX.unwords (TX.words (fromMaybe "" mpart))
+        want = TX.strip (fromMaybe "" mplace)
+        what = if T.null part then "the record" else "“" <> part <> "”"
+        place = find (\p -> want `elem` [PL.plId p, placeListName (PL.plId p)]) ps
+        others p = [u | (t, (_, u)) <- M.toList puts, t /= (k, part), puPlace u == PL.plId p, M.member (fst t) am]
+    case (k, M.lookup k am) of
+      (D _, Just a)
+        | T.null want, M.notMember (k, part) puts -> rowAnswer False ("Not in a place: " <> what) (rowOf ly k)
+        | T.null want -> layerWrite (\f -> appendPlace f now k part Nothing "" a) ("Taken out: " <> what <> " has no place now") k
+        | Just p <- place -> do
+            done <- layerWrite (\f -> appendPlace f now k part (Just (PL.plId p)) (posFor (PL.plCount p) (others p) (fromMaybe "" mpos)) a) "" k
+            at <- find ((== part) . paPart) . M.findWithDefault [] k <$> (asks locsR >>= readIORef)
+            pure $ if rjResult done /= 1 then done else done{rjInfo = "Moved " <> what <> " to " <> PL.plName p <> maybe "" (\x -> if T.null (paPos x) then "" else " · " <> paPos x) at}
+        | otherwise -> rowAnswer False ("No such place: " <> want) (rowOf ly k)
+      (D _, Nothing) -> rowAnswer False "Not in clutter" k
+      _ -> rowAnswer False "Only a record has a place" (rowOf ly k)
+
+  -- a place added, renamed (its id stays, so its records do too) or, if empty, removed
+  servePlace :: Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> AppM PlaceDoneJ
+  servePlace mop mid mname mgroup = do
+    am <- asks albumsR >>= readIORef
+    fn <- liftIO collectionFile
+    let i0 = TX.strip (fromMaybe "" mid)
+        i = fromMaybe i0 (TX.stripPrefix (placeListName "") i0)
+        name = fromMaybe "" mname
+        group = fromMaybe "" mgroup
+        edit = case mop of
+          Just "add" -> Just (AddPlace name group)
+          Just "name" -> Just (RenamePlace i name group)
+          Just "remove" -> Just (RemovePlace i)
+          _ -> Nothing
+        no info = PlaceDoneJ{pdInfo = info, pdResult = 0, pdList = ""}
+    done <- liftIO . try . withStoreLock $ do
+      ps <- readPlaces fn
+      puts <- readPuts fn
+      let taken = Set.fromList [puPlace u | (_, u) <- M.elems puts]
+          full = Set.fromList [puPlace u | ((k, _), (_, u)) <- M.toList puts, M.member k am]
+      case edit of
+        Nothing -> pure (no "op: add, name or remove")
+        -- (none read: the file is missing or broken, and must not be written over)
+        Just _ | null ps -> pure (no "places.json could not be read: nothing changed")
+        Just e -> case editPlaces taken full e ps of
+          Left why -> pure (no why)
+          Right (p, ps') -> do
+            writePlaces fn ps'
+            pure PlaceDoneJ{pdInfo = (case e of AddPlace _ _ -> "New place: "; RenamePlace{} -> "The place is now: "; RemovePlace _ -> "Removed: ") <> PL.plName p, pdResult = 1, pdList = placeListName (PL.plId p)}
+    case done :: Either SomeException PlaceDoneJ of
+      Left _ -> pure (no "Could not write places.json (nothing changed)")
+      Right d -> when (pdResult d == 1) envReloadPlaces $> d
 
   -- the album's rating, 1–5, 0 takes it off. Refused until the log has clutter's ratings
   -- (scripts/import-discogs-curation.py --write): the first rate line makes every rating

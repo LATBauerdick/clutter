@@ -21,6 +21,7 @@ module Types (
   MenuParams (..),
   StoreName (..),
   PlaceName (..),
+  PlaceAt (..),
   AppM,
   Env (..),
   EnvR (..),
@@ -121,10 +122,20 @@ instance ToJSON StoreName where
   toJSON s = object ["name" .= snName s, "label" .= snLabel s]
 
 -- a place's list ("Place cd3"), the name it is shown under, its group in the side bar
-data PlaceName = PlaceName {pnList :: Text, pnName :: Text, pnGroup :: Text}
+data PlaceName = PlaceName {pnList :: Text, pnName :: Text, pnGroup :: Text, pnCount :: Text}
   deriving (Eq, Show)
 instance ToJSON PlaceName where
-  toJSON p = object ["list" .= pnList p, "name" .= pnName p, "group" .= pnGroup p]
+  toJSON p = object ["list" .= pnList p, "name" .= pnName p, "group" .= pnGroup p, "count" .= pnCount p]
+
+-- where a record, or a part of it, is
+data PlaceAt = PlaceAt
+  { paList :: Text -- the place's list, "Place box-cd3"
+  , paPos :: Text -- its position there as shown, "" for none
+  , paPart :: Text -- "" the record itself, "DVD", "2nd copy"
+  }
+  deriving (Eq, Show)
+instance ToJSON PlaceAt where
+  toJSON p = object ["list" .= paList p, "pos" .= paPos p, "part" .= paPart p]
 
 -- a place's list (Places.placeListName): its rows are records
 pLocList :: Text -> Bool
@@ -135,7 +146,7 @@ data Env = Env
   { albumsR :: IORef (Map AlbumKey Album)
   , listNamesR :: IORef (Map Text Int)
   , listsR :: IORef (Map Text (Int, Vector AlbumKey))
-  , locsR :: IORef (Map AlbumKey [(Text, Text)]) -- a record -> its place's list and its position as shown, "" for none; then those of its parts
+  , locsR :: IORef (Map AlbumKey [PlaceAt]) -- a record -> its place, then those of its parts
   , placeListsR :: IORef (Map Text (Vector AlbumKey)) -- a place's list -> its records in order
   , placesR :: IORef [PlaceName] -- the places, in the order of places.json
   , slotsR :: IORef [AlbumKey] -- the records in places with fixed numbers (the CDR box), in that order
@@ -239,7 +250,7 @@ envGetEnvr = do
 
 data EnvR = EnvR
   { albums :: Map AlbumKey Album
-  , locs :: Map AlbumKey [(Text, Text)] -- Env.locsR
+  , locs :: Map AlbumKey [PlaceAt] -- Env.locsR
   , plays :: [PlayEvent] -- the play log, oldest first
   , listNames :: Map Text Int
   , tags :: Map Text [AlbumKey]

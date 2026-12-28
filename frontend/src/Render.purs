@@ -30,7 +30,7 @@ import Types (Album, VersionRef, AlbumRef, ReviewJ, Track, State, AlbumList(..),
 import RenderPlayer (hasNow, nowLink, renderBar, renderNow)
 import RenderTopMenu (renderSide, renderTop, renderTools, shownAlbums)
 import Quality (bestVersion, kindOf, versionOnShow)
-import Stores (filesLabel, listTitle, placeText, storeName)
+import Stores (filesLabel, listTitle, placeText, posText, storeName)
 import Links (Added(..), addedOf)
 
 render :: forall m0. State -> H.ComponentHTML Action () m0
@@ -456,21 +456,66 @@ render state =
     months = [ "January", "February", "March", "April", "May", "June", "July"
              , "August", "September", "October", "November", "December" ]
 
-    -- where the record on show is: its location list and position there, or its CD box; with
-    -- another version on show, the album's first record that has a place. A click shows that shelf
-    whereIs = if isPhysical shown && detail /= Nothing then shown.vePlaces
-              else fromMaybe (maybe [] (\p -> [ p ]) a.albumShelf) (find (not <<< null) (map _.vePlaces vers))
-    whereView
-      | not (null whereIs) = HH.div_ (map whereOne whereIs)
-      -- a record without a place; said only once the details are there
-      | isPhysical shown && detail /= Nothing =
-          HH.div [ cls "av-loc av-loc-none", HP.title "No place: in none of the cubes, shelves and boxes" ]
-                 [ HH.span_ [ HH.text "Location" ], HH.text "not filed" ]
-      | otherwise = HH.text ""
+    -- where the record on show is, and its parts that stand elsewhere (a DVD, a second copy);
+    -- with another version on show, the album's first record that has a place. A click shows
+    -- that place, "Move" beside it moves it. Before the details are there: the place alone
+    whereV = if isPhysical shown then Just shown else find (not <<< null <<< _.vePlaces) vers
+    whereView = case whereV of
+      Just v | detail /= Nothing ->
+        HH.div [ cls "av-where" ] $
+          if null v.vePlaces then
+            -- a record without a place
+            [ HH.span [ cls "av-loc av-loc-none", HP.title "No place: in none of the cubes, shelves and boxes" ]
+                      [ HH.span_ [ HH.text "Location" ], HH.text "not filed" ]
+            , mover v { list: "", pos: "", part: "" } ]
+          else concat (map (\p -> [ whereOne (Tuple p.list (posText p)), mover v p ]) v.vePlaces)
+      _ -> maybe (HH.text "") whereOne a.albumShelf
     whereOne at@(Tuple shelf _) =
       HH.button [ cls "av-loc", HE.onClick \_ -> ShowListSort (AlbumList (Just shelf)) "Default" Asc
                 , HP.title ("Show " <> listTitle state shelf) ]
-                [ HH.span_ [ HH.text "Location" ], HH.text (placeText state at) ]
+                [ HH.span_ [ HH.text (if hasTag "my.lostfound" then "Last seen" else "Location") ], HH.text (placeText state at) ]
+    -- "Move": the places by group, the position as it is shown there. A part of the record, or
+    -- a second copy, gets a place of its own from the menu of the record itself
+    mover v p =
+      let name = "move:" <> v.veKey <> ":" <> p.part
+          m = state.mv
+          places = fromMaybe [] state.menu.params.mplaces
+          count = maybe "" _.count (find (\q -> q.list == m.list) places)
+          hint = case count of
+            "row" -> "Position: a number, or empty for the end"
+            "stacks" -> "Position: B14, or B for the end of stack B"
+            "slots" -> "Number: C551"
+            _ -> ""
+          ready = m.list /= "" && not (m.newPart && S.trim m.part == "")
+          heading = if m.newPart then "Where a part of it stands" else if p.part == "" then "Move this record to" else "Move “" <> p.part <> "” to"
+      in HH.span [ cls "pop-anchor av-mover" ]
+        [ HH.button [ cls "av-move", HE.onClick \_ -> OpenMove name { list: p.list, pos: "", part: p.part, newPart: false }
+                    , HP.title (if p.list == "" then "Give it a place" else "Put it somewhere else") ]
+                    [ HH.text (if p.list == "" then "File it ▾" else "Move ▾") ]
+        , HH.div [ cls (pop name <> " pop-move") ] $
+            [ HH.h5_ [ HH.text heading ] ]
+            <> (if not m.newPart then [] else
+                  [ HH.input [ HP.value m.part, HP.placeholder "Which part: DVD, CD, 2nd copy", HE.onValueInput \x -> SetMove m { part = x } ] ])
+            <> [ HH.select [ HE.onValueChange \x -> if x == "new" then NewPlace (Just m) else SetMove m { list = x, pos = "" } ]
+                   ([ HH.option [ HP.value "", HP.selected (m.list == "") ] [ HH.text "Choose a place" ] ]
+                    <> map (\g -> HH.optgroup [ HP.attr (HH.AttrName "label") g ]
+                                 (map (\q -> HH.option [ HP.value q.list, HP.selected (q.list == m.list) ] [ HH.text q.name ]) (filter (\q -> q.group == g) places)))
+                           (nub (map _.group places))
+                    <> [ HH.option [ HP.value "new" ] [ HH.text "New place…" ] ]) ]
+            <> (if hint == "" then [] else
+                  [ HH.input [ HP.value m.pos, HP.placeholder hint, HP.title hint, HE.onValueInput \x -> SetMove m { pos = x }
+                             , HE.onKeyDown \e -> if KE.key e == "Enter" && ready then MoveRecord a.albumID v.veKey m else NowKey ] ])
+            <> [ HH.div [ cls "pop-acts" ] $
+                   [ HH.button [ cls "pill av-on", HP.disabled (not ready), HE.onClick \_ -> MoveRecord a.albumID v.veKey m ] [ HH.text (if m.newPart || p.list == "" then "Put it there" else "Move") ] ]
+                   <> (if m.newPart || p.list == "" then [] else
+                         [ HH.button [ cls "av-linkbtn", HE.onClick \_ -> MoveRecord a.albumID v.veKey { list: "", pos: "", part: p.part, newPart: false }
+                                     , HP.title (if p.part == "" then "The record is in none of the places" else "“" <> p.part <> "” has no place of its own") ]
+                                     [ HH.text "Take it out" ] ])
+                   <> (if m.newPart || p.part /= "" || p.list == "" then [] else
+                         [ HH.button [ cls "av-linkbtn", HE.onClick \_ -> SetMove { list: "", pos: "", part: "", newPart: true }
+                                     , HP.title "A DVD or CD of the set, or a second copy, that stands somewhere else" ]
+                                     [ HH.text "A part stands elsewhere…" ] ]) ]
+        ]
     -- a Discogs release that is not a download or a stream
     isPhysical v = kindOf v == "D" && v.veFormat /= "Streaming" && not (S.contains (Pattern "File") v.veFormat)
 
@@ -754,9 +799,9 @@ render state =
           qual = dots [ if kind == "D" then S.joinWith ", " (map S.trim (drop 1 (S.split (Pattern ",") v.veFormat))) else fromMaybe "" v.veQuality
                       , if v.veExplicit then "explicit" else "" ]
           len = dots [ maybe "" (\n -> show n <> " tracks") v.veTracks, maybe "" (\s -> minutes s v.veSecsFrom) v.veSecs ]
-          place = map (\at@(Tuple shelf _) ->
-              HH.button [ cls "av-linkbtn", HE.onClick \_ -> ShowListSort (AlbumList (Just shelf)) "Default" Asc, HP.title ("Show " <> listTitle state shelf) ]
-                        [ HH.text (placeText state at) ]) v.vePlaces
+          place = map (\p ->
+              HH.button [ cls "av-linkbtn", HE.onClick \_ -> ShowListSort (AlbumList (Just p.list)) "Default" Asc, HP.title ("Show " <> listTitle state p.list) ]
+                        [ HH.text (placeText state (Tuple p.list (posText p))) ]) v.vePlaces
           storage = if v.veStorage == "" then [] else
             [ HH.button [ cls "av-linkbtn", HE.onClick \_ -> ShowList (AlbumList (Just ("Server " <> v.veStorage))), HP.title ("All albums stored in " <> storeName state v.veStorage) ]
                         [ HH.text ("Storage " <> storeName state v.veStorage) ] ]

@@ -73,6 +73,7 @@ module Collection (
   readCurated,
   appendTag,
   appendRate,
+  appendPlace,
   appendRef,
   parseDiscogsRef,
   attachCollection,
@@ -655,6 +656,17 @@ appendTag :: FilePath -> ZonedTime -> AlbumKey -> Text -> Bool -> Album -> IO ()
 appendTag fn now n t v a =
   appendLine fn . object $
     ["ts" .= stamp now, "op" .= ("tag" :: Text), "album" .= n, "tag" .= t, "value" .= v, "via" .= ("clutter" :: Text)] <> named a
+
+-- a record, or a part of it ("DVD"), put in a place (Places) at a position; Nothing: in none
+appendPlace :: FilePath -> ZonedTime -> AlbumKey -> Text -> Maybe Text -> Text -> Album -> IO ()
+appendPlace fn now k part mp pos a =
+  appendLine fn . object $
+    ["ts" .= stamp now, "op" .= ("place" :: Text), "key" .= k]
+      <> ["part" .= part | not (T.null part)]
+      <> ["place" .= mp]
+      <> ["pos" .= pos | isJust mp, not (T.null pos)]
+      <> ["via" .= ("clutter" :: Text)]
+      <> named a
 
 -- the album's rating, 1–5; 0 takes it off
 appendRate :: FilePath -> ZonedTime -> AlbumKey -> Int -> Album -> IO ()

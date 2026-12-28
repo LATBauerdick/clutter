@@ -35,6 +35,8 @@ module Types  ( Album
               , ParamsJ
               , Action (..)
               , View (..)
+              , PlaceAt
+              , MoveForm
               , pLocList
               , pageSize
               ) where
@@ -151,7 +153,7 @@ type VersionX =   { veKey :: String -- D…, T…, A…, Q…, J…
                   , veGoneSince :: Maybe String
                   , veLater :: Boolean -- on Tidal's "Save for later" list
                   , vePlays :: Boolean -- the chosen player can play it
-                  , vePlaces :: Array (Tuple String String) -- a record's place (its list) and its position there as shown, "" for none; then those of its parts (a DVD, a second copy)
+                  , vePlaces :: Array PlaceAt -- a record's place, then those of its parts (a DVD, a second copy)
                   , veStorage :: String -- a file album's storage location, "" if none
                   }
 -- a name with its Tidal artist id
@@ -318,11 +320,13 @@ type State =      { apiUrl :: String
                   , notice :: Maybe String -- the answer to the last update, shown in the top bar
                   , sideOpen :: Boolean
                   , listenedOpen :: Boolean -- the sidebar's fold whose whole list is on show (Records, Files, a store sorted by work), or one of whose lists is (Streaming, Plays)
+                  , groupsOpen :: Set String -- the groups of places open in the side bar (Cubes, CD boxes)
                   , todoOpen :: Boolean -- the sidebar's To do fold: only a click on its name opens or closes it
                   , search :: String
                   , searchR :: Maybe SearchJ -- what all of clutter has for the words, for the panel under the box
                   , searchOpen :: Boolean -- the top bar's loupe opened its box (a list: search it; anywhere: an id)
                   , tagFilter :: String
+                  , mv :: MoveForm -- the menu "Move" of a record's place
                   , addQ :: String -- the box "Add a version": words, an id or a link
                   , addOwn :: Boolean -- LATB typed or changed it (else it is empty, or holds the words clutter asked with)
                   , refsX :: Maybe (Tuple String (Array RefJ)) -- album id, what its Discogs references say (/api/albumrefq)
@@ -373,13 +377,19 @@ type MenuState =  { params :: MenuParams
                   , sortName :: String
                   , sso :: SortOrder
                   }
+-- where a record, or a part of it, is: the place's list, the position as shown there ("" for
+-- none), the part ("" the record itself)
+type PlaceAt = { list :: String, pos :: String, part :: String }
+-- the same being chosen; newPart: the part's name is being typed
+type MoveForm = { list :: String, pos :: String, part :: String, newPart :: Boolean }
+
 type MenuParams = { msorts :: Array String
                   , msts :: Array String
                   , mlistNames :: Array String
                   , mlocNames :: Array String
                   , mjellyfin :: String -- Jellyfin as the browser reaches it; "" if there is none
                   , mstores :: Maybe (Array { name :: String, label :: String }) -- storage locations shown under another name; Nothing from an older server
-                  , mplaces :: Maybe (Array { list :: String, name :: String, group :: String }) -- the places of the records, in order
+                  , mplaces :: Maybe (Array { list :: String, name :: String, group :: String, count :: String }) -- the places of the records, in order
                   }
 type ParamsJ =    { timeStamp :: String
                   , params :: MenuParams
@@ -461,9 +471,16 @@ data Action = ToggleSortOrder
             | ShowVersion String -- the album page shows this version of the album (its key)
             | RefreshTracks -- fetch the tracks, credits and review of the album again
             | TogglePop String -- open or close a menu: focus | sort | more
+            | OpenMove String MoveForm -- the menu that moves a record or a part of it: its name (menuOpen), what it starts with
+            | SetMove MoveForm
+            | MoveRecord String String MoveForm -- album, record: put it there (place "": in none)
             | ClosePops -- a click beside the menus: close them and the drawer
             | StreamingClick -- the sidebar's "Streaming": show the service chosen last (Tidal at first) and open the fold; with one on show: open or close it
             | FoldClick (Array String) String -- a fold of the sidebar, by the lists it stands for: with one of them on show open or close it, else show the second argument and open it (Records: its whole list; Plays: the newest year)
+            | GroupClick String -- a group of places in the side bar: open or close it
+            | NewPlace (Maybe MoveForm) -- ask for a name and add a place; from the menu "Move": choose it there
+            | EditPlace String -- a place's list: its name and group
+            | RemovePlace String -- a place's list, empty
             | TodoClick -- the sidebar's "To do": open or close the fold
             | ToggleSide -- the sidebar as a drawer (narrow screens)
             | SetSearch String

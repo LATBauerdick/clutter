@@ -26,13 +26,13 @@ import Web.Event.Event as Event
 import Data.Argonaut.Decode (JsonDecodeError, decodeJson, parseJson)
 
 import Music (musicOf, otherList, withMusic)
-import Stores (workOf)
+import Stores (listTitle, workOf)
 import Types  (Album, Curated, NowJ, Player, VersionRef, AlbumJ, AlbumXJ, AlbumTJ, RefJ, CandV, CatFindJ, AlbumsJ, SearchJ, ListenedJ, ReviewJ, State, ParamsJ, AlbumList(..), Action(..), SortOrder(..), View(..), RowRef, pageSize)
-import Data.Array (filter, find, head, length, mapMaybe, mapWithIndex, null) as A
-import Data.Foldable (any, elem, traverse_)
+import Data.Array (filter, find, head, length, mapMaybe, mapWithIndex, nub, null) as A
+import Data.Foldable (any, elem, for_, traverse_)
 import Data.Set as Set
 import RenderTopMenu (shownAlbums)
-import GetStuff (confirmBox, getUrl, postStrings, getNow, _encodeURIComponent, initHistory, takeOpenParam, pushHistory, historyBack, historyForward, onPopState, onNearBottom, setProgress, isHidden, focusSel, minutesSince, isClamped, saveView, loadView, saveSetting, loadSetting, listenSignal)
+import GetStuff (confirmBox, placeBox, getUrl, postStrings, getNow, _encodeURIComponent, initHistory, takeOpenParam, pushHistory, historyBack, historyForward, onPopState, onNearBottom, setProgress, isHidden, focusSel, minutesSince, isClamped, saveView, loadView, saveSetting, loadSetting, listenSignal)
 import Render (render)
 import Quality (bestVersion)
 import Links (Added(..), addedOf, looksLikeId, streamLinkId, trackLinkId)
@@ -170,6 +170,54 @@ handleAction = case _ of
         handleAction LoadCurated
       Right { rjInfo: i } -> H.modify_ _ { notice = Just i }
       Left _ -> H.modify_ _ { notice = Just "Tag: no answer" }
+  -- the menu "Move" of a record's place (places-plan.md, step 2)
+  OpenMove name m -> H.modify_ \st -> st { menuOpen = if st.menuOpen == Just name then Nothing else Just name, mv = m }
+  SetMove m -> H.modify_ _ { mv = m }
+  MoveRecord aid k m -> do
+    st0 <- H.get
+    let lost = maybe false (elem "my.lostfound" <<< _.albumTags) st0.album
+    H.modify_ _ { menuOpen = Nothing }
+    r <- H.liftAff $ getUrl (st0.apiUrl <> "albumplace/" <> k <> "?place=" <> _encodeURIComponent m.list <> "&pos=" <> _encodeURIComponent (trim m.pos) <> "&part=" <> _encodeURIComponent (trim m.part))
+    case (decodeJson =<< parseJson r) :: Either JsonDecodeError { rjInfo :: String, rjResult :: Int, rjRow :: String } of
+      Right { rjInfo: i, rjResult: 1 } -> do
+        showAgain aid
+        H.modify_ _ { notice = Just i }
+        found <- if lost && m.list /= "" && trim m.part == "" then H.liftAff (confirmBox (i <> ".\n\nFound: take it off Lost&Found?")) else pure false
+        when found $ handleAction (TagAlbum aid "my.lostfound" false)
+      Right { rjInfo: i } -> H.modify_ _ { notice = Just i }
+      Left _ -> H.modify_ _ { notice = Just "Move: no answer" }
+  -- the places themselves (places-plan.md, step 3)
+  GroupClick g -> H.modify_ \st -> st { groupsOpen = Set.toggle g st.groupsOpen }
+  NewPlace from -> do
+    st0 <- H.get
+    let here = maybe "CD boxes" _.group (A.find (\p -> p.list == st0.menu.ln) (placesOf st0))
+    H.modify_ _ { sideOpen = false }
+    asked <- H.liftAff (placeBox { title: "New place", name: "", group: here, groups: groupsOf st0 })
+    for_ asked \q -> do
+      done <- editPlace ("op=add&name=" <> _encodeURIComponent q.name <> "&group=" <> _encodeURIComponent q.group)
+      for_ done \ln -> case from of
+        Just m -> H.modify_ _ { mv = m { list = ln, pos = "" } }
+        Nothing -> do
+          H.modify_ \st -> st { groupsOpen = Set.insert q.group st.groupsOpen }
+          note <- H.gets _.notice
+          handleAction (ShowList (AlbumList (Just ln)))
+          H.modify_ _ { notice = note }
+  EditPlace ln -> do
+    st0 <- H.get
+    H.modify_ _ { menuOpen = Nothing }
+    for_ (A.find (\p -> p.list == ln) (placesOf st0)) \p -> do
+      asked <- H.liftAff (placeBox { title: "Rename “" <> p.name <> "”\n\nIts records stay in it.", name: p.name, group: p.group, groups: groupsOf st0 })
+      for_ asked \q -> void $ editPlace ("op=name&id=" <> _encodeURIComponent ln <> "&name=" <> _encodeURIComponent q.name <> "&group=" <> _encodeURIComponent q.group)
+  RemovePlace ln -> do
+    H.modify_ _ { menuOpen = Nothing }
+    name <- H.gets \st -> listTitle st ln
+    ok <- H.liftAff (confirmBox ("Remove the place “" <> name <> "”?\n\nIt is empty."))
+    when ok do
+      done <- editPlace ("op=remove&id=" <> _encodeURIComponent ln)
+      for_ done \_ -> do
+        note <- H.gets _.notice
+        handleAction (ShowList (AlbumList (Just "Discogs")))
+        H.modify_ _ { notice = note }
   RateAlbum aid s -> do
     api <- H.gets _.apiUrl
     r <- H.liftAff $ getUrl (api <> "albumrate/" <> aid <> "?stars=" <> show s)
@@ -932,6 +980,26 @@ handleAction = case _ of
     showAlbum = showAlbumAt ""
 
     -- the album on show again after a change to it, on the version it was on
+    -- a change to the places (/api/place), then the menu's lists anew: the place's list, or
+    -- Nothing where it was refused (the notice says why)
+    editPlace :: forall output' m'. MonadAff m' => String -> H.HalogenM State Action () output' m' (Maybe String)
+    editPlace q = do
+      api <- H.gets _.apiUrl
+      r <- H.liftAff $ getUrl (api <> "place?" <> q)
+      case (decodeJson =<< parseJson r) :: Either JsonDecodeError { pdInfo :: String, pdResult :: Int, pdList :: String } of
+        Right d -> do
+          when (d.pdResult == 1) do
+            ps <- H.liftAff $ getUrl (api <> "paramsq/all")
+            case (decodeJson =<< parseJson ps) :: Either JsonDecodeError ParamsJ of
+              Right { params: p } -> H.modify_ \st -> st { menu { params = p } }
+              Left _ -> pure unit
+          H.modify_ _ { notice = Just d.pdInfo }
+          pure (if d.pdResult == 1 then Just d.pdList else Nothing)
+        Left _ -> H.modify_ _ { notice = Just "Places: no answer" } $> Nothing
+
+    placesOf st = fromMaybe [] st.menu.params.mplaces
+    groupsOf st = A.nub (map _.group (placesOf st) <> [ "CD boxes", "Elsewhere" ])
+
     showAgain :: forall output' m'. MonadAff m' => String -> H.HalogenM State Action () output' m' Unit
     showAgain aid = H.gets _.version >>= \ver -> showAlbumAt ver aid
 

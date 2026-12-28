@@ -19,6 +19,7 @@ module Env (
   envUpdateMenuParams,
   envRefreshPlays,
   envReloadLog,
+  envReloadPlaces,
   rebuild,
 )
 where
@@ -64,7 +65,7 @@ import qualified AlbumLayer as AL
 import Collection (appleOnly, attachAlbumPlays, attachAlbums, attachAppleGone, attachCollection, attachClassical, attachCurated, attachFrom, ClassicalRule, readClassicalRule, buildLayer, collectionFile, followMove, readAlbumLog, readMoves, settleLookups, shelfIndexTags, spreadAlbumTags)
 import FromApple (appleAlbums, appleDropped, readAppleStore)
 import Jellyfin (JellyfinStore (..), apartStores, jellyfinAlbums, readJellyfinStore, shownTitles, storeLabels, workFiles)
-import Places (Counted (..), Place (..), inPlaces, placeListName, readPlaces, readPuts)
+import Places (Counted (..), Place (..), countName, inPlaces, placeListName, readPlaces, readPuts)
 import Search (artistAlbums, searchAlbums)
 import Listened (listenedDir, listenedName, listenedRows, listenedYears, readPlays)
 import Data.Time (addUTCTime, defaultTimeLocale, formatTime, getCurrentTime)
@@ -83,6 +84,7 @@ import Types (
   MenuParams (..),
   StoreName (..),
   PlaceName (..),
+  PlaceAt (..),
   PlayEvent (..),
   SortOrder (..),
   rowOfName,
@@ -272,10 +274,10 @@ putPlaces env am = do
   puts <- readPuts fn
   let ins = inPlaces (`M.member` am) ps puts
       ln = placeListName . plId
-  writeIORef (placesR env) [PlaceName (ln p) (plName p) (plGroup p) | p <- ps]
+  writeIORef (placesR env) [PlaceName (ln p) (plName p) (plGroup p) (countName (plCount p)) | p <- ps]
   writeIORef (placeListsR env) $ M.fromList [(ln p, V.fromList (ordNub (map (fst . fst) ks))) | (p, ks) <- ins]
   -- (the record itself before its parts: "" sorts first)
-  writeIORef (locsR env) . M.map (map snd . sortOn fst) $ M.fromListWith (flip (<>)) [(k, [(part, (ln p, pos))]) | (p, ks) <- ins, ((k, part), pos) <- ks]
+  writeIORef (locsR env) . M.map (sortOn paPart) $ M.fromListWith (flip (<>)) [(k, [PlaceAt (ln p) pos part]) | (p, ks) <- ins, ((k, part), pos) <- ks]
   writeIORef (slotsR env) [k | (p, ks) <- ins, plCount p == Slots, ((k, _), _) <- ks]
 
 -- the tags index for all albums in one pass; inserting album by album with L.union costs
@@ -690,6 +692,12 @@ envGetTag t = do
 -- read it again and compute the albums again
 envReloadLog :: AppM ()
 envReloadLog = rebuild
+
+-- after places.json was written: the places again, the albums stay
+envReloadPlaces :: AppM ()
+envReloadPlaces = do
+  env <- ask
+  readIORef (albumsR env) >>= liftIO . putPlaces env
 
 -- re-attach the play dates to all albums, after a play was logged
 envRefreshPlays :: AppM ()

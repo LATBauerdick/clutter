@@ -17,7 +17,7 @@ import Halogen.HTML.Properties as HP
 import Halogen.HTML.Events as HE
 import Web.UIEvent.KeyboardEvent as KE
 
-import Data.Array (take, length, filter, find, null, elem, nub, mapMaybe, head, reverse, sort, sortWith, any)
+import Data.Array (concatMap, take, length, filter, find, null, elem, nub, mapMaybe, head, reverse, sort, sortWith, any)
 import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Data.Map as M
 import Data.Set as Set
@@ -147,10 +147,21 @@ renderSide state =
   streamingFold =
     let ls = filter (\n -> elem n names) [ "Tidal", "Apple Music" ]
     in if null ls then [] else foldOf "nav-fold" "Streaming" ls StreamingClick (map item ls)
-  -- what LATB owns on disc (all of Discogs), by place; the media are in the Music menu (CDs)
+  -- what LATB owns on disc (all of Discogs), by place, the places in folds by group (LATB
+  -- 12-28); the media are in the Music menu (CDs)
   recordsFold =
     let ls = locs <> filter (_ == "No place") names
-    in if elem "Discogs" names then source "Records" "Discogs" (elem current ls || any onSaved saved) (map (\n -> itemAs (listTitle state n) n) ls <> savedViews) else []
+        places = fromMaybe [] state.menu.params.mplaces
+        groupFold g =
+          let qs = filter (\p -> p.group == g) places
+              shown = Set.member g state.groupsOpen
+          in [ HH.button [ cls ("nav-fold nav-group" <> (if shown then " nav-fold-open" else if any (\p -> p.list == current) qs then " nav-fold-on" else ""))
+                         , HE.onClick \_ -> GroupClick g, HP.title (show (length qs) <> (if length qs == 1 then " place" else " places")) ]
+                         [ HH.text g ] ]
+             <> (if shown then [ HH.div [ cls "nav-folded" ] (map (\p -> itemAs p.name p.list) qs) ] else [])
+        new = HH.button [ cls "nav-item nav-new", HE.onClick \_ -> NewPlace Nothing, HP.title "Add a cube, a shelf, a box" ] [ HH.text "New place…" ]
+        inside = concatMap groupFold (nub (map _.group places)) <> map (\n -> itemAs n n) (filter (_ == "No place") names) <> savedViews <> [ new ]
+    in if elem "Discogs" names then source "Records" "Discogs" (elem current ls || any onSaved saved) inside else []
   filesFold =
     let ls = sortWith (\n -> S.toLower (storeName state (S.drop 7 n))) (filter (_ /= "Server") server)
     in if null server then [] else
@@ -239,6 +250,12 @@ renderTop state =
                              , HP.title "Ask Jellyfin, Tidal and Discogs again about this album's versions: cover, title, quality, gone (seconds)" ]
                              [ HH.text "Update this album" ] ]
                _ -> [])
+            -- on a place's list: its name; gone only when nothing is in it
+            <> (if not (inList state) || S.take 6 state.menu.ln /= "Place " then [] else
+                 [ HH.button [ cls "menuitem", HE.onClick \_ -> EditPlace state.menu.ln, HP.title "Its name, and its group in the side bar" ]
+                             [ HH.text ("Rename “" <> listTitle state state.menu.ln <> "”…") ] ]
+                 <> (if not (null state.albumList) || state.loading || not (null state.menu.ffs) then [] else
+                      [ HH.button [ cls "menuitem", HE.onClick \_ -> RemovePlace state.menu.ln, HP.title "It is empty" ] [ HH.text "Remove this place…" ] ]))
             <>
             [ HH.button [ cls "menuitem", HE.onClick \_ -> UpdateDiscogs, HP.disabled state.loading
                         , HP.title "Fetch the newest releases of the Discogs collection" ]

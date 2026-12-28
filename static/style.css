@@ -153,6 +153,18 @@ a:active {
 }
 .av-loc:hover { background: #d9dcf6; }
 .av-loc span { font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: #5b5bd6; font-weight: 400; }
+/* one or more places (a DVD or a second copy elsewhere), each with its "Move" */
+.av-where { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 6px; margin-top: 14px; }
+.av-where .av-loc { margin-top: 0; }
+.av-mover { margin-right: 10px; }
+.av-move { border: 0; background: none; padding: 6px 4px; font: inherit; font-size: 13px; color: #6b6b70; cursor: pointer; }
+.av-move:hover { color: #5b5bd6; }
+.pop-move { width: min(320px, calc(100vw - 48px)); }
+.pop.pop-move.pop-open { display: flex; flex-direction: column; gap: 8px; }
+.pop.pop-move h5 { margin: 2px 0 0 0; }
+.pop-move input, .pop-move select { box-sizing: border-box; width: 100%; border: 1px solid #dcd8d0; border-radius: 6px; padding: 6px 9px; background: white; font-family: inherit; font-size: 13.5px; color: #1d1d1f; }
+.pop-move input:focus, .pop-move select:focus { outline: 2px solid #b9c4f5; border-color: #5b5bd6; }
+.pop-acts { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; font-size: 13px; }
 /* in no location list */
 .av-loc-none, .av-loc-none:hover {
   border-left-color: #b9b9c0;
@@ -381,6 +393,10 @@ body { margin: 0; }
 .nav-item:hover { background: rgba(127, 127, 127, .14); }
 .nav-item.nav-on { background: #e9ebfa; color: #5b5bd6; font-weight: 600; }
 .side .nav-folded .nav-item { padding-left: 45px; }
+/* the places in folds by group, inside Records */
+.side .nav-folded .nav-fold { padding-left: 28px; }
+.side .nav-folded .nav-folded .nav-item { padding-left: 61px; }
+.nav-item.nav-new { color: #6b6b70; }
 /* a fold of the sidebar */
 .nav-fold {
   display: block;
@@ -527,6 +543,8 @@ a.player-name { text-decoration: none; }
   .top-search { width: 100%; }
   .tools { padding: 8px; }
   .pop-focus { position: fixed; left: 8px; right: 8px; top: 110px; width: auto; }
+  .pop.pop-move { position: fixed; left: 8px; right: 8px; top: 110px; width: auto; }
+  .pop-move input, .pop-move select { font-size: 16px; }
 }
 /* a phone: the cover above the title */
 @media (max-width: 560px) {
@@ -866,6 +884,8 @@ button.av-vrow-name:hover { text-decoration: underline; }
 .ask::backdrop { background: rgba(20, 16, 12, .35); }
 .ask p { margin: 0 0 10px; font-size: 14px; line-height: 1.45; color: #55555a; overflow-wrap: anywhere; }
 .ask .ask-q { font-size: 16px; font-weight: 600; color: #1d1d1f; }
+.ask-in { display: block; box-sizing: border-box; width: 100%; margin-top: 10px; border: 1px solid #dcd8d0; border-radius: 6px; padding: 7px 9px; background: white; font: inherit; font-size: 16px; color: #1d1d1f; }
+.ask-in:focus { outline: 2px solid #b9c4f5; border-color: #5b5bd6; }
 .ask-row { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
 .ask-btn { border: 1px solid #dcd8d0; border-radius: 18px; background: #fff; color: #1d1d1f; font-family: inherit; font-size: 14px; padding: 7px 18px; min-width: 84px; cursor: pointer; }
 .ask-btn:hover { border-color: #5b5bd6; }

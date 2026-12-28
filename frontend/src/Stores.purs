@@ -1,17 +1,17 @@
 -- The names the storage locations of the files are shown under ("imspl" -> "Manzoni"): the
 -- labels in the server's storage map (MenuParams.mstores). Tags, list names and links keep
 -- the internal name; only what is written on the page goes through here (LATB 12-27).
-module Stores (storeName, filesLabel, listTitle, placeText, tagText, workOf) where
+module Stores (storeName, filesLabel, listTitle, placeText, posText, tagText, workOf) where
 
 import Prelude
 
 import Data.Array (any, find)
 import Data.Maybe (Maybe(..), fromMaybe, maybe)
-import Data.String (drop, indexOf, stripPrefix, take) as S
+import Data.String (drop, indexOf, stripPrefix, take, trim) as S
 import Data.String.Pattern (Pattern(..))
 
 import Data.Tuple (Tuple(..))
-import Types (State)
+import Types (PlaceAt, State)
 
 storeName :: State -> String -> String
 storeName state n = maybe n _.label (find (\s -> s.name == n) (fromMaybe [] state.menu.params.mstores))
@@ -51,7 +51,11 @@ workOf t = do
 
 -- where a record is: "Box CD3 · B14", "Cube E1 Pop · #12", "Basement"
 placeText :: State -> Tuple String String -> String
-placeText state (Tuple place pos) = listTitle state place <> (if pos == "" then "" else " · " <> pos)
+placeText state (Tuple place pos) = listTitle state place <> (if pos == "" then "" else if S.take 1 pos == "(" then " " <> pos else " · " <> pos)
+
+-- the position with the part it is of: "C562 (DVD)"
+posText :: PlaceAt -> String
+posText p = S.trim (p.pos <> (if p.part == "" then "" else " (" <> p.part <> ")"))
 
 -- a tag: "storage.imspl"
 tagText :: State -> String -> String

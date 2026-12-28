@@ -9,7 +9,7 @@ import System.FilePath ((</>))
 import Data.Aeson (Value (Null), encode, object, (.=))
 import Data.Aeson.Types (parseMaybe)
 import qualified Data.Map.Strict as M
-import Places (Counted (..), Place (..), Put (..), Thing, inPlaces, placeLine)
+import Places (Counted (..), Place (..), PlaceEdit (..), Put (..), Thing, editPlaces, inPlaces, posFor, placeLine)
 import SearchWords (searchFor)
 import qualified Data.Text as T
 import Types (Album (..), AlbumKey (..), TagFolder (..), keyText, parseKey)
@@ -65,6 +65,12 @@ check name ok = do
 puts :: [(Int, Text)] -> Map Thing (Int, Put)
 puts ks = M.fromList [((D k, ""), (n, Put "x" p)) | (n, (k, p)) <- zip [1 ..] ks]
 
+edit :: PlaceEdit -> Either Text (Place, [Place])
+edit e = editPlaces (fromList ["box-cd7"]) (fromList ["cube"]) e [Place "cube" "Cube" "Cubes" Row, Place "box-cd1" "Box CD1" "CD boxes" Stacks, Place "elsa" "Elsa" "Elsewhere" Row]
+
+stand :: [Text] -> [Put]
+stand = map (Put "x")
+
 at :: Counted -> [(Int, Text)] -> [(Place, [(AlbumKey, Text)])]
 at c = map (second (map (first fst))) . inPlaces (const True) [Place "x" "X" "G" c] . puts
 
@@ -110,7 +116,18 @@ main = do
       , check "a record not held leaves its place" (map (map snd . snd) (inPlaces (/= D 1) [Place "x" "X" "G" Row] (puts [(1, "1"), (2, "2")])) == [["#1"]])
       , check "a place line" (parseMaybe placeLine (object ["op" .= ("place" :: Text), "key" .= ("D5" :: Text), "place" .= ("cd3" :: Text), "pos" .= ("B14" :: Text)]) == Just (Just ((D 5, ""), Just (Put "cd3" "B14"))))
       , check "a place line that takes it away" (parseMaybe placeLine (object ["op" .= ("place" :: Text), "key" .= ("D5" :: Text), "place" .= Null]) == Just (Just ((D 5, ""), Nothing)))
-      , check "a part has a place of its own, and says so" (map snd (inPlaces (const True) [Place "x" "X" "G" Slots, Place "y" "Y" "G" Uncounted] (M.fromList [((D 5, ""), (1, Put "y" "")), ((D 5, "DVD"), (2, Put "x" "C562"))])) == [[((D 5, "DVD"), "C562 (DVD)")], [((D 5, ""), "")]])
+      , check "a part has a place of its own" (map snd (inPlaces (const True) [Place "x" "X" "G" Slots, Place "y" "Y" "G" Uncounted] (M.fromList [((D 5, ""), (1, Put "y" "")), ((D 5, "DVD"), (2, Put "x" "C562"))])) == [[((D 5, "DVD"), "C562")], [((D 5, ""), "")]])
+      , check "put at the end" (posFor Row (stand ["1", "2", "7.5"]) "" == "8" && posFor Row [] "" == "1" && posFor Row (stand ["top"]) "" == "1")
+      , check "put between two, as counted" (posFor Row (stand ["1", "2", "7", "9"]) "#3" == "4.5" && posFor Row (stand ["1", "2"]) "1" == "0.5")
+      , check "put past the end, or at a word" (posFor Row (stand ["1", "2"]) "99" == "3" && posFor Row (stand ["1"]) "top" == "top")
+      , check "put in a stack" (map (posFor Stacks (stand ["A1", "B1", "B2"])) ["b2", "B", "B9", "C1"] == ["B1.5", "B3", "B3", "C1"])
+      , check "a fixed number" (map (posFor Slots (stand ["C1"])) ["551", "c551", ""] == ["C551", "C551", ""])
+      , check "again and again before the first" (let go ps n = if n == (0 :: Int) then ps else go (posFor Row (stand ps) "1" : ps) (n - 1) in map (map snd . snd) (at Row (zip [1 ..] (go ["1"] 30))) == [map (("#" <>) . show) [1 .. 31 :: Int]])
+      , check "a new place stands behind its group, with an id of its own" (fmap (second (map plId)) (edit (AddPlace " Box  CD7 " "CD boxes")) == Right (Place "box-cd7-2" "Box CD7" "CD boxes" Row, ["cube", "box-cd1", "box-cd7-2", "elsa"]))
+      , check "a renamed place keeps its id" (fmap fst (edit (RenamePlace "box-cd1" "Pop" "CD boxes")) == Right (Place "box-cd1" "Pop" "CD boxes" Stacks))
+      , check "a place moves to another group" (fmap (map plId . snd) (edit (RenamePlace "cube" "Cube" "Elsewhere")) == Right ["box-cd1", "elsa", "cube"])
+      , check "no two places of one name, none without" (all (isLeft . edit) [AddPlace "elsa" "", AddPlace " " "", RenamePlace "cube" "Elsa" "Cubes", RenamePlace "none" "X" ""])
+      , check "only an empty place is removed" (isLeft (edit (RemovePlace "cube")) && fmap (map plId . snd) (edit (RemovePlace "elsa")) == Right ["cube", "box-cd1"])
       , check "only a record has a place" (isNothing (parseMaybe placeLine (object ["op" .= ("place" :: Text), "key" .= ("T5" :: Text), "place" .= ("cd3" :: Text)])))
       , check "never played" (playedTags 0 0 == ["played.never"])
       , check "played only before the log" (playedTags 0 3 == ["played.", "played.early"])

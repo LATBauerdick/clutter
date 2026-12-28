@@ -114,6 +114,27 @@ export const isClamped = (sel) => () => {
 // message's first paragraph is the question, the rest explains. OK has the focus (Return);
 // Escape, Cancel or a click beside the box is no.
 export const confirmImpl = (msg) => (answer) => () => {
+  askBox(msg, () => null, (yes) => answer(yes)());
+};
+
+// the name and the group of a place ("New place…", "Rename…"); Cancel: null
+export const placeImpl = (nothing) => (just) => (q) => (answer) => () => {
+  let name, group;
+  askBox(q.title, (box, add) => {
+    name = add(box, "input", "", "ask-in");
+    name.value = q.name;
+    name.placeholder = "Name, such as Box CD7";
+    name.maxLength = 60;
+    group = add(box, "select", "", "ask-in");
+    group.title = "Where it stands in the side bar";
+    for (const g of q.groups) add(group, "option", g).selected = g === q.group;
+    name.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); box.querySelector(".ask-ok").click(); } });
+    return name;
+  }, (yes) => answer(yes && name.value.trim() ? just({ name: name.value.trim(), group: group.value }) : nothing)());
+};
+
+// the box: the message, what fill puts in (it returns what gets the focus, else OK), the buttons
+const askBox = (msg, fill, answer) => {
   const box = document.createElement("dialog");
   box.className = "ask";
   const [question, ...more] = msg.split("\n\n");
@@ -128,6 +149,7 @@ export const confirmImpl = (msg) => (answer) => () => {
   q.id = "ask-q";
   box.setAttribute("aria-labelledby", "ask-q");
   for (const m of more) add(box, "p", m);
+  const first = fill(box, add);
   const row = add(box, "div", "", "ask-row");
   const no = add(row, "button", "Cancel", "ask-btn");
   const ok = add(row, "button", "OK", "ask-btn ask-ok");
@@ -137,7 +159,7 @@ export const confirmImpl = (msg) => (answer) => () => {
     done = true;
     box.close();
     box.remove();
-    answer(yes)();
+    answer(yes);
   };
   no.addEventListener("click", () => end(false));
   ok.addEventListener("click", () => end(true));
@@ -151,7 +173,8 @@ export const confirmImpl = (msg) => (answer) => () => {
   });
   document.body.appendChild(box);
   box.showModal();
-  ok.focus();
+  (first || ok).focus();
+  if (first) first.select();
 };
 
 // a small setting kept in this browser (the cover size); storage may be off, then ""

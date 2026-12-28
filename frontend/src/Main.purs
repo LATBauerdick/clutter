@@ -79,12 +79,14 @@ initialState = do -- should eventually be saved in preferences
         , confirmDrop: false
         , sideOpen: false
         , listenedOpen: false
+        , groupsOpen: Set.empty
         , todoOpen: false
         , sortKept: Nothing
         , search: ""
         , searchR: Nothing
         , searchOpen: false
         , tagFilter: ""
+        , mv: { list: "", pos: "", part: "", newPart: false }
         , addQ: ""
         , addOwn: false
         , refsX: Nothing

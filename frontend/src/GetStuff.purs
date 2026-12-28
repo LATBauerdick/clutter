@@ -1,4 +1,5 @@
 module GetStuff ( confirmBox
+  , placeBox
   , getNow
                 , getUrl
                 , postStrings
@@ -94,6 +95,12 @@ foreign import listenSignal :: String -> (String -> Effect Unit) -> Effect Unit 
 -- "are you sure?" in a box of clutter's own: true for OK
 confirmBox :: String -> Aff Boolean
 confirmBox msg = makeAff \answer -> confirmImpl msg (answer <<< Right) $> nonCanceler
+
+-- the name and group of a place, asked for in the same box; Nothing: Cancel
+placeBox :: { title :: String, name :: String, group :: String, groups :: Array String } -> Aff (Maybe { name :: String, group :: String })
+placeBox q = makeAff \answer -> placeImpl Nothing Just q (answer <<< Right) $> nonCanceler
+
+foreign import placeImpl :: (forall a. Maybe a) -> (forall a. a -> Maybe a) -> { title :: String, name :: String, group :: String, groups :: Array String } -> (Maybe { name :: String, group :: String } -> Effect Unit) -> Effect Unit
 
 foreign import confirmImpl :: String -> (Boolean -> Effect Unit) -> Effect Unit
 
