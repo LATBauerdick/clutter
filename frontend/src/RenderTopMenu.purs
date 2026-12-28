@@ -26,7 +26,7 @@ import Data.String (take, drop, toLower, contains, split, indexOf, trim) as S
 import Data.String.Pattern (Pattern(..))
 import Data.String (joinWith)
 
-import RenderPlayer (hasNow, nowLink)
+import RenderPlayer (hasNow, nowLink, onCd, playerLabel)
 import Music (musicChoices, musicOf, otherFocus)
 import GetStuff (_encodeURIComponent)
 import SearchWords (searchFor)
@@ -214,12 +214,12 @@ renderTop state =
           , HH.button [ cls "ic", HE.onClick \_ -> NodeCtl "stop", HP.title (state.nodeName <> ": stop" <> nodeTip) ]
                       [ HH.text "⏹" ] ])
         <>
-        [ nowLink state "player-name" ("Now playing on " <> state.nodeName <> nodeTip) [ HH.text state.nodeName ]
-        , if length state.players > 1
-            then HH.span [ cls "player-pick", HP.title "Choose the player ▶ and these buttons use" ]
+        [ nowLink state "player-name" ("Now playing on " <> state.nodeName <> nodeTip) [ HH.text (playerLabel state) ]
+        , if length choices > 1
+            then HH.span [ cls "player-pick", HP.title "Choose what plays; a source of the DAC gets it, and the one that had it pauses" ]
                    [ HH.text "▾"
-                   , HH.select [ HE.onValueChange SetPlayer ]
-                       (map (\p -> HH.option [ HP.value p.plId, HP.selected (p.plId == state.player) ] [ HH.text p.plName ]) state.players) ]
+                   , HH.select [ HE.onValueChange PickPlayer ]
+                       (map (\c -> HH.option [ HP.value c.id, HP.selected (c.id == (if onCd state then "cd" else state.player)) ] [ HH.text c.name ]) choices) ]
             else HH.text ""
         -- the DAC it feeds, where it is one of several sources (CLUTTER_DAC): lit while this
         -- player has it; grey: another source has it, a click gives it to this one
@@ -273,6 +273,8 @@ renderTop state =
         ]
     ]
   where
+  -- the players, and before the Node its optical input, where the CD transport is
+  choices = concatMap (\p -> (if p.plId == "node" then [ { id: "cd", name: "CD" } ] else []) <> [ { id: p.plId, name: p.plName } ]) state.players
   pop p = if state.menuOpen == Just p then "pop pop-open" else "pop"
   -- a magnifying glass, drawn like the other line icons
   loupe =

@@ -198,7 +198,9 @@ type API11 =
     :> Get '[JSON] ReqJ
 
 -- a player's transport: toggle (pause/resume) | pause | play | stop | skip | back |
--- jump (to = the queue's entry, from 0) | seek (to = seconds)
+-- jump (to = the queue's entry, from 0) | seek (to = seconds); the Node also takes
+-- optical (its optical input) | queue (from an input back to its queue,
+-- which does not start)
 type API12 =
   "api"
     :> "nodectl"
@@ -2358,7 +2360,7 @@ clutterServer sd =
     let dtl = toText $ formatTime defaultTimeLocale "%Y-%m-%dT%H:%M" now
     base <- liftIO bluosBase
     -- resuming a player that does not have its DAC: give it the DAC first, else it plays to nothing
-    liftIO $ when (cmd `elem` ["toggle", "play", "jump"]) (dacEnsure mplayer)
+    liftIO $ when (cmd `elem` ["toggle", "play", "jump", "optical", "queue"]) (dacEnsure mplayer)
     (ok, info) <- liftIO $ case mplayer >>= lmsPlayer of
       Just mac -> lmsCtl mac cmd mto
       Nothing -> bluosCtl base cmd mto
@@ -2376,7 +2378,11 @@ clutterServer sd =
     dac <- dacConfig
     let src n = dacName <$> mfilter (\d -> n `elem` dacSources d) dac
         web mac = (\b -> toText b <> "/material/?player=" <> mac <> "&page=now-playing&action=expandNowPlaying/true") <$> base
-        ps = [PlayerJ "node" nameN "BluOS" Nothing (src nameN) | okN] <> [PlayerJ ("lms:" <> mac) name "Lyrion" (web mac) (src name) | (mac, name) <- lms]
+        found = [PlayerJ "node" nameN "BluOS" Nothing (src nameN) | okN] <> [PlayerJ ("lms:" <> mac) name "Lyrion" (web mac) (src name) | (mac, name) <- lms]
+    names <- playerNames
+    -- under their names of CLUTTER_NAMES and in its order; the others after them
+    let place p = fromMaybe (length names) (M.lookup (plName p) (M.fromList (zip (map fst names) [0 ..])))
+        ps = [p{plName = shownAs names (plName p)} | p <- sortOn place found]
     hPutStrLn stderr ("players: " <> toString (TX.intercalate ", " (map plName ps)))
     pure ps
 
@@ -2393,7 +2399,8 @@ clutterServer sd =
         if name `notElem` dacSources d
           then pure (Left (name <> " is not a source of the " <> dacName d))
           else if isJust mtake then dacTake d name else dacHolder d
-    let (ok, info) = either (\e -> (False, e)) (True,) r
+    names <- liftIO playerNames
+    let (ok, info) = either (\e -> (False, e)) ((True,) . shownAs names) r
     liftIO $ hPutStrLn stderr ("dac " <> maybe "" toString mplayer <> (if isJust mtake then " take" else "") <> ": " <> toString info)
     pure ReqJ{reqTime = dtl, reqInfo = info, reqResult = if ok then 1 else 0}
 
@@ -2545,7 +2552,7 @@ lmsPlay mac item mode = do
     Right _ -> do
       -- an inserted album is loaded in the background; give it a moment before the jump
       when (mode == "now") $ threadDelay 1500000 >> void (lmsRequest mac ["playlist", "index", "+1"])
-      (name, _) <- lmsState mac
+      name <- shownAs <$> playerNames <*> (fst <$> lmsState mac)
       pure (True, (if name == "" then "Lyrion" else name) <> ": " <> (if mode `elem` ["next", "last"] then "queued" else "playing"))
 
 -- transport: toggle (pause/resume), pause, play, stop, skip (the next track)
@@ -2557,7 +2564,8 @@ lmsCtl mac cmd mto = case words' of
     case r of
       Left err -> pure (False, err)
       Right _ -> do
-        (name, mode) <- lmsState mac
+        (real, mode) <- lmsState mac
+        name <- (`shownAs` real) <$> playerNames
         pure (True, (if name == "" then "Lyrion" else name) <> ": " <> (if cmd == "skip" then "next track" else mode))
  where
   words' :: Maybe [Text]
@@ -2627,6 +2635,17 @@ dacEnsure mplayer =
       name <- playerName mplayer
       when (name `elem` dacSources d) $
         dacTake d name >>= \r -> hPutStrLn stderr ("dac before play on " <> toString name <> ": " <> either toString toString r)
+
+-- CLUTTER_NAMES = "<player>=<shown name>, …" (e.g. "lmez=Mez, lblue=Node, lmojo=RPi"): what
+-- the page calls the players, in the chooser's order. CLUTTER_DAC and everything inside keep
+-- the players' own names.
+playerNames :: IO [(Text, Text)]
+playerNames = maybe [] (parse . toText) <$> lookupEnv "CLUTTER_NAMES"
+ where
+  parse v = [(T.strip p, T.strip (TX.drop 1 r)) | i <- TX.splitOn "," v, let (p, r) = breakOn "=" i, not (T.null (T.strip (TX.drop 1 r)))]
+
+shownAs :: [(Text, Text)] -> Text -> Text
+shownAs names n = fromMaybe n (M.lookup n (M.fromList names))
 
 -- a player's name from its id: a Lyrion player's from the server, else the Node's
 playerName :: Maybe Text -> IO Text
@@ -3042,7 +3061,15 @@ bluosAddWhat base what mode = do
 
 -- BluOS transport: toggle (pause/resume), pause, play, stop.
 -- The player answers <state>pause</state> (or play/stop/stream).
+-- optical and queue: the queue stays as it is behind an input, but /Play then resumes the
+-- input; /Stop leaves the input for the queue (tried on lblue 2026-12-28, BluOS 4.18).
 bluosCtl :: String -> Text -> Maybe Int -> IO (Bool, Text)
+bluosCtl base "queue" _ =
+  bluosGet base "/Status" >>= \case
+    Left err -> pure (False, err)
+    Right b
+      | "<service>Capture</service>" `T.isInfixOf` b -> bluosCtl base "stop" Nothing
+      | otherwise -> pure (True, "Node: its queue")
 bluosCtl base cmd mto = case cmdPath of
   Nothing -> pure (False, "Node: unknown command " <> cmd)
   Just p -> do
@@ -3062,6 +3089,7 @@ bluosCtl base cmd mto = case cmdPath of
     "pause" -> Just "/Pause"
     "play" -> Just "/Play"
     "stop" -> Just "/Stop"
+    "optical" -> Just "/Play?inputTypeIndex=spdif-1" -- BluOS 4.2 and later
     "skip" -> Just "/Skip" -- the next track in the queue
     "back" -> Just "/Back" -- to the start of the song, or in its first seconds the one before
     "jump" -> (\n -> "/Play?id=" <> show n) <$> to

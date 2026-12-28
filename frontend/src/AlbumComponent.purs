@@ -562,7 +562,7 @@ handleAction = case _ of
           savedPl <- H.liftEffect (loadSetting "clutter.player")
           let chosen = case A.find (\p -> p.plId == savedPl) ps of
                 Just p -> Just p
-                Nothing -> A.head ps
+                Nothing -> maybe (A.head ps) Just (A.find (\p -> p.plId == "node") ps)
           H.modify_ _ { players = ps, player = maybe "" _.plId chosen, nodeName = maybe "Node" _.plName chosen }
           handleAction NowWatch
           handleAction (DacAsk false)
@@ -572,13 +572,18 @@ handleAction = case _ of
         _ -> handleAction NowWatch -- none answers
     handleAction LoadCurated
   SetPlayer pid -> do
-    st <- H.modify \s -> s { player = pid, nodeMsg = Nothing
-                           , nodeName = maybe s.nodeName _.plName (A.find (\p -> p.plId == pid) s.players) }
-    H.liftEffect (saveSetting "clutter.player" pid)
-    H.modify_ _ { dacHolder = Nothing, np = Nothing }
-    handleAction NowWatch
+    st <- choosePlayer pid
     handleAction (DacAsk false)
     -- which files ▶ can play depends on the player: the page's details again
+    when (isJust st.album) reloadDetail
+  -- only a choice by hand takes the DAC: opening a page must not stop what plays. Nothing
+  -- starts by it but the CD transport, which plays by itself
+  PickPlayer pick -> do
+    st <- choosePlayer (if pick == "cd" then "node" else pick)
+    case pick of
+      "cd" -> nodeCtl "optical" ""
+      "node" -> nodeCtl "queue" ""
+      _ -> handleAction (DacAsk true)
     when (isJust st.album) reloadDetail
   -- the chosen player's DAC (CLUTTER_DAC on the server): who has it; take = give it to this
   -- player (the source that had it is paused, the USB source's power switched)
@@ -1199,6 +1204,15 @@ nowLoop since = do
         H.modify_ _ { np = Nothing }
         H.liftAff (delay (Milliseconds 10000.0))
         nowLoop ""
+
+-- the player the page is about from now on; what it plays is asked for anew
+choosePlayer :: forall o m. MonadAff m => String -> H.HalogenM State Action () o m State
+choosePlayer pid = do
+    st <- H.modify \s -> s { player = pid, nodeMsg = Nothing, dacHolder = Nothing, np = Nothing
+                           , nodeName = maybe s.nodeName _.plName (A.find (\p -> p.plId == pid) s.players) }
+    H.liftEffect (saveSetting "clutter.player" pid)
+    handleAction NowWatch
+    pure st
 
 nodeCtl :: forall o m. MonadAff m => String -> String -> H.HalogenM State Action () o m Unit
 nodeCtl cmd more = do

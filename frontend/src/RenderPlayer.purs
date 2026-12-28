@@ -1,5 +1,5 @@
 module RenderPlayer
-  ( renderBar, renderNow, hasNow, nowLink
+  ( renderBar, renderNow, hasNow, nowLink, onCd, playerLabel
   ) where
 
 -- Now Playing (docs/node-player-plan.md): the bar at the bottom of every page, and the
@@ -30,6 +30,18 @@ hasNow :: State -> Boolean
 hasNow state = case state.np of
   Just n -> n.npState /= "off" && n.npTitle /= ""
   Nothing -> false
+
+-- the Node plays one of its own inputs (the CD transport's is the optical one), not its queue
+onInput :: NowJ -> Boolean
+onInput n = n.npSource == "Capture"
+
+-- the chosen player is the Node and it plays the CD transport: in the chooser "CD", not "Node"
+onCd :: State -> Boolean
+onCd state = state.player == "node" && map onInput state.np == Just true
+
+-- the chosen player's name as the chooser has it
+playerLabel :: State -> String
+playerLabel state = if onCd state then "CD" else state.nodeName
 
 -- the chosen player's own Now Playing page, where it has one (Lyrion's Material)
 playerWeb :: State -> Maybe String
@@ -72,7 +84,7 @@ renderNow state
       HH.div [ cls "np-full", HE.onKeyDown \ev -> if KE.key ev == "Escape" then NowOpen false else NowKey
              , HP.attr (HH.AttrName "role") "dialog", HP.attr (HH.AttrName "aria-label") "Now playing" ]
         [ HH.div [ cls "np-top" ]
-            [ HH.span_ [ HH.text state.nodeName ]
+            [ HH.span_ [ HH.text (playerLabel state) ]
             , case playerWeb state of
                 Just url -> HH.a [ HP.href url, HP.target "_blank" ] [ HH.text "Lyrion ↗" ]
                 Nothing -> HH.text ""
@@ -91,7 +103,7 @@ renderNow state
       [ coverImg "np-cover" (bigCover n.npCover)
       , HH.h2_ [ HH.text n.npTitle ]
       , HH.p [ cls "np-by" ] (byline n)
-      , HH.p [ cls "np-facts" ] [ HH.text (joinWith " · " (filter (_ /= "") [ n.npSource, n.npQuality ])) ]
+      , HH.p [ cls "np-facts" ] [ HH.text (joinWith " · " (filter (_ /= "") [ if onInput n then "" else n.npSource, n.npQuality ])) ]
       , if n.npSeek && n.npLen > 0.0
           then HH.input [ HP.type_ HP.InputRange, cls "np-range", HP.attr (HH.AttrName "aria-label") "Position"
                         , HP.min 0.0, HP.max n.npLen, HE.onValueChange NowSeek ]
@@ -125,15 +137,16 @@ byline n =
        Just k -> [ HH.a [ HP.href "#", HE.onClick \_ -> NowAlbum k, HP.title "Open the album" ] [ HH.text (if n.npAlbum == "" then "album" else n.npAlbum) ] ]
        Nothing -> [ HH.text n.npAlbum ]
 
--- ⏮, pause or play (never "toggle": the button does what it shows), ⏭
+-- ⏮, pause or play (never "toggle": the button does what it shows), ⏭; an input has no tracks
 transport :: forall m. NowJ -> H.ComponentHTML Action () m
 transport n =
-  HH.span [ cls "np-transport" ]
+  HH.span [ cls "np-transport" ] (if onInput n then [ playPause ] else
     [ btn "back" "Back: the start of the track, or the one before" "M4 3v10 M13 3L6 8l7 5z"
-    , if n.npState == "play" then btn "pause" "Pause" "M4 3h3v10H4z M9 3h3v10H9z" else btn "play" "Play" "M4 2.5L13 8l-9 5.5z"
+    , playPause
     , btn "skip" "Next track" "M12 3v10 M3 3l7 5-7 5z"
-    ]
+    ])
   where
+  playPause = if n.npState == "play" then btn "pause" "Pause" "M4 3h3v10H4z M9 3h3v10H9z" else btn "play" "Play" "M4 2.5L13 8l-9 5.5z"
   btn cmd tip d = HH.button [ cls ("np-btn np-" <> cmd), HE.onClick \_ -> NodeCtl cmd, HP.title tip, HP.attr (HH.AttrName "aria-label") tip ] [ icon d ]
 
 icon :: forall m. String -> H.ComponentHTML Action () m

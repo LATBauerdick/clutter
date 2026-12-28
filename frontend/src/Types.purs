@@ -412,7 +412,7 @@ data Action = ToggleSortOrder
             | NodePlay String String -- Tidal album id, mode (replace|now|next|last): play it on the Bluesound Node
             | NodePlayFiles String String -- album id, mode: play its files on the Node from the player's own library
             | ShowFocus String -- a tag: show all albums that carry it
-            | NodeCtl String -- toggle | play | pause | skip | back | stop
+            | NodeCtl String -- toggle | play | pause | skip | back | stop; the Node's: optical | queue
             | NodeCtlTo String Int -- jump (entry of the queue) | seek (seconds)
             | NowWatch -- keep asking what the chosen player plays (again, for another player)
             | NowOpen Boolean -- the Now Playing view
@@ -420,7 +420,8 @@ data Action = ToggleSortOrder
             | NowAlbum String -- from Now Playing to the album's page
             | NowSeek String -- the position slider let go: seconds
             | LoadNodeName -- on start: ask the backend for the players
-            | SetPlayer String -- choose the player ▶ and the transport buttons use
+            | SetPlayer String -- the player ▶ and the transport buttons use
+            | PickPlayer String -- chosen by hand, a player's id or "cd" (the Node's optical input): it gets its DAC too
             | DacAsk Boolean -- the chosen player's DAC: true = give it to this player, false = ask who has it
             | UpdateDiscogs
             | LinkStream String -- release id: link the stream named in the box
