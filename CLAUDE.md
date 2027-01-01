@@ -237,11 +237,11 @@ The reasoning and the backfill: `docs/listened-plan.md`.
 
 ## Running it (operations)
 
-**Live on `uvm` since 2026-12-22** (NixOS VM on ftop), at `http://uvm:8080/app`, tailnet only. ⚠️ Never start clutter on lmini while uvm's runs: both would write plays, marks and stores. Fallback: `sudo systemctl stop clutter` on uvm, then start lmini's.
+**Live on `uvm` since 2026-12-22** (NixOS VM; on umac, LATB's server at home, since 2026-12-31, before on ftop), at `http://uvm:8080/app`, tailnet only. ⚠️ Never start clutter on lmini while uvm's runs: both would write plays, marks and stores. Fallback: `sudo systemctl stop clutter` on uvm, then start lmini's.
 - systemd service `clutter`, defined in `~/dotfiles/machines/clutter.nix` (`live = true`); it runs `~/clutter/result/bin/clutter` with the settings in `clutter.env`. New version: `nix build`, then `sudo systemctl restart clutter`. Log: `journalctl -u clutter`.
 - Test server on uvm: `HOME=/home/latb/clutter-test` in front **and** its own working directory (with `cache/`, `static/`, `tok.json`), port 8085. With the normal HOME it writes the live data; started in `~/clutter` it reads the live `clutter.env`: ▶ plays in the living room, Album Played writes to Day One.
-- Before restarting ftop: `limactl stop uvm` there (macOS otherwise cuts the VM off); uvm starts again at boot.
-- The Tidal login is uvm's own; never copy `tidal-session.json` between machines. Day One entries are written by lmini over ssh (`lmini-dayone`).
+- Restarting umac needs no preparation: it shuts the VM down cleanly and starts it again at boot (`~/dotfiles/machines/uvm2-host.nix`; libvirt calls the VM `uvm2`). The old VM on ftop stays off; clutter must never run there at the same time.
+- The Tidal login is uvm's own; never use the same `tidal-session.json` on two machines (it moved along from the old uvm on 2026-12-31, which would need its own sign-in). Day One entries are written by lmini over ssh (`lmini-dayone`).
 
 The rest of this section describes lmini, where clutter ran until 2026-12-22; the refresh and build notes still hold.
 
